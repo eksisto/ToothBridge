@@ -10,7 +10,19 @@ import type { RefObject, ReactNode } from "react";
 import i18n from "../i18n";
 import { keyExists, loadBase64 } from "../services/localSecurity/EncryptedStorage";
 import { ECDHContext } from "./ECDHContext";
-import { createUnencryptedPacket, unpackResponsePacket, createVerifyPacket, supportsVerify, isVersionCompatible } from "../services/packetService/packetFunctions";
+import {
+    createUnencryptedPacket,
+    unpackResponsePacket,
+    createVerifyPacket,
+    supportsVerify,
+    isVersionCompatible,
+    createFileBeginPacket,
+    createFileChunkPacket,
+    createFileEndPacket,
+    createFileAbortPacket,
+    createFileCapsRequest,
+    createFileClearRequest,
+} from "../services/packetService/packetFunctions";
 import { PacketQueue } from "../services/packetService/PacketQueue";
 import {
     createTransport,
@@ -52,6 +64,50 @@ const VERIFY_TIMEOUT_MS = 3000;
 // How long the desktop scan waits for advertising devices
 const SCAN_TIMEOUT_MS = 5000;
 
+// File transfer capabilities reported by firmware >= 0.11.0 over FILE_CAPS.
+// Binary layout (little-endian):
+//   0 protocol, 1 phy, 2 mtu u16, 4 maxChunk u16,
+//   6 freeBytes u32, 10 maxFile u32, 14 bufferBytes u32, 18 totalBytes u32
+export interface FileCaps {
+    protocol: number;
+    phy: number; // 0 unknown, 1 = 1M, 2 = 2M
+    mtu: number;
+    maxChunk: number;
+    freeBytes: number;
+    maxFile: number;
+    bufferBytes: number;
+    totalBytes: number;
+}
+
+export type FilePhase = "sending" | "storing";
+
+export interface FileProgress {
+    sent: number;
+    total: number;
+    phase: FilePhase;
+}
+
+interface VoidWaiter {
+    resolve: () => void;
+    reject: (error: Error) => void;
+}
+
+interface CapsWaiter {
+    resolve: (caps: FileCaps) => void;
+    reject: (error: Error) => void;
+}
+
+interface ClearWaiter {
+    resolve: (ok: boolean) => void;
+    reject: (error: Error) => void;
+}
+
+interface AckWaiter {
+    min: number;
+    resolve: () => void;
+    reject: (error: Error) => void;
+}
+
 interface ReadySignal {
     promise: Promise<void> | null;
     resolve: (() => void) | null;
@@ -69,6 +125,14 @@ export interface BLEContextValue {
     retryVerify: () => void;
     lastSendError: string | null;
     dismissSendError: () => void;
+    // File transfer over the existing encrypted BLE channel. Firmware >= 0.11.0.
+    fileCaps: FileCaps | null;
+    requestFileCaps: () => Promise<FileCaps | null>;
+    sendFile: (file: File, caps: FileCaps, onProgress?: (p: FileProgress) => void) => Promise<void>;
+    clearUploads: () => Promise<boolean>;
+    // True while a file is being sent/stored; the navbar disables input views
+    // so the firmware's keyboard task is not active across the USB re-enum.
+    fileTransferActive: boolean;
     // Desktop-only: scan found several devices and is waiting for the user to
     // pick one (the web host uses the browser's own device picker)
     scanChoices: DiscoveredDevice[] | null;
@@ -99,6 +163,20 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
     const { loadKeys, createEncryptedPackets } = useContext(ECDHContext)!;
     const readyToReceive = useRef<ReadySignal>({ promise: null, resolve: null });
+
+    // File transfer state. Only one transfer is active at a time; the Files
+    // view serializes uploads. Waiter refs are resolved by the notify handler.
+    const [fileCaps, setFileCaps] = useState<FileCaps | null>(null);
+    const [fileTransferActive, setFileTransferActive] = useState(false);
+    const fileCapsWaiter = useRef<CapsWaiter | null>(null);
+    const fileBeginWaiter = useRef<VoidWaiter | null>(null);
+    const fileDoneWaiter = useRef<VoidWaiter | null>(null);
+    const fileClearWaiter = useRef<ClearWaiter | null>(null);
+    const fileAckRef = useRef<{ received: number; waiters: AckWaiter[] }>({
+        received: 0,
+        waiters: [],
+    });
+    const fileXferIdRef = useRef(0);
 
     // Send a text string as a byte array without encryption
     const sendUnencrypted = async (inputString: string): Promise<void> => {
@@ -167,6 +245,261 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             }
         }
     };
+
+    const failFileWaiters = (message: string) => {
+        const error = new Error(message);
+        fileCapsWaiter.current?.reject(error);
+        fileCapsWaiter.current = null;
+        fileBeginWaiter.current?.reject(error);
+        fileBeginWaiter.current = null;
+        fileDoneWaiter.current?.reject(error);
+        fileDoneWaiter.current = null;
+        fileClearWaiter.current?.reject(error);
+        fileClearWaiter.current = null;
+        for (const waiter of fileAckRef.current.waiters) waiter.reject(error);
+        fileAckRef.current.waiters = [];
+    };
+
+    // Strict encrypted sender for file control/chunk packets: unlike
+    // sendEncrypted(), errors are thrown so the transfer can fail cleanly.
+    const sendFilePayload = useCallback(async (payload: EncryptedData): Promise<void> => {
+        const tp = transportRef.current;
+        if (!tp) throw new Error("Not connected");
+        for await (const packet of createEncryptedPackets(0, payload, false, 0)) {
+            await tp.write(
+                PACKET_CHARACTERISTIC_UUID,
+                toBinary(ToothPacketPB.DataPacketSchema, packet)
+            );
+        }
+    }, [createEncryptedPackets]);
+
+    const requestFileCaps = useCallback(async (): Promise<FileCaps | null> => {
+        if (status !== ConnectionStatus.ready) return null;
+
+        return new Promise<FileCaps | null>((resolve, reject) => {
+            let settled = false;
+            let timer: ReturnType<typeof setTimeout> | null = null;
+            const finish = (caps: FileCaps | null) => {
+                if (settled) return;
+                settled = true;
+                if (timer) clearTimeout(timer);
+                fileCapsWaiter.current = null;
+                resolve(caps);
+            };
+            const fail = (error: Error) => {
+                if (settled) return;
+                settled = true;
+                if (timer) clearTimeout(timer);
+                fileCapsWaiter.current = null;
+                reject(error);
+            };
+
+            fileCapsWaiter.current = { resolve: finish, reject: fail };
+            timer = setTimeout(() => finish(null), 3000);
+            sendFilePayload(createFileCapsRequest()).catch(fail);
+        });
+    }, [status, sendFilePayload]);
+
+    const clearUploads = useCallback(async (): Promise<boolean> => {
+        if (status !== ConnectionStatus.ready) return false;
+
+        return new Promise<boolean>((resolve, reject) => {
+            let settled = false;
+            let timer: ReturnType<typeof setTimeout> | null = null;
+            const finish = (ok: boolean) => {
+                if (settled) return;
+                settled = true;
+                if (timer) clearTimeout(timer);
+                fileClearWaiter.current = null;
+                if (ok) void requestFileCaps();
+                resolve(ok);
+            };
+            const fail = (error: Error) => {
+                if (settled) return;
+                settled = true;
+                if (timer) clearTimeout(timer);
+                fileClearWaiter.current = null;
+                reject(error);
+            };
+
+            fileClearWaiter.current = { resolve: finish, reject: fail };
+            timer = setTimeout(() => fail(new Error("Clear timeout")), 15000);
+            sendFilePayload(createFileClearRequest()).catch(fail);
+        });
+    }, [status, sendFilePayload, requestFileCaps]);
+
+    const sendFile = useCallback(async (
+        file: File,
+        caps: FileCaps,
+        onProgress?: (p: FileProgress) => void
+    ): Promise<void> => {
+        if (status !== ConnectionStatus.ready) throw new Error("Device not ready");
+        const tp = transportRef.current;
+        if (!tp) throw new Error("Not connected");
+        if (file.size <= 0) throw new Error("File is empty");
+        if (caps.maxFile <= 0) throw new Error("Device file transfer is not available");
+        if (caps.maxChunk <= 0) throw new Error("BLE link MTU is too small for file transfer");
+
+        const buffer = new Uint8Array(await file.arrayBuffer());
+        if (buffer.length > caps.maxFile) {
+            throw new Error(`File is too large for the device (max ${caps.maxFile} bytes)`);
+        }
+
+        const sha = new Uint8Array(await crypto.subtle.digest("SHA-256", buffer));
+        const encoder = new TextEncoder();
+        const nameBytes = encoder.encode(file.name || "file.bin");
+        const safeName = nameBytes.length <= 120
+            ? (file.name || "file.bin")
+            : new TextDecoder().decode(nameBytes.slice(0, 120));
+        const mime = (file.type || "").slice(0, 40);
+        const random = crypto.getRandomValues(new Uint32Array(1))[0] >>> 0;
+        const transferId = random === 0 ? 1 : random;
+
+        fileXferIdRef.current = transferId;
+        fileAckRef.current = { received: 0, waiters: [] };
+
+        const waitForAck = (min: number, timeoutMs: number) =>
+            new Promise<void>((resolve, reject) => {
+                const state = fileAckRef.current;
+                if (state.received >= min) {
+                    resolve();
+                    return;
+                }
+                let settled = false;
+                let timer: ReturnType<typeof setTimeout> | null = null;
+                const waiter: AckWaiter = {
+                    min,
+                    resolve: () => {
+                        if (settled) return;
+                        settled = true;
+                        if (timer) clearTimeout(timer);
+                        resolve();
+                    },
+                    reject: (error) => {
+                        if (settled) return;
+                        settled = true;
+                        if (timer) clearTimeout(timer);
+                        reject(error);
+                    },
+                };
+                timer = setTimeout(() => waiter.reject(new Error("Chunk ACK timeout")), timeoutMs);
+                state.waiters.push(waiter);
+            });
+
+        const waitForBegin = () =>
+            new Promise<void>((resolve, reject) => {
+                let settled = false;
+                let timer: ReturnType<typeof setTimeout> | null = null;
+                const waiter: VoidWaiter = {
+                    resolve: () => {
+                        if (settled) return;
+                        settled = true;
+                        if (timer) clearTimeout(timer);
+                        resolve();
+                    },
+                    reject: (error) => {
+                        if (settled) return;
+                        settled = true;
+                        if (timer) clearTimeout(timer);
+                        reject(error);
+                    },
+                };
+                fileBeginWaiter.current = waiter;
+                timer = setTimeout(() => waiter.reject(new Error("File begin timeout")), 5000);
+            });
+
+        const waitForDone = () =>
+            new Promise<void>((resolve, reject) => {
+                let settled = false;
+                let timer: ReturnType<typeof setTimeout> | null = null;
+                const waiter: VoidWaiter = {
+                    resolve: () => {
+                        if (settled) return;
+                        settled = true;
+                        if (timer) clearTimeout(timer);
+                        resolve();
+                    },
+                    reject: (error) => {
+                        if (settled) return;
+                        settled = true;
+                        if (timer) clearTimeout(timer);
+                        reject(error);
+                    },
+                };
+                fileDoneWaiter.current = waiter;
+                timer = setTimeout(() => waiter.reject(new Error("File store timeout")), 30000);
+            });
+
+        setFileTransferActive(true);
+        try {
+            const begin = waitForBegin();
+            await sendFilePayload(
+                createFileBeginPacket(transferId, safeName, buffer.length, sha, mime)
+            );
+            await begin;
+
+            const chunkSize = Math.min(420, caps.maxChunk);
+            const batchSize = 8;
+            let sent = 0;
+            const sendStart = performance.now();
+            onProgress?.({ sent: 0, total: buffer.length, phase: "sending" });
+
+            while (sent < buffer.length) {
+                const batch: { offset: number; data: Uint8Array }[] = [];
+                for (let i = 0; i < batchSize && sent < buffer.length; i++) {
+                    const end = Math.min(sent + chunkSize, buffer.length);
+                    batch.push({ offset: sent, data: buffer.slice(sent, end) });
+                    sent = end;
+                }
+                const endOffset = sent;
+
+                const packets = await Promise.all(batch.map(async (chunk) => {
+                    const payload = createFileChunkPacket(transferId, chunk.offset, chunk.data);
+                    const generator = createEncryptedPackets(0, payload, false, 0);
+                    const next = await generator.next();
+                    if (!next.value) throw new Error("Encryption failed");
+                    return toBinary(ToothPacketPB.DataPacketSchema, next.value);
+                }));
+
+                await Promise.all(packets.map((packet) =>
+                    tp.write(PACKET_CHARACTERISTIC_UUID, packet)
+                ));
+
+                // Firmware ACKs every 8 chunks (or on the final chunk). Waiting
+                // here keeps its 32-slot packet queue from overflowing.
+                await waitForAck(endOffset, 5000);
+                onProgress?.({ sent, total: buffer.length, phase: "sending" });
+            }
+
+            const sendElapsed = (performance.now() - sendStart) / 1000;
+            if (sendElapsed > 0) {
+                console.log(
+                    `[FileTransfer] ${buffer.length} B chunks in ${sendElapsed.toFixed(2)}s ` +
+                    `(${(buffer.length / sendElapsed / 1024).toFixed(1)} KiB/s), ` +
+                    `mtu=${caps.mtu}, phy=${caps.phy}, chunk=${chunkSize}`
+                );
+            }
+
+            const done = waitForDone();
+            onProgress?.({ sent: buffer.length, total: buffer.length, phase: "storing" });
+            await sendFilePayload(createFileEndPacket(transferId));
+            await done;
+            console.log(
+                `[FileTransfer] stored ${buffer.length} B, total ` +
+                `${((performance.now() - sendStart) / 1000).toFixed(2)}s (incl. USB re-enum)`
+            );
+            void requestFileCaps();
+        } catch (error) {
+            void sendFilePayload(createFileAbortPacket(transferId)).catch(() => {});
+            throw error;
+        } finally {
+            fileXferIdRef.current = 0;
+            fileAckRef.current = { received: 0, waiters: [] };
+            fileBeginWaiter.current = null;
+            fileDoneWaiter.current = null;
+            setFileTransferActive(false);
+        }
+    }, [status, sendFilePayload, createEncryptedPackets, requestFileCaps]);
 
     // Cancel any in-flight VERIFY exchange (timer + stored nonce)
     const clearVerifyTimer = () => {
@@ -278,6 +611,83 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     setStatus(ConnectionStatus.mismatch);
                 }
 
+                else if (
+                    responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_ACK ||
+                    responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_CAPS ||
+                    responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_OK ||
+                    responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_ERROR ||
+                    responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_CLEARED
+                ) {
+                    const fd = responsePacket.fileData;
+                    if (fd && fd.length > 0) {
+                        const view = new DataView(fd.buffer, fd.byteOffset, fd.byteLength);
+
+                        if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_CAPS && fd.length >= 22) {
+                            const caps: FileCaps = {
+                                protocol: fd[0],
+                                phy: fd[1],
+                                mtu: view.getUint16(2, true),
+                                maxChunk: view.getUint16(4, true),
+                                freeBytes: view.getUint32(6, true),
+                                maxFile: view.getUint32(10, true),
+                                bufferBytes: view.getUint32(14, true),
+                                totalBytes: view.getUint32(18, true),
+                            };
+                            setFileCaps(caps);
+                            fileCapsWaiter.current?.resolve(caps);
+                            fileCapsWaiter.current = null;
+                        }
+
+                        else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_ACK && fd.length >= 9) {
+                            const id = view.getUint32(0, true);
+                            if (id === fileXferIdRef.current) {
+                                const received = view.getUint32(4, true);
+                                const status = fd[8];
+                                if (status === 1) {
+                                    fileBeginWaiter.current?.resolve();
+                                    fileBeginWaiter.current = null;
+                                } else {
+                                    fileAckRef.current.received = received;
+                                    const keep: AckWaiter[] = [];
+                                    for (const waiter of fileAckRef.current.waiters) {
+                                        if (received >= waiter.min) waiter.resolve();
+                                        else keep.push(waiter);
+                                    }
+                                    fileAckRef.current.waiters = keep;
+                                }
+                            }
+                        }
+
+                        else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_OK && fd.length >= 4) {
+                            const id = view.getUint32(0, true);
+                            if (id === fileXferIdRef.current) {
+                                fileDoneWaiter.current?.resolve();
+                                fileDoneWaiter.current = null;
+                            }
+                        }
+
+                        else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_ERROR && fd.length >= 6) {
+                            const code = fd[4];
+                            const len = fd[5];
+                            const message = fd.length >= 6 + len
+                                ? new TextDecoder().decode(fd.slice(6, 6 + len))
+                                : "File transfer failed";
+                            const error = new Error(`${message} (code ${code})`);
+                            fileBeginWaiter.current?.reject(error);
+                            fileBeginWaiter.current = null;
+                            fileDoneWaiter.current?.reject(error);
+                            fileDoneWaiter.current = null;
+                            for (const waiter of fileAckRef.current.waiters) waiter.reject(error);
+                            fileAckRef.current.waiters = [];
+                        }
+
+                        else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_CLEARED) {
+                            fileClearWaiter.current?.resolve(fd[0] === 0);
+                            fileClearWaiter.current = null;
+                        }
+                    }
+                }
+
 
                 console.log("Firmware version:", responsePacket.firmwareVersion);
                 if (!isVersionCompatible(responsePacket.firmwareVersion, supportedFirmwareVersions)) {
@@ -308,6 +718,9 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
         tp.onDisconnected(() => {
             clearVerifyTimer(); // Cancel any in-flight VERIFY exchange
+            failFileWaiters("Device disconnected");
+            fileXferIdRef.current = 0;
+            setFileCaps(null);
             sendErrorShownRef.current = false; // Re-arm the send-failure toast
             setStatus(ConnectionStatus.disconnected);
             setDevice(null); // Clear the device object, not doing this causes inconsistent connections when trying to reconnect
@@ -407,10 +820,15 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         retryVerify,
         lastSendError,
         dismissSendError,
+        fileCaps,
+        requestFileCaps,
+        sendFile,
+        clearUploads,
+        fileTransferActive,
         scanChoices,
         selectDevice,
         cancelDeviceSelection,
-    }), [device, transport, status, connectToDevice, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, lastSendError, dismissSendError, scanChoices]);
+    }), [device, transport, status, connectToDevice, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, clearUploads, fileTransferActive, scanChoices]);
 
     return (
         <BLEContext.Provider value={contextValue}>

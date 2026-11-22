@@ -17,6 +17,7 @@ import {
     SignalIcon,
     LanguageIcon,
     CheckIcon,
+    FolderIcon,
 } from "@heroicons/react/24/outline";
 
 import { useBLEContext, ConnectionStatus } from "../../context/BLEContext";
@@ -441,7 +442,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
     const [isOpen, setIsOpen] = useState(false);
     const [showAuthOverlay, setShowAuthOverlay] = useState(false);
     const [authState, setAuthState] = useState<AuthState | null>(null);
-    const { status, device, connectToDevice } = useBLEContext()!;
+    const { status, device, connectToDevice, fileTransferActive } = useBLEContext()!;
 
     // Subscribe to auth state
     useEffect(() => {
@@ -465,7 +466,8 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
 
     // Input views are only usable once the connection is verified (ready);
     // connected/unsupported/verifying/mismatch all mean "can't send yet"
-    const inputsBlocked = status === ConnectionStatus.connected
+    const inputsBlocked = fileTransferActive
+        || status === ConnectionStatus.connected
         || status === ConnectionStatus.unsupported
         || status === ConnectionStatus.verifying
         || status === ConnectionStatus.mismatch;
@@ -525,6 +527,17 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                         >
                             <ClipboardIcon className="h-5 w-5" />
                             <Typography className="font-header">{t('navbar.paste')}</Typography>
+                        </button>
+
+                        <button
+                            disabled={false}
+                            className={`flex items-center space-x-1 p-2 gap-2 rounded disabled:text-ash disabled:hover:bg-transparent ${
+                                activeView === "files" ? "disabled:border-ash border border-text" : "hover:bg-ash"
+                            }`}
+                            onClick={() => onNavigate("files")}
+                        >
+                            <FolderIcon className="h-5 w-5" />
+                            <Typography className="font-header">{t('navbar.files')}</Typography>
                         </button>
 
                         <button
@@ -645,6 +658,20 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                         >
                             <ClipboardIcon className="h-5 w-5" />
                             <span>{t('navbar.paste')}</span>
+                        </button>
+
+                        <button
+                            disabled={false}
+                            className={`flex font-header items-center space-x-1 px-3 py-2 gap-1 rounded disabled:text-ash disabled:hover:bg-transparent ${
+                                activeView === "files" ? "bg-ash" : "hover:bg-ash"
+                            }`}
+                            onClick={() => {
+                                onNavigate("files");
+                                setIsOpen(false);
+                            }}
+                        >
+                            <FolderIcon className="h-5 w-5" />
+                            <span>{t('navbar.files')}</span>
                         </button>
 
                         <button

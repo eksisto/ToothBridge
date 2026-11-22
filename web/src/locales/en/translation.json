@@ -7,6 +7,7 @@
     "navbar": {
         "liveCapture": "Live Capture",
         "paste": "Paste",
+        "files": "Files",
         "about": "About",
         "update": "Update",
         "quickStart": "Quick Start",
@@ -224,6 +225,34 @@
             "availableOnGitHub": "ToothPaste is available on GitHub for anyone to try for themselves.",
             "stillRolling": "I'm still slowly rolling it out so issues and feature requests are welcome but might take time to address. If you're interested in collaborating, contributing, or just want to chat about the project feel free to reach out!"
         }
+    },
+    "files": {
+        "title": "Files",
+        "subtitle": "Send images and documents to the ToothPaste disk.",
+        "drop": "Drop files here",
+        "dropHint": "or choose files / paste an image",
+        "choose": "Choose files",
+        "pasteHint": "to paste",
+        "send": "Send to device",
+        "working": "Working…",
+        "clear": "Clear uploaded files",
+        "capacity": "Device capacity",
+        "maxFile": "Max file",
+        "link": "BLE link",
+        "chunk": "Chunk size",
+        "selected": "{{count}} file(s) selected",
+        "remove": "Remove",
+        "notReady": "Connect and verify a ToothPaste device first.",
+        "unsupported": "File transfer needs firmware 0.11.0 or newer.",
+        "refresh": "Refresh",
+        "noStorage": "The device has no PSRAM staging buffer or free space.",
+        "sending": "Sending…",
+        "storing": "Writing to the target disk…",
+        "done": "Transfer complete. Open the ToothPaste disk on the target machine; files are under UPLOADS.",
+        "error": "Transfer failed: {{message}}",
+        "cleared": "Uploaded files cleared.",
+        "clearFailed": "The device did not confirm the clear request.",
+        "note": "The USB disk re-enumerates after each transfer; the keyboard may briefly disconnect."
     },
     "ble": {
         "sendFailed": "Send failed: {{message}}"

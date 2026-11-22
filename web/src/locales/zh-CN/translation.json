@@ -7,6 +7,7 @@
     "navbar": {
         "liveCapture": "实时捕获",
         "paste": "粘贴",
+        "files": "文件",
         "about": "关于",
         "update": "更新",
         "quickStart": "快速入门",
@@ -223,6 +224,34 @@
             "availableOnGitHub": "ToothPaste 已在 GitHub 上发布，任何人都可以亲自试用。",
             "stillRolling": "项目还在慢慢打磨中，issue 和功能建议都欢迎，不过可能要等一阵才会处理。无论是想合作、贡献代码，还是单纯想聊聊这个项目，都欢迎随时找我！"
         }
+    },
+    "files": {
+        "title": "文件",
+        "subtitle": "把图片、文档发送到 ToothPaste 磁盘。",
+        "drop": "拖入文件",
+        "dropHint": "也可以选择文件或粘贴图片",
+        "choose": "选择文件",
+        "pasteHint": "粘贴",
+        "send": "发送到设备",
+        "working": "处理中…",
+        "clear": "清空已上传文件",
+        "capacity": "设备容量",
+        "maxFile": "单文件上限",
+        "link": "BLE 链路",
+        "chunk": "分片大小",
+        "selected": "已选择 {{count}} 个文件",
+        "remove": "移除",
+        "notReady": "请先连接并验证 ToothPaste 设备。",
+        "unsupported": "文件传输需要 0.11.0 或更新固件。",
+        "refresh": "重试",
+        "noStorage": "设备没有 PSRAM 缓冲区或剩余空间不足。",
+        "sending": "发送中…",
+        "storing": "正在写入目标机磁盘…",
+        "done": "传输完成。在目标机打开 ToothPaste 磁盘，文件在 UPLOADS 目录。",
+        "error": "传输失败：{{message}}",
+        "cleared": "已清空上传文件。",
+        "clearFailed": "设备没有确认清空请求。",
+        "note": "每次传输完成后 USB 磁盘会重新枚举，键盘可能短暂断开。"
     },
     "ble": {
         "sendFailed": "发送失败：{{message}}"

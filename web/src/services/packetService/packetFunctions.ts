@@ -191,6 +191,85 @@ export function createMouseJigglePacket(enable: boolean): EncryptedData {
     return encryptedPacket;
 }
 
+// ------------------------------------------------------------- files ------
+
+function createFileEncryptedData(
+    packetData: Extract<EncryptedData["packetData"], { case:
+        | "fileBeginPacket"
+        | "fileChunkPacket"
+        | "fileEndPacket"
+        | "fileAbortPacket"
+        | "fileCapsRequest"
+        | "fileClearRequest" }>
+): EncryptedData {
+    return create(ToothPacketPB.EncryptedDataSchema, {
+        packetType: ToothPacketPB.EncryptedData_PacketType.FILE_TRANSFER,
+        packetData,
+    });
+}
+
+export function createFileBeginPacket(
+    transferId: number,
+    name: string,
+    size: number,
+    sha256: Uint8Array,
+    mime: string
+): EncryptedData {
+    return createFileEncryptedData({
+        case: "fileBeginPacket",
+        value: create(ToothPacketPB.FileBeginPacketSchema, {
+            transferId,
+            name,
+            size,
+            sha256,
+            mime,
+        }),
+    });
+}
+
+export function createFileChunkPacket(
+    transferId: number,
+    offset: number,
+    data: Uint8Array
+): EncryptedData {
+    return createFileEncryptedData({
+        case: "fileChunkPacket",
+        value: create(ToothPacketPB.FileChunkPacketSchema, {
+            transferId,
+            offset,
+            data,
+        }),
+    });
+}
+
+export function createFileEndPacket(transferId: number): EncryptedData {
+    return createFileEncryptedData({
+        case: "fileEndPacket",
+        value: create(ToothPacketPB.FileEndPacketSchema, { transferId }),
+    });
+}
+
+export function createFileAbortPacket(transferId: number): EncryptedData {
+    return createFileEncryptedData({
+        case: "fileAbortPacket",
+        value: create(ToothPacketPB.FileAbortPacketSchema, { transferId }),
+    });
+}
+
+export function createFileCapsRequest(): EncryptedData {
+    return createFileEncryptedData({
+        case: "fileCapsRequest",
+        value: create(ToothPacketPB.FileCapsRequestSchema, {}),
+    });
+}
+
+export function createFileClearRequest(): EncryptedData {
+    return createFileEncryptedData({
+        case: "fileClearRequest",
+        value: create(ToothPacketPB.FileClearRequestSchema, {}),
+    });
+}
+
 export function unpackResponsePacket(responsePacketBytes: Uint8Array): ResponsePacket {
     // Deserialize the ResponsePacket from binary data
     return fromBinary(ToothPacketPB.ResponsePacketSchema, responsePacketBytes);

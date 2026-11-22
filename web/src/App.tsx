@@ -5,6 +5,7 @@ import "./styles/index.css";
 import Navbar from "./components/Navigation/Navbar";
 import BulkSend from "./views/BulkSend";
 import LiveCapture from "./views/LiveCapture";
+import Files from "./views/Files";
 import { BLEProvider } from "./context/BLEContext";
 import ECDHOverlay from "./components/overlays/ECDHOverlay";
 import UpdateController from "./components/overlays/UpdateOverlay";
@@ -45,6 +46,8 @@ function App() {
                 return <BulkSend />;
             case "live":
                 return <LiveCapture />;
+            case "files":
+                return <Files />;
             case "about":
                 return <About />;
             default:
