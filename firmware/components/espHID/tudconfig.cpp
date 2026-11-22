@@ -1,12 +1,20 @@
 #include "tinyusb.h"
 #include "class/hid/hid_device.h"
+#if CONFIG_TOOTHPASTE_MSC_SPIKE
+#include "class/msc/msc_device.h"
+#endif
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
 
-
+#if CONFIG_TOOTHPASTE_MSC_SPIKE
+#define TOOTHPASTE_USB_ITF_COUNT 4
+#define TUSB_DESC_TOTAL_LEN      (TUD_CONFIG_DESC_LEN + CFG_TUD_HID * TUD_HID_DESC_LEN + TUD_MSC_DESC_LEN)
+#else
+#define TOOTHPASTE_USB_ITF_COUNT 3
 #define TUSB_DESC_TOTAL_LEN      (TUD_CONFIG_DESC_LEN + CFG_TUD_HID * TUD_HID_DESC_LEN)
+#endif
 
 static const char *TAG = "hid_keyboard";
 
@@ -37,7 +45,7 @@ uint8_t const desc_systemControl[] =
 };
 
 
-const char *hid_string_descriptor[7] = {
+const char *hid_string_descriptor[] = {
     // array of pointer to string descriptors
     (char[]){0x09, 0x04},     // 0: is supported language is English (0x0409)
     "Brisk4t",                // 1: Manufacturer
@@ -46,6 +54,9 @@ const char *hid_string_descriptor[7] = {
     "ToothPaste Boot Keyboard",   // 4: HID
     "ToothPaste Boot Mouse",      // 5: HID
     "ToothPaste Generic Input",   // 6: HID
+#if CONFIG_TOOTHPASTE_MSC_SPIKE
+    "ToothPaste Storage",         // 7: MSC
+#endif
 };
 
 tusb_desc_device_t const desc_device =
@@ -71,13 +82,17 @@ tusb_desc_device_t const desc_device =
 
 static const uint8_t hid_configuration_descriptor[] = {
     // Configuration number, interface count, string index, total length, attribute, power in mA
-    TUD_CONFIG_DESCRIPTOR(1, 3, 0, TUSB_DESC_TOTAL_LEN, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 500),
+    TUD_CONFIG_DESCRIPTOR(1, TOOTHPASTE_USB_ITF_COUNT, 0, TUSB_DESC_TOTAL_LEN, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 500),
 
     // Interface number, string index, boot protocol (none/boot keyboard/boot mouse), report descriptor len, EP In address, size & polling interval
     TUD_HID_DESCRIPTOR(0, 4, HID_ITF_PROTOCOL_KEYBOARD, sizeof(desc_boot_keyboard), 0x81, 64, 1),
     TUD_HID_DESCRIPTOR(1, 5, HID_ITF_PROTOCOL_MOUSE, sizeof(desc_boot_mouse), 0x82, 64, 1),
     TUD_HID_DESCRIPTOR(2, 6, HID_ITF_PROTOCOL_NONE, sizeof(desc_consumerControl), 0x83, 64, 1),
     //TUD_HID_DESCRIPTOR(3, 6, HID_ITF_PROTOCOL_NONE, sizeof(desc_systemControl), 0x84, 64, 1),
+#if CONFIG_TOOTHPASTE_MSC_SPIKE
+    // Interface number, string index, EP Out, EP In, EP size
+    TUD_MSC_DESCRIPTOR(3, 7, 0x04, 0x84, 64),
+#endif
 };
 
 // Send a test keyboard string without the keyboard library

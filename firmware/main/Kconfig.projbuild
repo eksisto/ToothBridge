@@ -16,4 +16,12 @@ menu "ToothPaste"
         help
             GPIO pin number connected to the WS2812 RGB LED data line.
 
+    config TOOTHPASTE_MSC_SPIKE
+        bool "Enable read-only USB MSC storage spike"
+        default n
+        help
+            Expose a read-only FAT16 volume over USB Mass Storage alongside
+            the HID interfaces. Used to validate host compatibility before
+            the file-transfer protocol is implemented. Not for production.
+
 endmenu

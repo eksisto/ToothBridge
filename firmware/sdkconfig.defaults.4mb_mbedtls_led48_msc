@@ -1,0 +1,46 @@
+# Build variant: 4 MB flash, software mbedTLS, RGB LED GPIO48, quad PSRAM,
+# read-only USB MSC spike. Target board: ESP32-S3 SuperMini (FH4R2).
+#
+# The base sdkconfig.defaults selects octal PSRAM. The SuperMini has 2 MB
+# quad PSRAM, so override it here. IGNORE_NOTFOUND is disabled so a missing
+# PSRAM shows up immediately instead of silently booting without it.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHMODE="dio"
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHFREQ="80m"
+
+CONFIG_SPIRAM_MODE_QUAD=y
+# CONFIG_SPIRAM_MODE_OCT is not set
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=n
+
+# File-transfer MTU / PHY. BLEDevice::setMTU(517) is also called at runtime.
+CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=517
+CONFIG_BT_NIMBLE_LL_CFG_FEAT_LE_2M_PHY=y
+
+# Software crypto path, LED on the SuperMini's WS2812 pin.
+CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO=y
+CONFIG_TOOTHPASTE_RGB_LED_PIN=48
+CONFIG_TOOTHPASTE_MSC_SPIKE=y
+
+# The spike uses a custom 512-byte-sector diskio over the raw storage
+# partition, so the wear-levelling sector size stays at its default 4096.
+# That keeps the Arduino SD library (which assumes FATFS.ssize exists) happy.
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_MAX_LFN=255
+CONFIG_FATFS_USE_LABEL=y
+# Treat filenames from the API as UTF-8 instead of OEM code page 437.
+CONFIG_FATFS_API_ENCODING_UTF_8=y
+
+# FatFS keeps a 4 KB sector buffer inside each FIL with FF_MAX_SS=4096.
+# mscSpikeInit() formats and populates the volume from app_main, so give the
+# main task enough stack for a FIL plus the FatFS call chain.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
+
+# 1.5 MB app + 2.4 MB storage, see partitions_4mb_storage.csv.
+CONFIG_PARTITION_TABLE_SINGLE_APP=n
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_4mb_storage.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions_4mb_storage.csv"

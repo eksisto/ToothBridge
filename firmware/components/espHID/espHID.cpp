@@ -8,6 +8,7 @@
 #include "IDFHIDMouse.h"
 #include "IDFHIDConsumerControl.h"
 #include "IDFHIDSystemControl.h"
+#include "mscSpike.h"
 
 // TODO: tud_hid_report_complete_cb is commented out below. Without it, SendReport
 // holds the semaphore indefinitely if the host never ACKs — the lock() loop in
@@ -46,6 +47,11 @@ IDFHIDConsumerControl control(2); // Consumer Control
 
 void hidSetup()
 {
+#if CONFIG_TOOTHPASTE_MSC_SPIKE
+  // Format/populate the read-only volume before USB enumeration so the host
+  // never sees a half-initialized filesystem.
+  mscSpikeInit();
+#endif
   tudsetup();
   // begin() creates the shared FreeRTOS semaphore used by all HID interfaces.
   // mouse and control share the same semaphore and don't need their own begin() calls,
