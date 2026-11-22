@@ -10,15 +10,15 @@
 #include "SecureSession.h"
 #include "toothpacket.pb.h"
 
-#define FIRMWARE_VERSION            "0.10.0"
+#define FIRMWARE_VERSION            "0.11.0"
 #define BLE_DEVICE_DEFAULT_NAME     "Toothpaste"
 #define SERVICE_UUID                "19b10000-e8f2-537e-4f6c-d104768a1214"
 #define TX_TO_TOOTHPASTE_CHARACTERISTIC "6856e119-2c7b-455a-bf42-cf7ddd2c5907"
 #define RESPONSE_CHARACTERISTIC     "6856e119-2c7b-455a-bf42-cf7ddd2c5908"
 #define MAC_CHARACTERISTIC_UUID     "19b10002-e8f2-537e-4f6c-d104768a1214"
 
-// Max serialized DataPacket: IV(14) + encryptedData(231) + authTag(22) + scalars(~11) ≈ 278 bytes
-#define BLE_MAX_RAW_PACKET 320
+// Max serialized DataPacket at ATT MTU 517: ~503 bytes. Keep headroom.
+#define BLE_MAX_RAW_PACKET 600
 
 struct RawPacket {
     uint8_t  data[BLE_MAX_RAW_PACKET];
@@ -31,6 +31,7 @@ extern QueueHandle_t      packetQueue;
 extern char               clientPubKey[70];
 extern size_t             clientPubKeyLen;
 extern bool               decryptFailedNotified; // DECRYPT_FAILED notify throttle: one per connection
+extern uint16_t           bleConnId;              // NimBLE connection handle, 0 when disconnected
 
 enum NotificationType : uint8_t {
     KEEPALIVE,
@@ -68,5 +69,6 @@ void generateSharedSecret(toothpaste_DataPacket* packet, SecureSession* session)
 void authenticateClient(toothpaste_DataPacket* packet, SecureSession* session);
 void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session);
 void notifyResponsePacket(toothpaste_ResponsePacket_ResponseType responseType, const uint8_t* challengeData, size_t challengeDataLen);
+void notifyFileResponse(toothpaste_ResponsePacket_ResponseType responseType, const uint8_t* fileData, size_t fileDataLen);
 
 #endif // BLE_H

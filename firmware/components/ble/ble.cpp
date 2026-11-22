@@ -3,17 +3,21 @@
 #include "StateManager.h"
 #include "esp_log.h"
 
+#include "host/ble_att.h"
+#include "host/ble_gap.h"
+
 // Global definitions — declared extern in ble.h for use by ble_auth.cpp and ble_dispatch.cpp
 BLEServer*         bluServer              = NULL;
 BLECharacteristic* inputCharacteristic    = NULL;
 BLECharacteristic* responseCharacteristic = NULL;
 BLECharacteristic* macCharacteristic      = NULL;
 
-QueueHandle_t packetQueue  = xQueueCreate(20, sizeof(RawPacket));
+QueueHandle_t packetQueue  = xQueueCreate(32, sizeof(RawPacket));
 bool          manualDisconnect = false;
 
 char   clientPubKey[70];
 size_t clientPubKeyLen = 0;
+uint16_t bleConnId = 0;
 
 // Set when a DECRYPT_FAILED notification has been sent for the current
 // connection; reset on disconnect so the next connection can report again
@@ -25,7 +29,7 @@ static void createPacketTask(SecureSession* sec) {
   xTaskCreatePinnedToCore(
     packetTask,
     "PacketWorker",
-    8192,
+    16384, // file END runs FatFS on this task (FIL/DIR sector buffers)
     sec, // persistent task shares 1 ECDH session
     1,
     nullptr,
@@ -40,6 +44,11 @@ void DeviceServerCallbacks::onConnect(BLEServer* bluServer)
 
   if (connectedCount == 0) {
     esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_CONN_HDL0, ESP_PWR_LVL_P9); // max power once connected
+    bleConnId = bluServer->getConnId();
+    int phyRc = ble_gap_set_prefered_le_phy(bleConnId, BLE_GAP_LE_PHY_2M_MASK,
+                                            BLE_GAP_LE_PHY_2M_MASK, 0);
+    ESP_LOGI(TAG, "conn=%u MTU=%u, 2M PHY request rc=%d", bleConnId,
+             ble_att_mtu(bleConnId), phyRc);
     stateManager->setState(UNPAIRED);
   }
   // TODO: improve multi-client rejection strategy
@@ -54,6 +63,7 @@ void DeviceServerCallbacks::onDisconnect(BLEServer* bluServer)
 {
   // getConnectedCount() hasn't decremented yet when this fires, so still shows 1 at true disconnect
   if (bluServer->getConnectedCount() <= 1) {
+    bleConnId = 0;
     decryptFailedNotified = false; // re-arm the per-connection DECRYPT_FAILED throttle
     if (manualDisconnect) {
       manualDisconnect = false;
@@ -108,6 +118,9 @@ void bleSetup(SecureSession* session)
   ESP_LOGI(TAG, "Device name: %s", deviceName.c_str());
 
   BLEDevice::init(deviceName.length() > 0 ? deviceName.c_str() : BLE_DEVICE_DEFAULT_NAME);
+  // Ask for MTU 517 so the app can send ~420 B file chunks in one write.
+  esp_err_t mtuErr = BLEDevice::setMTU(517);
+  ESP_LOGI(TAG, "preferred ATT MTU 517 (setMTU rc=%d)", mtuErr);
 
   bluServer = BLEDevice::createServer();
   bluServer->setCallbacks(new DeviceServerCallbacks());

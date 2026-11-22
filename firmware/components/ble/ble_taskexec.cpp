@@ -1,6 +1,12 @@
 #include "ble.h"
 #include "StateManager.h"
+#include "mscSpike.h"
 #include "esp_system.h"
+
+#include <cstring>
+
+#include "host/ble_att.h"
+#include "host/ble_gap.h"
 
 #include "pb_decode.h"
 #include "pb_encode.h"
@@ -8,14 +14,139 @@
 
 static const char* TAG = "BLE_TASK";
 
+// File transfer ACK pacing: one notify per 8 chunks (or on the final chunk).
+static uint32_t s_fileAckCount = 0;
+static uint32_t s_fileExpected = 0;
+
+static void put32le(uint8_t* p, uint32_t v)
+{
+  p[0] = (uint8_t)(v & 0xff);
+  p[1] = (uint8_t)((v >> 8) & 0xff);
+  p[2] = (uint8_t)((v >> 16) & 0xff);
+  p[3] = (uint8_t)((v >> 24) & 0xff);
+}
+
+static void sendResponse(toothpaste_ResponsePacket_ResponseType responseType,
+                         const uint8_t* challengeData, size_t challengeDataLen,
+                         const uint8_t* fileData, size_t fileDataLen)
+{
+  uint8_t buffer[320];
+  pb_ostream_t stream = pb_ostream_from_buffer(buffer, sizeof(buffer));
+
+  toothpaste_ResponsePacket responsePacket = toothpaste_ResponsePacket_init_default;
+  strncpy(responsePacket.firmwareVersion, FIRMWARE_VERSION, sizeof(responsePacket.firmwareVersion) - 1);
+  responsePacket.firmwareVersion[sizeof(responsePacket.firmwareVersion) - 1] = '\0';
+  responsePacket.responseType = responseType;
+
+  if (challengeData != nullptr && challengeDataLen > 0) {
+    size_t copyLen = (challengeDataLen < sizeof(responsePacket.challengeData.bytes))
+                         ? challengeDataLen
+                         : sizeof(responsePacket.challengeData.bytes);
+    memcpy(responsePacket.challengeData.bytes, challengeData, copyLen);
+    responsePacket.challengeData.size = copyLen;
+  }
+
+  if (fileData != nullptr && fileDataLen > 0) {
+    size_t copyLen = (fileDataLen < sizeof(responsePacket.fileData.bytes))
+                         ? fileDataLen
+                         : sizeof(responsePacket.fileData.bytes);
+    memcpy(responsePacket.fileData.bytes, fileData, copyLen);
+    responsePacket.fileData.size = copyLen;
+  }
+
+  if (!pb_encode(&stream, toothpaste_ResponsePacket_fields, &responsePacket)) {
+    ESP_LOGE(TAG, "Encoding response packet failed: %s", PB_GET_ERROR(&stream));
+    return;
+  }
+
+  responseCharacteristic->setValue(buffer, stream.bytes_written);
+  responseCharacteristic->notify();
+}
+
+void notifyResponsePacket(toothpaste_ResponsePacket_ResponseType responseType,
+                          const uint8_t* challengeData, size_t challengeDataLen)
+{
+  sendResponse(responseType, challengeData, challengeDataLen, nullptr, 0);
+}
+
+void notifyFileResponse(toothpaste_ResponsePacket_ResponseType responseType,
+                        const uint8_t* fileData, size_t fileDataLen)
+{
+  sendResponse(responseType, nullptr, 0, fileData, fileDataLen);
+}
+
+static void sendFileAck(uint32_t transferId, uint32_t received, uint8_t status)
+{
+  uint8_t d[9];
+  put32le(d, transferId);
+  put32le(d + 4, received);
+  d[8] = status;
+  notifyFileResponse(toothpaste_ResponsePacket_ResponseType_FILE_ACK, d, sizeof(d));
+}
+
+static void sendFileError(uint32_t transferId, uint8_t code, const char* message)
+{
+  uint8_t d[64] = {};
+  put32le(d, transferId);
+  d[4] = code;
+  size_t len = message ? strlen(message) : 0;
+  if (len > sizeof(d) - 6) len = sizeof(d) - 6;
+  d[5] = (uint8_t)len;
+  if (len > 0) memcpy(d + 6, message, len);
+  notifyFileResponse(toothpaste_ResponsePacket_ResponseType_FILE_ERROR, d, 6 + len);
+}
+
+static void sendFileCaps()
+{
+  MscSpikeCaps caps = {};
+  mscSpikeGetCaps(&caps);
+
+  uint16_t mtu = (bleConnId != 0) ? ble_att_mtu(bleConnId) : 0;
+  uint8_t txPhy = 0;
+  uint8_t rxPhy = 0;
+  if (bleConnId != 0) {
+    if (ble_gap_read_le_phy(bleConnId, &txPhy, &rxPhy) != 0) {
+      txPhy = 0;
+      rxPhy = 0;
+    }
+  }
+  (void)rxPhy;
+  if (mtu == 0) mtu = 256;
+
+  // The outer DataPacket adds ~55-60 B of protobuf/IV/tag overhead. Leave
+  // room for that, otherwise a full chunk overflows the ATT payload.
+  uint16_t maxChunk = 0;
+  if (mtu >= 120) {
+    int chunk = (int)mtu - 64;
+    if (chunk > 420) chunk = 420;
+    maxChunk = (uint16_t)chunk;
+  }
+
+  uint8_t d[22] = {};
+  d[0] = 1; // file protocol version
+  d[1] = (txPhy == BLE_GAP_LE_PHY_2M) ? 2 : (txPhy != 0 ? 1 : 0);
+  d[2] = (uint8_t)(mtu & 0xff);
+  d[3] = (uint8_t)(mtu >> 8);
+  d[4] = (uint8_t)(maxChunk & 0xff);
+  d[5] = (uint8_t)(maxChunk >> 8);
+  put32le(d + 6, caps.free_bytes);
+  put32le(d + 10, caps.max_file);
+  put32le(d + 14, caps.buffer_bytes);
+  put32le(d + 18, caps.total_bytes);
+
+  ESP_LOGI(TAG, "FILE_CAPS mtu=%u phy=%u maxChunk=%u free=%lu maxFile=%lu buffer=%lu",
+           mtu, d[1], maxChunk, (unsigned long)caps.free_bytes,
+           (unsigned long)caps.max_file, (unsigned long)caps.buffer_bytes);
+  notifyFileResponse(toothpaste_ResponsePacket_ResponseType_FILE_CAPS, d, sizeof(d));
+}
+
 // Decrypt a data packet and dispatch its payload to the appropriate HID function
 void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
 {
   int64_t t0 = esp_timer_get_time();
 
-  // Average decryption time: ~377us with key caching; ~13ms without
-  // Max encryptedData field is 228 bytes; +2 matches the original buffer sizing
-  uint8_t decrypted_bytes[230];
+  // Max encryptedData is 460 B at MTU 517; keep a little headroom.
+  uint8_t decrypted_bytes[480];
   toothpaste_EncryptedData decrypted = toothpaste_EncryptedData_init_default;
 
   int ret = session->decrypt(packet, decrypted_bytes, clientPubKey);
@@ -111,37 +242,88 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
       break;
     }
 
+    case toothpaste_EncryptedData_fileBeginPacket_tag:
+    {
+      auto& fp = decrypted.packetData.fileBeginPacket;
+      char err[64] = {};
+      if (fp.sha256.size != 32) {
+        sendFileError(fp.transferId, 1, "sha256 required");
+        break;
+      }
+      if (!mscSpikeBeginTransfer(fp.transferId, fp.name, fp.size, fp.sha256.bytes,
+                                 err, sizeof(err))) {
+        sendFileError(fp.transferId, 2, err);
+        break;
+      }
+      s_fileAckCount = 0;
+      s_fileExpected = fp.size;
+      ESP_LOGI(TAG, "FILE_BEGIN id=%lu name='%s' size=%lu",
+               (unsigned long)fp.transferId, fp.name, (unsigned long)fp.size);
+      sendFileAck(fp.transferId, 0, 1);
+      break;
+    }
+
+    case toothpaste_EncryptedData_fileChunkPacket_tag:
+    {
+      auto& fc = decrypted.packetData.fileChunkPacket;
+      char err[64] = {};
+      uint32_t received = 0;
+      if (!mscSpikeWriteChunk(fc.transferId, fc.offset, fc.data.bytes,
+                              fc.data.size, &received, err, sizeof(err))) {
+        sendFileError(fc.transferId, 3, err);
+        break;
+      }
+      s_fileAckCount++;
+      if (s_fileAckCount >= 8 || received == s_fileExpected) {
+        s_fileAckCount = 0;
+        sendFileAck(fc.transferId, received, 0);
+      }
+      break;
+    }
+
+    case toothpaste_EncryptedData_fileEndPacket_tag:
+    {
+      auto& fe = decrypted.packetData.fileEndPacket;
+      char err[64] = {};
+      s_fileAckCount = 0;
+      s_fileExpected = 0;
+      if (!mscSpikeEndTransfer(fe.transferId, err, sizeof(err))) {
+        sendFileError(fe.transferId, 4, err);
+        break;
+      }
+      uint8_t d[4];
+      put32le(d, fe.transferId);
+      notifyFileResponse(toothpaste_ResponsePacket_ResponseType_FILE_OK, d, sizeof(d));
+      break;
+    }
+
+    case toothpaste_EncryptedData_fileAbortPacket_tag:
+    {
+      auto& fa = decrypted.packetData.fileAbortPacket;
+      mscSpikeAbortTransfer(fa.transferId);
+      s_fileAckCount = 0;
+      s_fileExpected = 0;
+      sendFileError(fa.transferId, 0x10, "aborted");
+      break;
+    }
+
+    case toothpaste_EncryptedData_fileCapsRequest_tag:
+      sendFileCaps();
+      break;
+
+    case toothpaste_EncryptedData_fileClearRequest_tag:
+    {
+      char err[64] = {};
+      uint8_t status = mscSpikeClearUploads(err, sizeof(err));
+      uint8_t d[1] = {status};
+      notifyFileResponse(toothpaste_ResponsePacket_ResponseType_FILE_CLEARED, d, sizeof(d));
+      break;
+    }
+
     default:
       ESP_LOGW(TAG, "UNKNOWN   decrypt=%lldus  tag=%d", decryptUs, decrypted.which_packetData);
       break;
   }
-}
-
-// Send a protobuf ResponsePacket to the client via BLE notify
-void notifyResponsePacket(toothpaste_ResponsePacket_ResponseType responseType, const uint8_t* challengeData, size_t challengeDataLen)
-{
-  uint8_t buffer[256];
-  pb_ostream_t stream = pb_ostream_from_buffer(buffer, sizeof(buffer));
-
-  toothpaste_ResponsePacket responsePacket = toothpaste_ResponsePacket_init_default;
-  strncpy(responsePacket.firmwareVersion, FIRMWARE_VERSION, sizeof(responsePacket.firmwareVersion) - 1);
-  responsePacket.firmwareVersion[sizeof(responsePacket.firmwareVersion) - 1] = '\0';
-  responsePacket.responseType = responseType;
-
-  if (challengeData != nullptr && challengeDataLen > 0) {
-    size_t copyLen = (challengeDataLen < sizeof(responsePacket.challengeData.bytes))
-                     ? challengeDataLen : sizeof(responsePacket.challengeData.bytes);
-    memcpy(responsePacket.challengeData.bytes, challengeData, copyLen);
-    responsePacket.challengeData.size = copyLen;
-  }
-
-  if (!pb_encode(&stream, toothpaste_ResponsePacket_fields, &responsePacket)) {
-    ESP_LOGE(TAG, "Encoding response packet failed: %s", PB_GET_ERROR(&stream));
-    return;
-  }
-
-  responseCharacteristic->setValue(buffer, stream.bytes_written);
-  responseCharacteristic->notify();
 }
 
 // Persistent RTOS task: receives raw BLE packets, decodes protobuf, routes to auth or data path

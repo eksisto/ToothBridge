@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""
+ToothPaste file-transfer probe (independent of the UI).
+
+Reuses the identity and device public key saved by tools/ble_probe.py:
+    ~/.config/toothpaste-ble-probe/identity.pem
+    ~/.config/toothpaste-ble-probe/device_pubkey.txt
+
+Usage:
+    .venv/bin/python tools/ble_file_probe.py
+    .venv/bin/python tools/ble_file_probe.py --file ./photo.jpg --clear
+    .venv/bin/python tools/ble_file_probe.py --size 1048576
+
+It connects, authenticates, requests FILE_CAPS, sends a file through the
+existing encrypted protocol, waits for FILE_OK, then reads the file back from
+the mounted ToothPaste volume and compares SHA-256.
+"""
+
+import argparse
+import asyncio
+import base64
+import hashlib
+import os
+import random
+import struct
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ble_probe as bp  # noqa: E402
+
+from bleak import BleakClient  # noqa: E402
+from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF  # noqa: E402
+
+RESPONSE_NAMES = {
+    0: "KEEPALIVE", 1: "PEER_UNKNOWN", 2: "PEER_KNOWN", 3: "CHALLENGE",
+    4: "DECRYPT_FAILED", 5: "PONG", 6: "FILE_ACK", 7: "FILE_CAPS",
+    8: "FILE_OK", 9: "FILE_ERROR", 10: "FILE_CLEARED",
+}
+
+
+def file_caps_inner() -> bytes:
+    return bp._vi(1, 6) + bp._ld(13, b"")
+
+
+def file_clear_inner() -> bytes:
+    return bp._vi(1, 6) + bp._ld(14, b"")
+
+
+def file_begin_inner(tid: int, name: str, size: int, sha: bytes, mime: str) -> bytes:
+    inner = (
+        bp._vi(1, tid)
+        + bp._ld(2, name.encode("utf-8"))
+        + bp._vi(3, size)
+        + bp._ld(4, sha)
+        + bp._ld(5, mime.encode("utf-8"))
+    )
+    return bp._vi(1, 6) + bp._ld(9, inner)
+
+
+def file_chunk_inner(tid: int, offset: int, data: bytes) -> bytes:
+    inner = bp._vi(1, tid) + bp._vi(2, offset) + bp._ld(3, data)
+    return bp._vi(1, 6) + bp._ld(10, inner)
+
+
+def file_end_inner(tid: int) -> bytes:
+    return bp._vi(1, 6) + bp._ld(11, bp._vi(1, tid))
+
+
+def parse_caps(fd: bytes) -> dict:
+    if len(fd) < 22:
+        raise ValueError(f"short FILE_CAPS: {len(fd)}")
+    protocol, phy, mtu, max_chunk, free_bytes, max_file, buffer_bytes, total_bytes = \
+        struct.unpack_from("<BBHHIIII", fd)
+    return {
+        "protocol": protocol, "phy": phy, "mtu": mtu, "maxChunk": max_chunk,
+        "freeBytes": free_bytes, "maxFile": max_file,
+        "bufferBytes": buffer_bytes, "totalBytes": total_bytes,
+    }
+
+
+def parse_ack(fd: bytes) -> tuple[int, int, int]:
+    if len(fd) < 9:
+        raise ValueError(f"short FILE_ACK: {len(fd)}")
+    return struct.unpack_from("<IIB", fd)
+
+
+def parse_error(fd: bytes) -> tuple[int, int, str]:
+    if len(fd) < 6:
+        return 0, 0, "short FILE_ERROR"
+    tid, code, msg_len = struct.unpack_from("<IBB", fd)
+    msg = fd[6:6 + msg_len].decode("utf-8", errors="replace")
+    return tid, code, msg
+
+
+def find_mount() -> Path | None:
+    # The auto-mount path is stable on this host; fall back to /proc/mounts.
+    candidate = Path("/media/linus/TOOTHPASTE")
+    if (candidate / "UPLOADS").is_dir():
+        return candidate
+    try:
+        for line in Path("/proc/mounts").read_text().splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and "TOOTHPASTE" in parts:
+                p = Path(parts[1].replace("\\040", " "))
+                if (p / "UPLOADS").is_dir():
+                    return p
+    except OSError:
+        pass
+    return None
+
+
+async def wait_event(queue: asyncio.Queue, predicate, timeout: float):
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        try:
+            event = await asyncio.wait_for(queue.get(), timeout=remaining)
+        except asyncio.TimeoutError:
+            return None
+        if predicate(event):
+            return event
+
+
+async def send_inner(client: BleakClient, key: bytes, inner: bytes, label: str | None = None):
+    iv = os.urandom(12)
+    ct_tag = AESGCM(key).encrypt(iv, inner, None)
+    pkt = bp.build_encrypted_packet(iv, ct_tag[:-16], ct_tag[-16:])
+    await client.write_gatt_char(bp.TX_CHAR, pkt, response=False)
+    if label:
+        bp.log(f"==> {label} ({len(pkt)}B)")
+
+
+async def authenticate(client: BleakClient, queue: asyncio.Queue, deadline: float) -> bytes:
+    if not bp.IDENTITY_FILE.exists():
+        raise RuntimeError(f"no identity at {bp.IDENTITY_FILE}; pair with tools/ble_probe.py first")
+    if not bp.DEVICE_PUBKEY.exists():
+        raise RuntimeError(f"no device pubkey at {bp.DEVICE_PUBKEY}; pair first")
+
+    my_priv = serialization.load_pem_private_key(bp.IDENTITY_FILE.read_bytes(), password=None)
+    my_pub65 = my_priv.public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    auth_pkt = bp.build_auth_packet(base64.b64encode(my_pub65))
+
+    salt = None
+    while time.monotonic() < deadline:
+        await client.write_gatt_char(bp.TX_CHAR, auth_pkt, response=False)
+        cycle_end = time.monotonic() + 5
+        while time.monotonic() < cycle_end:
+            event = await wait_event(
+                queue,
+                lambda e: e[0] in (1, 2, 3),
+                max(0.1, cycle_end - time.monotonic()),
+            )
+            if event is None:
+                break
+            rtype, challenge, fw, _ = event
+            if rtype == 3 and len(challenge) >= 32:
+                salt = challenge[:32]
+                bp.log(f"<== CHALLENGE fw={fw}")
+                break
+            if rtype == 1:
+                bp.log("<== PEER_UNKNOWN (board does not know this identity; re-pair)")
+                return b""
+        if salt:
+            break
+
+    if not salt:
+        raise RuntimeError("no CHALLENGE; identity/pairing is stale")
+
+    dev_pub_b64 = bp.PUBKEY_RE.findall(bp.DEVICE_PUBKEY.read_text(errors="replace"))[-1]
+    dev_pub = ec.EllipticCurvePublicKey.from_encoded_point(
+        ec.SECP256R1(), base64.b64decode(dev_pub_b64))
+    shared = my_priv.exchange(ec.ECDH(), dev_pub)
+    key = HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=bp.HKDF_INFO).derive(shared)
+    bp.log("session key derived")
+    return key
+
+
+async def run(args) -> int:
+    if args.file:
+        data = Path(args.file).read_bytes()
+        name = args.name or Path(args.file).name
+        mime = args.mime or ""
+    else:
+        data = os.urandom(args.size)
+        name = args.name or f"probe-{args.size}.bin"
+        mime = "application/octet-stream"
+
+    if len(data) == 0:
+        raise RuntimeError("empty file")
+    sha = hashlib.sha256(data).digest()
+    bp.log(f"file '{name}', {len(data)} B, sha256={sha.hex()}")
+
+    queue: asyncio.Queue = asyncio.Queue()
+
+    def on_notify(_c, raw: bytearray):
+        fields = bp.parse_response(bytes(raw))
+        rtype = fields.get(1, [0])[0]
+        challenge = bytes(fields.get(2, [b""])[0])
+        fw = fields.get(3, [b""])[0].decode(errors="replace")
+        file_data = bytes(fields.get(4, [b""])[0])
+        queue.put_nowait((rtype, challenge, fw, file_data))
+
+    dev = await bp.find_device(args.address)
+    if dev is None:
+        bp.log("device not found (another client may be connected)")
+        return 2
+
+    bp.log(f"connecting {dev.name} [{dev.address}]")
+    async with BleakClient(dev.address) as client:
+        await client.start_notify(bp.RESP_CHAR, on_notify)
+        try:
+            await client._acquire_mtu()
+            bp.log(f"connected; ATT MTU={client.mtu_size}")
+        except Exception as e:
+            bp.log(f"connected; MTU acquire failed: {type(e).__name__}: {e}")
+
+        key = await authenticate(client, queue, time.monotonic() + args.timeout)
+        if not key:
+            return 3
+
+        await send_inner(client, key, file_caps_inner(), "FILE_CAPS request")
+        event = await wait_event(queue, lambda e: e[0] in (7, 9), 5)
+        if event is None:
+            bp.log("no FILE_CAPS response; firmware older than 0.11.0?")
+            return 4
+        rtype, _, fw, fd = event
+        if rtype == 9:
+            bp.log(f"FILE_ERROR while requesting caps: {parse_error(fd)}")
+            return 4
+        caps = parse_caps(fd)
+        bp.log(f"firmware={fw} caps={caps}")
+        if caps["maxChunk"] <= 0:
+            bp.log("maxChunk=0: link MTU too small or firmware bug")
+            return 5
+        if len(data) > caps["maxFile"]:
+            bp.log(f"file too large: {len(data)} > maxFile {caps['maxFile']}")
+            return 5
+
+        tid = random.getrandbits(32) or 1
+        await send_inner(client, key, file_begin_inner(tid, name, len(data), sha, mime),
+                         f"FILE_BEGIN id={tid}")
+        event = await wait_event(
+            queue,
+            lambda e: e[0] in (6, 9) and (e[0] == 9 or (len(e[3]) >= 9 and parse_ack(e[3])[0] == tid)),
+            5,
+        )
+        if event is None:
+            bp.log("FILE_BEGIN timeout")
+            return 6
+        rtype, _, _, fd = event
+        if rtype == 9:
+            bp.log(f"FILE_ERROR on begin: {parse_error(fd)}")
+            return 6
+        ack_id, ack_received, ack_status = parse_ack(fd)
+        if ack_status != 1:
+            bp.log(f"unexpected BEGIN ACK status={ack_status}")
+            return 6
+        bp.log("FILE_BEGIN accepted")
+
+        chunk_size = caps["maxChunk"]
+        batch = 8
+        offset = 0
+        start = time.monotonic()
+        last_log = start - 1
+        while offset < len(data):
+            end = min(offset + chunk_size * batch, len(data))
+            for off in range(offset, end, chunk_size):
+                chunk = data[off:off + chunk_size]
+                await send_inner(client, key, file_chunk_inner(tid, off, chunk))
+            batch_end = end
+            event = await wait_event(
+                queue,
+                lambda e: e[0] in (6, 9) and (
+                    e[0] == 9 or (len(e[3]) >= 9 and parse_ack(e[3])[0] == tid
+                                  and parse_ack(e[3])[1] >= batch_end)
+                ),
+                8,
+            )
+            if event is None:
+                bp.log(f"ACK timeout at {offset}/{len(data)}")
+                return 7
+            rtype, _, _, fd = event
+            if rtype == 9:
+                bp.log(f"FILE_ERROR at {offset}: {parse_error(fd)}")
+                return 7
+            offset = batch_end
+            now = time.monotonic()
+            if now - last_log >= 1:
+                elapsed = now - start
+                rate = offset / elapsed if elapsed > 0 else 0
+                bp.log(f"  {offset}/{len(data)} B ({rate/1024:.1f} KiB/s)")
+                last_log = now
+
+        send_elapsed = time.monotonic() - start
+        bp.log(f"chunks sent in {send_elapsed:.2f}s ({len(data)/send_elapsed/1024:.1f} KiB/s)")
+
+        await send_inner(client, key, file_end_inner(tid), "FILE_END")
+        event = await wait_event(queue, lambda e: e[0] in (8, 9), 30)
+        if event is None:
+            bp.log("FILE_OK timeout (USB re-enumeration / flash write)")
+            return 8
+        rtype, _, _, fd = event
+        if rtype == 9:
+            bp.log(f"FILE_ERROR on end: {parse_error(fd)}")
+            return 8
+        bp.log("FILE_OK: stored")
+
+        # The firmware re-enumerated USB; the host may need a moment to remount.
+        host_path = None
+        for _ in range(30):
+            mount = find_mount()
+            if mount:
+                candidate = mount / "UPLOADS" / name
+                if candidate.exists():
+                    host_path = candidate
+                    break
+            await asyncio.sleep(1)
+        if host_path is None:
+            bp.log("PASS (BLE) but host file not visible under UPLOADS; check mount")
+            return 9
+        host_sha = hashlib.sha256(host_path.read_bytes()).digest()
+        if host_sha != sha:
+            bp.log(f"FAIL: host sha256 mismatch {host_sha.hex()}")
+            return 10
+        bp.log(f"PASS: host file {host_path} sha256 matches")
+
+        if args.clear:
+            await send_inner(client, key, file_clear_inner(), "FILE_CLEAR")
+            event = await wait_event(queue, lambda e: e[0] in (10, 9), 15)
+            if event and event[0] == 10:
+                bp.log(f"cleared: status={event[3][0] if event[3] else '?'}")
+            else:
+                bp.log("clear timeout/error")
+
+        return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="ToothPaste encrypted file-transfer probe")
+    ap.add_argument("--address", default=None, help="BLE address (default: scan)")
+    ap.add_argument("--file", default=None, help="file to send (default: random test file)")
+    ap.add_argument("--size", type=int, default=256 * 1024, help="random test file size")
+    ap.add_argument("--name", default=None, help="uploaded file name")
+    ap.add_argument("--mime", default=None, help="MIME type")
+    ap.add_argument("--clear", action="store_true", help="clear UPLOADS/ after verification")
+    ap.add_argument("--timeout", type=int, default=300, help="overall timeout")
+    args = ap.parse_args()
+    try:
+        return asyncio.run(run(args))
+    except KeyboardInterrupt:
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
