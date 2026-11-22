@@ -1,0 +1,305 @@
+// BLE backend: thin byte-moving layer over btleplug. All protocol logic
+// (packets, ECDH, VERIFY/PONG) stays in the TypeScript frontend; this module
+// only scans, connects, forwards notifications as Tauri events and writes
+// bytes without response.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use btleplug::api::{
+    Central, Characteristic, Manager as _, Peripheral as _, ScanFilter, WriteType,
+};
+use btleplug::platform::{Adapter, Manager, Peripheral};
+use futures::stream::StreamExt;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+use tokio::sync::Mutex;
+use uuid::{uuid, Uuid};
+
+// GATT identifiers shared with the frontend (docs/PROTOCOL.md)
+const MAC_CHARACTERISTIC_UUID: Uuid = uuid!("19b10002-e8f2-537e-4f6c-d104768a1214");
+
+// ATT MTU we want the controller to negotiate. btleplug requests the
+// platform's maximum automatically; this constant only documents the intent
+// and is reported to the log for phase-2 throughput work.
+const TARGET_MTU: u16 = 517;
+
+#[derive(Debug, Serialize)]
+pub struct DiscoveredDevice {
+    pub id: String,
+    pub name: Option<String>,
+    pub mac: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ConnectedDevice {
+    pub id: String,
+    pub name: Option<String>,
+    #[serde(rename = "macAddress")]
+    pub mac_address: String,
+    pub mtu: Option<u16>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+struct NotificationPayload {
+    characteristic: String,
+    data: Vec<u8>,
+}
+
+struct BleState {
+    #[allow(dead_code)] // kept for a future reconnect-without-rescan path
+    adapter: Adapter,
+    peripheral: Option<Peripheral>,
+    characteristics: HashMap<Uuid, Characteristic>,
+}
+
+static STATE: OnceLock<Mutex<Option<BleState>>> = OnceLock::new();
+
+fn state() -> &'static Mutex<Option<BleState>> {
+    STATE.get_or_init(|| Mutex::new(None))
+}
+
+fn peripheral_id_string(p: &Peripheral) -> String {
+    // PeripheralId serializes as a bare string/number on both Linux (MAC) and
+    // Windows (u64); the frontend treats it as opaque
+    serde_json::to_string(&p.id())
+        .map(|s| s.trim_matches('"').to_string())
+        .unwrap_or_else(|_| format!("{:?}", p.id()))
+}
+
+async fn adapter() -> Result<Adapter, String> {
+    let manager = Manager::new().await.map_err(|e| format!("BLE manager init failed: {e}"))?;
+    let adapters = manager
+        .adapters()
+        .await
+        .map_err(|e| format!("enumerating adapters failed: {e}"))?;
+    adapters
+        .into_iter()
+        .next()
+        .ok_or_else(|| "no Bluetooth adapter found".to_string())
+}
+
+#[tauri::command]
+pub async fn ble_scan(service_uuid: String, timeout_ms: Option<u64>) -> Result<Vec<DiscoveredDevice>, String> {
+    let service = service_uuid
+        .parse::<Uuid>()
+        .map_err(|_| format!("invalid service UUID: {service_uuid}"))?;
+    let adapter = adapter().await?;
+
+    adapter
+        .start_scan(ScanFilter { services: vec![service] })
+        .await
+        .map_err(|e| format!("starting scan failed: {e}"))?;
+
+    // Advertisements arrive asynchronously; collect everything seen in the
+    // window so the user can choose when several boards are around
+    tokio::time::sleep(std::time::Duration::from_millis(timeout_ms.unwrap_or(5000))).await;
+
+    let peripherals = adapter
+        .peripherals()
+        .await
+        .map_err(|e| format!("listing peripherals failed: {e}"))?;
+    let _ = adapter.stop_scan().await;
+
+    let mut devices = Vec::new();
+    for p in peripherals {
+        let Some(props) = p.properties().await.ok().flatten() else {
+            continue;
+        };
+        if !props.services.contains(&service) {
+            continue;
+        }
+        devices.push(DiscoveredDevice {
+            id: peripheral_id_string(&p),
+            name: props.local_name,
+            // On Linux the peripheral id *is* the MAC address; elsewhere the
+            // real MAC is read from the GATT characteristic after connecting
+            mac: None,
+        });
+    }
+    Ok(devices)
+}
+
+#[tauri::command]
+pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedDevice, String> {
+    let adapter = adapter().await?;
+
+    let peripheral = adapter
+        .peripherals()
+        .await
+        .map_err(|e| format!("listing peripherals failed: {e}"))?
+        .into_iter()
+        .find(|p| peripheral_id_string(p) == device_id)
+        .ok_or_else(|| format!("device {device_id} not found; scan again"))?;
+
+    if !peripheral.is_connected().await.unwrap_or(false) {
+        peripheral
+            .connect()
+            .await
+            .map_err(|e| format!("connect failed: {e}"))?;
+    }
+    peripheral
+        .discover_services()
+        .await
+        .map_err(|e| format!("service discovery failed: {e}"))?;
+
+    let mut characteristics = HashMap::new();
+    for ch in peripheral.characteristics() {
+        characteristics.insert(ch.uuid, ch);
+    }
+    if !characteristics.contains_key(&MAC_CHARACTERISTIC_UUID) {
+        // Not a ToothPaste device after all
+        let _ = peripheral.disconnect().await;
+        return Err("ToothPaste service/characteristics not found on device".into());
+    }
+
+    // btleplug (0.11) does not expose MTU negotiation: BlueZ requests the
+    // controller's maximum automatically on connect. The effective MTU will
+    // be surfaced for the phase-4 throughput measurements once a newer
+    // btleplug with mtu() support is available.
+    println!(
+        "[ble] connected to {} (target ATT MTU {TARGET_MTU}, effective MTU not exposed by btleplug 0.11)",
+        device_id
+    );
+
+    let mac = match peripheral.read(&characteristics[&MAC_CHARACTERISTIC_UUID]).await {
+        Ok(bytes) => bytes
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
+        Err(e) => {
+            let _ = peripheral.disconnect().await;
+            return Err(format!("reading MAC characteristic failed: {e}"));
+        }
+    };
+
+    let name = peripheral
+        .properties()
+        .await
+        .ok()
+        .flatten()
+        .and_then(|p| p.local_name);
+
+    // Forward all value notifications to the frontend as one event; the
+    // TauriTransport dispatches on the characteristic UUID
+    if let Ok(notifications) = peripheral.notifications().await {
+        let notify_app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut notifications = notifications;
+            while let Some(n) = notifications.next().await {
+                println!(
+                    "[ble] notify {}: {}",
+                    n.uuid,
+                    n.value.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                );
+                let payload = NotificationPayload {
+                    characteristic: n.uuid.to_string(),
+                    data: n.value,
+                };
+                let _ = notify_app.emit("ble-notification", payload);
+            }
+        });
+    }
+
+    // Watch for link loss and tell the frontend exactly once
+    let watcher_peripheral = peripheral.clone();
+    let watcher_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            match watcher_peripheral.is_connected().await {
+                Ok(true) => {}
+                _ => {
+                    let _ = watcher_app.emit("ble-disconnected", ());
+                    break;
+                }
+            }
+        }
+    });
+
+    *state().lock().await = Some(BleState {
+        adapter,
+        peripheral: Some(peripheral),
+        characteristics,
+    });
+
+    Ok(ConnectedDevice {
+        id: device_id,
+        name,
+        mac_address: mac,
+        mtu: None,
+    })
+}
+
+async fn characteristic(uuid_str: String) -> Result<Characteristic, String> {
+    let uuid = uuid_str
+        .parse::<Uuid>()
+        .map_err(|_| format!("invalid characteristic UUID: {uuid_str}"))?;
+    let guard = state().lock().await;
+    guard
+        .as_ref()
+        .and_then(|s| s.characteristics.get(&uuid).cloned())
+        .ok_or_else(|| "not connected or characteristic not found".to_string())
+}
+
+#[tauri::command]
+pub async fn ble_subscribe(characteristic_uuid: String) -> Result<(), String> {
+    let ch = characteristic(characteristic_uuid.clone()).await?;
+    let guard = state().lock().await;
+    let peripheral = guard
+        .as_ref()
+        .and_then(|s| s.peripheral.as_ref())
+        .ok_or("not connected")?;
+    peripheral
+        .subscribe(&ch)
+        .await
+        .map_err(|e| format!("subscribing to {characteristic_uuid} failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn ble_read(characteristic_uuid: String) -> Result<Vec<u8>, String> {
+    let ch = characteristic(characteristic_uuid.clone()).await?;
+    let guard = state().lock().await;
+    let peripheral = guard
+        .as_ref()
+        .and_then(|s| s.peripheral.as_ref())
+        .ok_or("not connected")?;
+    peripheral
+        .read(&ch)
+        .await
+        .map_err(|e| format!("reading {characteristic_uuid} failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn ble_write(characteristic_uuid: String, data: Vec<u8>) -> Result<(), String> {
+    let ch = characteristic(characteristic_uuid.clone()).await?;
+    let guard = state().lock().await;
+    let peripheral = guard
+        .as_ref()
+        .and_then(|s| s.peripheral.as_ref())
+        .ok_or("not connected")?;
+    // Write-without-response matches the firmware's packet characteristic
+    println!(
+        "[ble] write {} len={}: {}",
+        characteristic_uuid,
+        data.len(),
+        data.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    peripheral
+        .write(&ch, &data, WriteType::WithoutResponse)
+        .await
+        .map_err(|e| format!("write to {characteristic_uuid} failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn ble_disconnect() -> Result<(), String> {
+    let mut guard = state().lock().await;
+    if let Some(s) = guard.as_mut() {
+        if let Some(p) = s.peripheral.as_ref() {
+            let _ = p.disconnect().await;
+        }
+        *guard = None;
+    }
+    Ok(())
+}
+

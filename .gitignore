@@ -16,3 +16,9 @@ firmware/sdkconfig_*
 __pycache__/
 *.py[cod]
 .venv/
+
+# Node / ToothBrush desktop client (Tauri). web/ has its own .gitignore;
+# these cover the repo root package.json and the Rust build output.
+node_modules/
+src-tauri/target/
+src-tauri/gen/

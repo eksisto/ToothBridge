@@ -1,0 +1,16 @@
+{
+  "name": "toothbrush",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ToothPaste desktop client (Tauri 2 shell around the ToothPaste web frontend)",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "dev:full": "tauri dev --features global-input",
+    "build:full": "tauri build --features global-input"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}
