@@ -32,6 +32,9 @@
 ![ToothPaste Website About Page Thumbnail](web/public/ToothPaste_Cover_V2.png)
 <br/>
 
+> [!NOTE]
+> **This fork develops ToothBrush.** ToothBrush is the Tauri 2 desktop client for ToothPaste and lives in this repository: `src-tauri/` is the Rust shell (BLE via btleplug, keyring storage, optional global input capture), `web/` is the React UI it loads (English & 中文). The hosted web app at [toothpasteapp.com](https://www.toothpasteapp.com) is the upstream original and is no longer developed here — new client-side work happens in ToothBrush only. Overview: [PROJECT_SUMMARY.md](PROJECT_SUMMARY.md).
+
 ## Table of Contents
 - [The Problem ❓](#the-problem-)
 - [Quick Start 📦](#quick-start-)
@@ -65,10 +68,13 @@ The [USB Rubber Ducky by Hak5](https://hak5.org/products/usb-rubber-ducky?varian
 # Quick Start 📦
 
 > [!TIP]
-> The quickest way to get started is to go to [The ToothPaste Webapp](https://www.toothpasteapp.com) and click **Update**. This opens a WEB Serial selector and lets you select a connected ESP32-S3 device to flash the firmware.
+> In this fork, the quickest way to get started is the **ToothBrush desktop client** in this repository: install Node 20+ and Rust, run `npm install` at the repo root and `npm ci` in `web/`, then `npm run dev` (or `npm run build` for a deb/rpm installer). Firmware updates run inside the app via Web Serial, same as the webapp.
 
 > [!NOTE] 
-> The ToothPaste webapp requires Web-API support which is only available on chromium based browsers like Brave, Edge and Chrome. If you're a non-chromium purist I suggest using the desktop app.
+> The upstream hosted webapp at [toothpasteapp.com](https://www.toothpasteapp.com) still works the original way: go there and click **Update**, then pick a connected ESP32-S3 device in the WEB Serial selector to flash it.
+
+> [!NOTE]
+> The browser app requires Web-API support which is only available on chromium based browsers like Brave, Edge and Chrome. If you're a non-chromium purist, use ToothBrush — it talks BLE through Rust (btleplug) and has no browser requirements.
 
 #### Alternatively, download the latest .bin firmware file from the releases section and flash it using [esptool](https://github.com/espressif/esptool) / [espwebtool](https://esptool.spacehuhn.com/) or a similar flasher utility.
 

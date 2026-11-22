@@ -4,7 +4,7 @@
 
 ## 项目定位
 
-ToothPaste 是一个硬件级 BLE 剪贴板，解决「在不装任何软件的设备上输入密码」的问题。用户在浏览器里打字或控制鼠标，输入经 BLE 传给一个 ESP32-S3 小设备，设备再以 USB 键盘 + 鼠标的身份把内容「敲」进目标主机。BIOS、物理隔离（air-gapped）系统、公用电脑等只有键盘可用的场景都能用。
+ToothPaste 是一个硬件级 BLE 剪贴板，解决「在不装任何软件的设备上输入密码」的问题。用户在 ToothBrush 客户端（本仓库的 Tauri 桌面应用）里打字或控制鼠标，输入经 BLE 传给一个 ESP32-S3 小设备，设备再以 USB 键盘 + 鼠标的身份把内容「敲」进目标主机。BIOS、物理隔离（air-gapped）系统、公用电脑等只有键盘可用的场景都能用。
 
 数据全程用 AES-256-GCM 加密。密钥经 ECDH（P-256）与带外公钥交换协商，公钥不经 BLE 明文传输。V2.0 硬件把 ECDH 私钥放进 ATECC608B 安全芯片，私钥不落 ESP32 flash。
 
@@ -14,7 +14,8 @@ ToothPaste 是一个硬件级 BLE 剪贴板，解决「在不装任何软件的�
 
 | 目录 | 内容 | 详细文档 |
 |---|---|---|
-| `web/` | 浏览器端 Web 应用（React + Vite，PWA） | [docs/WEBAPP.md](docs/WEBAPP.md) |
+| `web/` | ToothBrush 客户端 UI（React + Vite，en / zh-CN 双语），不再单独部署网页 | [docs/WEBAPP.md](docs/WEBAPP.md) |
+| `src-tauri/` | ToothBrush 桌面壳（Tauri 2 + Rust：btleplug BLE、OS 钥匙串、可选全局输入捕获） | — |
 | `firmware/` | ESP32-S3 固件（ESP-IDF，组件见 `firmware/components/`） | [docs/FIRMWARE.md](docs/FIRMWARE.md) |
 | `shared/` | 前后端共享的 Protobuf 协议定义（`toothpacket.proto` + `.options`） | [docs/PROTOCOL.md](docs/PROTOCOL.md) |
 | `tools/` | `ble_probe.py`：独立于浏览器的板侧链路自检探针（Python） | [docs/PROTOCOL.md](docs/PROTOCOL.md) 末节 |
@@ -24,8 +25,8 @@ ToothPaste 是一个硬件级 BLE 剪贴板，解决「在不装任何软件的�
 ## 核心数据链路
 
 ```
-浏览器 Web 应用（发射端）
-   │  AES-256-GCM 加密的 Protobuf 包，BLE write-without-response
+ToothBrush 客户端 UI（发射端，`web/` 前端跑在 Tauri WebView 或浏览器）
+   │  AES-256-GCM 加密的 Protobuf 包，BLE write-without-response（桌面：Rust btleplug；浏览器：Web BLE）
    ▼
 ESP32-S3 固件（接收端）：解密，按包类型分发
    │  USB HID（BOOT 键盘 + BOOT 鼠标 + 消费控制）
@@ -39,23 +40,34 @@ ESP32-S3 固件（接收端）：解密，按包类型分发
 
 - **固件**：ESP-IDF 5.5+，Arduino（arduino-esp32 组件）+ NimBLE + TinyUSB，C++
 - **固件加密**：mbedTLS PSA（软件路径）或 ATECC608B + CryptoAuthLib（硬件路径），编译期切换
-- **Web**：React 19、TypeScript、Vite、Tailwind CSS、vite-plugin-pwa
-- **Web 加密**：WebCrypto（ECDH / HKDF / AES-GCM）、IndexedDB 本地存储（可选 Argon2id 加密）
-- **协议**：Protobuf（proto3）。固件用 nanopb，Web 用 protoc-gen-es
+- **客户端 UI**：React 19、TypeScript、Vite、Tailwind CSS、i18next（en / zh-CN），浏览器形态保留 PWA
+- **桌面壳**：Tauri 2 + Rust（btleplug BLE、keyring 钥匙串；全局输入捕获为可选 feature `global-input`）
+- **UI 加密**：WebCrypto（ECDH / HKDF / AES-GCM）、IndexedDB 本地存储（可选 Argon2id 加密）；桌面端密钥另可走 OS 钥匙串（`src-tauri/src/secrets.rs`）
+- **协议**：Protobuf（proto3）。固件用 nanopb，客户端用 protoc-gen-es
 - **工具链**：Python（bleak + cryptography）用于 BLE 探针
 
 ## 常用命令
 
-### Web 应用（在 `web/` 目录）
+### ToothBrush UI（在 `web/` 目录）
 
 | 命令 | 作用 |
 |---|---|
-| `npm run dev` | 启动开发服务器（0.0.0.0:3000）。前置脚本先从 GitHub Release 拉取固件二进制 |
-| `npm run build` | 生产构建（同样先拉固件） |
+| `npm run dev` | 启动开发服务器（0.0.0.0:1420，端口与 `src-tauri/tauri.conf.json` 的 `devUrl` 绑定）。前置脚本先从 GitHub Release 拉取固件二进制 |
+| `npm run build` | 生产构建，产物在 `dist/`（同样先拉固件；Tauri 打包时自动调用） |
 | `npm run typecheck` | TypeScript 类型检查（两个 tsconfig 各跑一次） |
-| `npm run deploy` | 构建产物推送到 `Brisk4t/ToothPasteWeb` 仓库（GitHub Pages，www.toothpasteapp.com） |
+| `npm test` | vitest 单测（协议解包、版本门控） |
+| `npm run protoc` | 从 `shared/toothpacket.proto` 重新生成 TS 协议代码 |
 
-固件拉取失败时：本地已有 `public/firmware/manifest.json` 则保留并继续构建，否则失败。CI 中总是失败。机制见 [docs/WEBAPP.md](docs/WEBAPP.md)。
+### ToothBrush 桌面客户端（在仓库根目录）
+
+| 命令 | 作用 |
+|---|---|
+| `npm install` | 安装 Tauri CLI（根目录 `devDependencies`，首次需要） |
+| `npm run dev` | `tauri dev`：构建 UI（vite 1420）并打开桌面窗口 |
+| `npm run build` | `tauri build`：产出 deb / rpm（`src-tauri/target/release/bundle/`） |
+| `npm run build:full` | 同上，带 `global-input` feature（rdev 全局键鼠捕获，Linux 需 libevdev） |
+
+首次使用先在 `web/` 里 `npm ci` 安装 UI 依赖；Rust 工具链与 Tauri 系统依赖（Linux 需要 WebKitGTK 等）按 Tauri 2 官方文档安装。固件拉取失败时：本地已有 `public/firmware/manifest.json` 则保留并继续构建，否则失败。机制见 [docs/WEBAPP.md](docs/WEBAPP.md)。
 
 ### 固件（在 `firmware/` 目录，先安装 ESP-IDF）
 
@@ -79,10 +91,11 @@ python3 tools/ble_probe.py
 
 ## 重要约定与限制
 
-- **Web BLE 只有 Chromium 内核浏览器支持**。Firefox 不可用。Brave 桌面版默认不暴露 `navigator.bluetooth`。
+- **浏览器形态依赖 Web BLE，只有 Chromium 内核浏览器支持**。Firefox 不可用。Brave 桌面版默认不暴露 `navigator.bluetooth`。桌面端走 Rust btleplug，无浏览器限制。
 - **发射端与接收端必须先配对**。公钥交换是带外的：板子把公钥以键盘打字的方式输出到所插主机，人工粘贴到网页端。长按 BOOT 键 10 秒进入配对模式。
 - **连接经 VERIFY/PONG 验证后可用**。密钥不匹配时网页显示重新配对提示，设备菜单的 Re-pair Device 入口随时可重配，不需要清浏览器数据。
-- **板子是单客户端设备**。网页已连接时，BLE 探针等其它客户端无法同时连接。
+- **板子是单客户端设备**。已连接时，BLE 探针等其它客户端无法同时连接。
+- **桌面端与浏览器共用同一份 UI**。宿主检测在 `web/src/services/transport/index.ts`（Tauri → Rust 传输，浏览器 → Web BLE），改 UI 时两种形态都要过一遍。
 - **协议对包大小有硬限制**，改 `shared/toothpacket.proto` 前先读 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 - **固件有两条加密路径**：软件（mbedTLS PSA）与硬件（ATECC608B），由 `CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO` 切换，`SecureSession.cpp` 用 `USE_SOFTWARE_CRYPTO` 宏区分。改加密相关代码时两条路径都要验证。
 - **固件日志默认输出密钥材料**。`main/log_config.cpp` 当前为 `LOG_BUILD_DEBUG` 模式，发布前切到 `LOG_BUILD_PROD`。
@@ -92,7 +105,7 @@ python3 tools/ble_probe.py
 - 发射端与接收端配对后，输入数据以 AES-256-GCM 加密传输。会话密钥每次连接重新派生。
 - V2.0 硬件：ECDH 私钥只在 ATECC608B 内生成与保存，I2C 总线上只出现会话级密钥。
 - V1 / 开发板（软件路径）：私钥导出后存 NVS，物理攻击者可提取。
-- Web 端把密钥材料存 IndexedDB，可用密码 + Argon2id 派生密钥加密（与带扩展的密码管理器同做法）。若浏览器数据被 dump，密钥即泄漏。README「More Security / 更多安全机制」一节有讨论。
+- UI 端把密钥材料存 IndexedDB，可用密码 + Argon2id 派生密钥加密（与带扩展的密码管理器同做法）。若本地数据被 dump，密钥即泄漏。README「More Security / 更多安全机制」一节有讨论。桌面客户端另有 OS 钥匙串路径（`src-tauri/src/secrets.rs`）。
 
 ## 文档索引
 
@@ -101,11 +114,12 @@ python3 tools/ble_probe.py
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 系统架构、端到端数据流、固件组件依赖、状态机、Web 分层 |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | BLE GATT、ToothPacket 包格式、配对流程、密钥派生参数 |
 | [docs/FIRMWARE.md](docs/FIRMWARE.md) | 固件构建变体、Kconfig、日志级别、按钮与 LED 状态、nanopb 生成 |
-| [docs/WEBAPP.md](docs/WEBAPP.md) | Web 应用目录、命令、输入流水线、本地加密存储、PWA 与固件拉取 |
+| [docs/WEBAPP.md](docs/WEBAPP.md) | ToothBrush UI 目录、命令、传输层抽象、输入流水线、本地加密存储、PWA 与固件拉取 |
 | [docs/ESP32-S3-SuperMini.md](docs/ESP32-S3-SuperMini.md) | 常用开发板（ESP32-S3 SuperMini）引脚与开发环境速查 |
 | [README.md](README.md) / [README_zh.md](README_zh.md) | 项目背景、硬件故事、快速开始（用户视角） |
 | [firmware/README.MD](firmware/README.MD) | 自制硬件 BOM、nanopb 包生成命令 |
 
-## 待确认
+## CI
 
-- Release 流水线：`web/scripts/fetch-firmware.mjs` 注释提到 release workflow 负责合并固件镜像，但本仓库 `.github/` 下没有 workflow 文件。工作流可能在其它分支或仓库。
+- `firmware-release.yml`：tag 推送时构建四个固件变体并发布 Release，`web/scripts/fetch-firmware.mjs` 从该 Release 拉取二进制。
+- `desktop-release.yml`：tag 推送时构建 ToothBrush（deb / rpm）并发布 Release。

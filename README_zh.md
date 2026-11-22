@@ -32,6 +32,9 @@
 ![ToothPaste 网站关于页缩略图](web/public/ToothPaste_Cover_V2.png)
 <br/>
 
+> [!NOTE]
+> **本 fork 的开发重心是 ToothBrush。** ToothBrush 是 ToothPaste 的 Tauri 2 桌面客户端，代码就在本仓库：`src-tauri/` 是 Rust 壳（btleplug 蓝牙、钥匙串存储、可选全局输入捕获），`web/` 是它加载的 React UI（中英双语）。上游托管的网页应用 [toothpasteapp.com](https://www.toothpasteapp.com) 仍是原作者的原始版本，本仓库不再开发网页端——客户端的新开发都在 ToothBrush 里进行。概览见 [PROJECT_SUMMARY.md](PROJECT_SUMMARY.md)。
+
 ## 目录
 - [问题的由来 ❓](#问题的由来-)
 - [快速开始 📦](#快速开始-)
@@ -65,10 +68,13 @@
 # 快速开始 📦
 
 > [!TIP]
-> 最快的上手方式是打开 [ToothPaste 网页应用](https://www.toothpasteapp.com),点击 **Update(更新)**。它会打开一个 Web Serial 设备选择器,让你选中已连接的 ESP32-S3 设备并为其烧录固件。
+> 在本 fork 中，最快的上手方式是使用本仓库的 **ToothBrush 桌面客户端**：安装 Node 20+ 和 Rust 后，在仓库根目录 `npm install`、在 `web/` 里 `npm ci`，然后 `npm run dev`（或 `npm run build` 产出 deb / rpm 安装包）。固件更新也在应用内通过 Web Serial 完成，与网页版一致。
 
 > [!NOTE]
-> ToothPaste 网页应用依赖 Web API 支持,而这目前只在 Brave、Edge、Chrome 等 Chromium 内核浏览器上可用。如果你是坚定的非 Chromium 党,建议使用桌面应用。
+> 上游托管的网页应用 [toothpasteapp.com](https://www.toothpasteapp.com) 仍按原方式使用：打开后点击 **Update(更新)**，在 Web Serial 设备选择器里选中已连接的 ESP32-S3 设备并烧录固件。
+
+> [!NOTE]
+> 浏览器形态依赖 Web API 支持，目前只在 Brave、Edge、Chrome 等 Chromium 内核浏览器上可用。如果你是坚定的非 Chromium 党，直接用 ToothBrush——它经 Rust（btleplug）访问蓝牙，不依赖任何浏览器能力。
 
 #### 或者,从 Releases 页面下载最新的 .bin 固件文件,然后使用 [esptool](https://github.com/espressif/esptool) / [espwebtool](https://esptool.spacehuhn.com/) 或类似的烧录工具进行烧录。
 

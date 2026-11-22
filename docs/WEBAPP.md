@@ -1,6 +1,6 @@
-# Web 应用开发指南
+# 客户端 UI 开发指南（ToothBrush）
 
-代码在 `web/`。线上地址 www.toothpasteapp.com（GitHub Pages，CNAME 在 `web/public/CNAME`），构建产物推送到独立仓库 `Brisk4t/ToothPasteWeb`。
+代码在 `web/`。它是 ToothBrush 桌面客户端（Tauri 2，壳在仓库根目录 `src-tauri/`）的 React UI，也可以脱离桌面壳直接在浏览器里跑。本仓库不再部署独立网页（上游仓库仍托管 www.toothpasteapp.com）。
 
 ## 技术栈
 
@@ -9,7 +9,7 @@
 - PWA：vite-plugin-pwa（autoUpdate，Workbox 运行时缓存）
 - Lexical（富文本）、react-three/fiber + drei（关于页 3D 模型）、@heroicons/react
 - 协议：@bufbuild/protobuf，生成文件在 `src/services/packetService/toothpacket/`
-- Web 平台 API：Web Bluetooth（Web BLE）、Web Serial（固件更新）、WebCrypto、IndexedDB
+- Web 平台 API：Web Bluetooth（Web BLE）、Web Serial（固件更新）、WebCrypto、IndexedDB；桌面端由 Rust 侧（btleplug）提供 BLE，宿主检测见 `services/transport`
 
 ## 命令
 
@@ -17,11 +17,11 @@
 
 | 命令 | 作用 |
 |---|---|
-| `npm run dev` | 开发服务器，监听 0.0.0.0:3000 |
-| `npm run build` | 生产构建，产物在 `dist/` |
+| `npm run dev` | 开发服务器，监听 0.0.0.0:1420（端口必须与 `src-tauri/tauri.conf.json` 的 `devUrl` 一致） |
+| `npm run build` | 生产构建，产物在 `dist/`（Tauri 打包经 `beforeBuildCommand` 调用） |
 | `npm run typecheck` | 对 `tsconfig.json` 与 `tsconfig.node.json` 各跑一次 `tsc --noEmit` |
 | `npm test` | vitest 单测（协议解包、版本门控） |
-| `npm run deploy` | 把 `dist/` 推送到 `Brisk4t/ToothPasteWeb`（gh-pages） |
+| `npm run protoc` | 从 `shared/toothpacket.proto` 重新生成 TS 协议代码（protoc-gen-es） |
 
 浏览器只在 secure context（HTTPS 或 localhost）暴露 Web Bluetooth。Firefox 不支持。Brave 桌面版默认关闭 Web Bluetooth，需在设置中开启（`navigator.bluetooth` 为 undefined 时会报 `Cannot read properties of undefined`）。
 
@@ -44,7 +44,9 @@
 | `src/views/LiveCapture.tsx` | 实时键鼠控制页：键盘捕获、触控板、屏上键盘、预设按键、鼠标抖动 |
 | `src/views/BulkSend.tsx` | 批量发送页：整段文本发送、Duckyscript 脚本选择与执行 |
 | `src/views/about/` | 产品介绍页，演示区的输入是模拟的（`sections/demo/`） |
-| `src/context/BLEContext.tsx` | Web BLE 连接、GATT 特征发现（带重试）、发包、通知处理、固件版本兼容检查 |
+| `src/i18n/` + `src/locales/` | i18next 双语文案（en / zh-CN），初始化在 `i18n/index.ts` |
+| `src/context/BLEContext.tsx` | 连接状态机、GATT 特征发现（带重试）、发包、通知处理、固件版本兼容检查；实际传输由 `services/transport` 按宿主注入 |
+| `src/services/transport/` | 传输层抽象（`types.ts`）：`WebTransport` 走 Web BLE，`TauriTransport` 走 Tauri IPC 调 Rust；`index.ts` 检测 `__TAURI_INTERNALS__` 自动选择 |
 | `src/context/ECDHContext.tsx` | ECDH P-256 密钥对、公钥压缩/解压、HKDF 派生 AES 密钥、加解密、完整握手 |
 | `src/context/DuckyscriptContext.tsx` | 脚本文件管理，数据来自 DuckyscriptService |
 | `src/services/packetService/` | ToothPacket 构造（`packetFunctions.ts`）、生产者-消费者队列（`PacketQueue.ts`） |
