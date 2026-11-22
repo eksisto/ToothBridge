@@ -8,7 +8,7 @@ import { BLEContext, ConnectionStatus } from "../context/BLEContext";
 import Keyboard from "../components/Keyboard/Keyboard";
 import Touchpad from "../components/inputComponents/touchpad";
 import KeyboardMouse from "../components/inputComponents/keyboardMouse";
-import { LeftButtonColumn, RightButtonColumn } from "../components/inputComponents/sharedComponents";
+import { ArrowKeyPad, RightButtonColumn } from "../components/inputComponents/sharedComponents";
 import { useInputController } from "../services/inputHandlers/liveCaptureHooks";
 
 import { mouseHandler } from "../services/inputHandlers/mouseHandler";
@@ -397,7 +397,7 @@ export default function LiveCapture() {
                 onSendMouseClick={sendMouseReport}
                 onSendKeyboardShortcut={sendKeyboardShortcut}
                 onSendScroll={onTouchScroll}
-                leftButtonColumn={<LeftButtonColumn status={status} sendEncrypted={sendEncrypted} />}
+                leftButtonColumn={<ArrowKeyPad status={status} sendEncrypted={sendEncrypted} />}
                 rightButtonColumn={<RightButtonColumn
                     captureMouse={captureMouse}
                     setCaptureMouse={setCaptureMouse}

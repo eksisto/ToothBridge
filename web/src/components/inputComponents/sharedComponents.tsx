@@ -12,14 +12,19 @@ import {
     EllipsisVerticalIcon,
     ChevronLeftIcon,
     ChevronRightIcon,
+    ArrowUpIcon,
+    ArrowDownIcon,
+    ArrowLeftIcon,
+    ArrowRightIcon,
+    MusicalNoteIcon,
 } from "@heroicons/react/24/outline";
-import type { Dispatch, SetStateAction } from "react";
-import { MediaToggleButton, IconToggleButton } from "../shared/buttons";
+import type { ComponentType, Dispatch, SetStateAction } from "react";
+import { IconToggleButton } from "../shared/buttons";
 import type { KeySequenceButton } from "../shared/buttons";
 import { keyboardHandler } from "../../services/inputHandlers/keyboardHandler";
 import type { SendEncrypted } from "../../services/inputHandlers/mouseHandler";
 import { createMouseJigglePacket } from "../../services/packetService/packetFunctions";
-import type { ConnectionStatus } from "../../context/BLEContext";
+import { ConnectionStatus } from "../../context/BLEContext";
 
 // Heroicons has no volume up/down icons, so these draw its speaker (from SpeakerXMarkIcon)
 // with a plus or minus in place of the X
@@ -327,90 +332,166 @@ export function KeyComposer({ onSendKeyboardShortcut }: { onSendKeyboardShortcut
     );
 }
 
-interface LeftButtonColumnProps {
+interface ArrowKeyPadProps {
     status: ConnectionStatus;
     sendEncrypted: SendEncrypted;
 }
 
-export function LeftButtonColumn({ status, sendEncrypted }: LeftButtonColumnProps) {
-    const { t } = useTranslation();
+interface ArrowKeyButtonProps {
+    title: string;
+    enabled: boolean;
+    onPress: () => void;
+    Icon: ComponentType<{ className?: string }>;
+}
+
+function ArrowKeyButton({ title, enabled, onPress, Icon }: ArrowKeyButtonProps) {
     return (
-        <div className="flex flex-col space-y-2">
-            <div>
-                <MediaToggleButton
-                    title={t('inputs.playPauseMedia')}
-                    onClick={() => {
-                        keyboardHandler.sendControlCode(0x00cd, sendEncrypted);
-                    }}
-                    Icon={PlayPauseIcon}
-                    expandDirection="right"
-                    connectionStatus={status}
-                />
-            </div>
-            <div>
-                <MediaToggleButton
-                    title={t('inputs.volumeUp')}
-                    onClick={() => {
-                        keyboardHandler.sendControlCode(0x00e9, sendEncrypted);
-                    }}
-                    Icon={SpeakerPlusIcon}
-                    expandDirection="right"
-                    connectionStatus={status}
-                />
-            </div>
-            <div>
-                <MediaToggleButton
-                    title={t('inputs.volumeDown')}
-                    onClick={() => {
-                        keyboardHandler.sendControlCode(0x00ea, sendEncrypted);
-                    }}
-                    Icon={SpeakerMinusIcon}
-                    expandDirection="right"
-                    connectionStatus={status}
-                />
-            </div>
-            <div>
-                <MediaToggleButton
-                    title={t('inputs.mute')}
-                    onClick={() => {
-                        keyboardHandler.sendControlCode(0x00e2, sendEncrypted);
-                    }}
-                    Icon={SpeakerXMarkIcon}
-                    expandDirection="right"
-                    connectionStatus={status}
-                />
-            </div>
-            <div>
-                <MediaToggleButton
-                    title={t('inputs.next')}
-                    onClick={() => {
-                        keyboardHandler.sendControlCode(0x00b5, sendEncrypted);
-                    }}
-                    Icon={ForwardIcon}
-                    expandDirection="right"
-                    connectionStatus={status}
-                />
-            </div>
-            <div>
-                <MediaToggleButton
-                    title={t('inputs.previous')}
-                    onClick={() => {
-                        keyboardHandler.sendControlCode(0x00b6, sendEncrypted);
-                    }}
-                    Icon={BackwardIcon}
-                    expandDirection="right"
-                    connectionStatus={status}
-                />
-            </div>
-            <div>
-                <MediaToggleButton
-                    title={t('inputs.power')}
-                    Icon={PowerIcon}
-                    onClick={() => keyboardHandler.sendControlCode(0x0030, sendEncrypted)}
-                    expandDirection="right"
-                    connectionStatus={status}
-                />
-            </div>
+        <button
+            type="button"
+            title={title}
+            aria-label={title}
+            aria-disabled={!enabled}
+            onClick={enabled ? onPress : undefined}
+            className={`w-10 h-10 flex items-center justify-center rounded-lg border border-ash bg-ink text-text select-none transition-colors ${
+                enabled
+                    ? "cursor-pointer hover:bg-white hover:text-ink active:bg-primary active:text-white"
+                    : "cursor-not-allowed opacity-50"
+            }`}
+        >
+            <Icon className="h-5 w-5" />
+        </button>
+    );
+}
+
+/**
+ * Direction presets in the inverted-T layout used on physical keyboards.
+ * Arrow keys are the most-used remote input, so they take the corner that the
+ * media presets used to occupy.
+ */
+export function ArrowKeyPad({ status, sendEncrypted }: ArrowKeyPadProps) {
+    const { t } = useTranslation();
+    const enabled = status === ConnectionStatus.ready;
+    const sendArrow = (key: string) => keyboardHandler.sendKeyCode(key, [], sendEncrypted);
+
+    return (
+        <div className="grid grid-cols-3 gap-1 w-fit" role="group" aria-label={t('inputs.arrowKeys')}>
+            <div />
+            <ArrowKeyButton title={t('inputs.arrowUp')} enabled={enabled} onPress={() => sendArrow("ArrowUp")} Icon={ArrowUpIcon} />
+            <div />
+            <ArrowKeyButton title={t('inputs.arrowLeft')} enabled={enabled} onPress={() => sendArrow("ArrowLeft")} Icon={ArrowLeftIcon} />
+            <ArrowKeyButton title={t('inputs.arrowDown')} enabled={enabled} onPress={() => sendArrow("ArrowDown")} Icon={ArrowDownIcon} />
+            <ArrowKeyButton title={t('inputs.arrowRight')} enabled={enabled} onPress={() => sendArrow("ArrowRight")} Icon={ArrowRightIcon} />
+        </div>
+    );
+}
+
+// Consumer-control usage codes for the media presets, which now live in a collapsed
+// menu (right column) instead of permanently taking up the capture surface.
+const MEDIA_PRESETS: { titleKey: string; code: number; Icon: ComponentType<{ className?: string }> }[] = [
+    { titleKey: "inputs.previous", code: 0x00b6, Icon: BackwardIcon },
+    { titleKey: "inputs.playPauseMedia", code: 0x00cd, Icon: PlayPauseIcon },
+    { titleKey: "inputs.next", code: 0x00b5, Icon: ForwardIcon },
+    { titleKey: "inputs.volumeDown", code: 0x00ea, Icon: SpeakerMinusIcon },
+    { titleKey: "inputs.mute", code: 0x00e2, Icon: SpeakerXMarkIcon },
+    { titleKey: "inputs.volumeUp", code: 0x00e9, Icon: SpeakerPlusIcon },
+];
+
+const POWER_PRESET = { titleKey: "inputs.power", code: 0x0030, Icon: PowerIcon };
+
+interface MediaPresetButtonProps {
+    title: string;
+    enabled: boolean;
+    onPress: () => void;
+    Icon: ComponentType<{ className?: string }>;
+    className?: string;
+}
+
+function MediaPresetButton({ title, enabled, onPress, Icon, className = "w-10" }: MediaPresetButtonProps) {
+    const [pressed, setPressed] = React.useState(false);
+
+    const handleClick = () => {
+        setPressed(true);
+        onPress();
+        setTimeout(() => setPressed(false), 100);
+    };
+
+    return (
+        <button
+            type="button"
+            title={title}
+            aria-label={title}
+            aria-disabled={!enabled}
+            onClick={enabled ? handleClick : undefined}
+            className={`h-10 flex items-center justify-center rounded-lg border border-ash select-none transition-colors ${
+                pressed ? "bg-primary text-white" : "bg-ink text-text hover:bg-white hover:text-ink"
+            } ${enabled ? "cursor-pointer" : "cursor-not-allowed opacity-50"} ${className}`}
+        >
+            <Icon className="h-5 w-5" />
+        </button>
+    );
+}
+
+interface MediaPresetMenuProps {
+    status: ConnectionStatus;
+    sendEncrypted: SendEncrypted;
+}
+
+/**
+ * Media presets are rarely used, so they hide behind one button instead of a
+ * permanent column. The panel stays open for repeated taps (e.g. volume) and
+ * dismisses on an outside pointer down.
+ */
+export function MediaPresetMenu({ status, sendEncrypted }: MediaPresetMenuProps) {
+    const { t } = useTranslation();
+    const [isOpen, setIsOpen] = React.useState(false);
+    const menuRef = React.useRef<HTMLDivElement | null>(null);
+    const enabled = status === ConnectionStatus.ready;
+
+    React.useEffect(() => {
+        if (!isOpen) return;
+
+        const handlePointerDown = (event: PointerEvent) => {
+            if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+                setIsOpen(false);
+            }
+        };
+
+        document.addEventListener("pointerdown", handlePointerDown);
+        return () => document.removeEventListener("pointerdown", handlePointerDown);
+    }, [isOpen]);
+
+    return (
+        <div ref={menuRef} className="relative">
+            <IconToggleButton
+                title={t('inputs.mediaControls')}
+                toggled={isOpen}
+                onClick={() => setIsOpen(prev => !prev)}
+                Icon={MusicalNoteIcon}
+                hoverText={t('inputs.mediaControls')}
+                connectionStatus={status}
+            />
+            {isOpen && (
+                <div className="absolute right-12 top-0 z-50 rounded-lg border-2 border-ash bg-ink p-2">
+                    <div className="grid grid-cols-[repeat(3,2.5rem)] gap-1">
+                        {MEDIA_PRESETS.map(({ titleKey, code, Icon }) => (
+                            <MediaPresetButton
+                                key={code}
+                                title={t(titleKey)}
+                                enabled={enabled}
+                                onPress={() => keyboardHandler.sendControlCode(code, sendEncrypted)}
+                                Icon={Icon}
+                            />
+                        ))}
+                        <MediaPresetButton
+                            title={t(POWER_PRESET.titleKey)}
+                            enabled={enabled}
+                            onPress={() => keyboardHandler.sendControlCode(POWER_PRESET.code, sendEncrypted)}
+                            Icon={POWER_PRESET.Icon}
+                            className="col-span-3 w-full"
+                        />
+                    </div>
+                </div>
+            )}
         </div>
     );
 }
@@ -535,6 +616,9 @@ export function RightButtonColumn({
             </div>
             <div>
                 <MouseJiggleButton />
+            </div>
+            <div>
+                <MediaPresetMenu status={status} sendEncrypted={sendEncrypted} />
             </div>
             <div>
                 <ShortcutsMenuButton />

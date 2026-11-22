@@ -322,37 +322,3 @@ export function IconToggleButton({
         </div>
     );
 }
-
-interface MediaToggleButtonProps {
-    title: string;
-    onClick: () => void;
-    Icon?: ComponentType<{ className?: string }>;
-    expandDirection?: "left" | "right";
-    connectionStatus?: number;
-}
-
-/**
- * Factory for momentary toggle buttons (visual feedback then reset)
- * Used for media control buttons that don't maintain state
- */
-export function MediaToggleButton({ title, onClick, Icon, expandDirection = "left", connectionStatus = 0 }: MediaToggleButtonProps) {
-    const [toggled, setToggled] = React.useState(false);
-
-    const handleClick = () => {
-        setToggled(true);
-        onClick();
-        setTimeout(() => setToggled(false), 100);
-    };
-
-    return (
-        <IconToggleButton
-            title={title}
-            toggled={toggled}
-            onClick={handleClick}
-            Icon={Icon}
-            hoverText={title}
-            expandDirection={expandDirection}
-            connectionStatus={connectionStatus}
-        />
-    );
-}

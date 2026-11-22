@@ -14,7 +14,7 @@ import type {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { Typography } from "@material-tailwind/react";
-import { LeftButtonColumn, RightButtonColumn } from "./sharedComponents";
+import { ArrowKeyPad, RightButtonColumn } from "./sharedComponents";
 import type { ConnectionStatus } from "../../context/BLEContext";
 import {
     CursorArrowRaysIcon,
@@ -148,7 +148,7 @@ export default function KeyboardMouse({
         relative group">
 
             <div className="absolute top-2 left-2 z-30">
-                <LeftButtonColumn status={status} sendEncrypted={sendEncrypted} />
+                <ArrowKeyPad status={status} sendEncrypted={sendEncrypted} />
             </div>
 
             <div className="absolute top-2 right-2 z-30">

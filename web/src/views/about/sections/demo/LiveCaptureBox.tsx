@@ -25,7 +25,8 @@ interface LiveCaptureBoxProps {
     onMediaOverlay: (state: MediaOverlayState) => void;
 }
 
-// The consumer-control HID usage codes LeftButtonColumn sends (components/inputComponents/sharedComponents.tsx).
+// The consumer-control HID usage codes the media presets send
+// (components/inputComponents/sharedComponents.tsx).
 const CONTROL_CODE = {
     playPause: 0x00cd,
     volumeUp: 0x00e9,
