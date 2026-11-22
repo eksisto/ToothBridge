@@ -128,8 +128,8 @@ void sendKeycode(uint8_t* encodedKeys, bool slowMode, bool autoRelease) {
   keyboard0.releaseAll();
 }
 
-// Move the mouse by dx and dy, with optional left/right click states
-void moveMouse(int32_t x, int32_t y, int32_t LClick, int32_t RClick, int32_t wheel){
+// Move the mouse by dx and dy, with optional left/middle/right click states
+void moveMouse(int32_t x, int32_t y, int32_t LClick, int32_t RClick, int32_t MClick, int32_t wheel){
   
   //Click before moving if the click is in the same report
   if(!(mouse.isPressed(MOUSE_LEFT)) && LClick == 1){
@@ -138,6 +138,9 @@ void moveMouse(int32_t x, int32_t y, int32_t LClick, int32_t RClick, int32_t whe
   }
   if(!(mouse.isPressed(MOUSE_RIGHT)) && RClick == 1){
     mouse.press(MOUSE_RIGHT);
+  }
+  if(!(mouse.isPressed(MOUSE_MIDDLE)) && MClick == 1){
+    mouse.press(MOUSE_MIDDLE);
   }
   
   // vTaskDelay(pdMS_TO_TICKS(5));
@@ -152,6 +155,10 @@ void moveMouse(int32_t x, int32_t y, int32_t LClick, int32_t RClick, int32_t whe
   
   if (mouse.isPressed(MOUSE_RIGHT) && RClick == 2) {
       mouse.release(MOUSE_RIGHT);
+  }
+
+  if (mouse.isPressed(MOUSE_MIDDLE) && MClick == 2) {
+      mouse.release(MOUSE_MIDDLE);
   }
 }
 
@@ -187,7 +194,7 @@ void moveMouse(uint8_t* mousePacket) {
     for(uint8_t i = 0; i < numFrames; i++){
         int32_t x = ints[i*2];
         int32_t y = ints[i*2 + 1];
-        moveMouse(x, y, 0, 0, 0);
+        moveMouse(x, y, 0, 0, 0, 0);
     }
 
     // Left/right click states come after the frames
@@ -196,7 +203,7 @@ void moveMouse(uint8_t* mousePacket) {
     int32_t RClick = clicks[1];
 
     // Handle Click
-    moveMouse(0, 0, LClick, RClick, 0);
+    moveMouse(0, 0, LClick, RClick, 0, 0);
 }
 
 // Unpack a toothpacket_MousePacket and move the mouse accordingly
@@ -205,15 +212,16 @@ void moveMouse(toothpaste_MousePacket& mousePacket) {
     for(uint8_t i = 0; i < mousePacket.num_frames; i++){
         int32_t x = mousePacket.frames[i].x;
         int32_t y = mousePacket.frames[i].y;
-        moveMouse(x, y, 0, 0, 0);
+        moveMouse(x, y, 0, 0, 0, 0);
     }
 
-    // Left/right click states come after the frames
+    // Left/middle/right click states come after the frames
     int32_t LClick = mousePacket.l_click;
     int32_t RClick = mousePacket.r_click;
+    int32_t MClick = mousePacket.m_click;
 
     // Handle Click
-    moveMouse(0, 0, LClick, RClick, mousePacket.wheel); 
+    moveMouse(0, 0, LClick, RClick, MClick, mousePacket.wheel);
 }
 
 
@@ -227,9 +235,9 @@ void jiggleMouse(){
   int32_t x = (int32_t)((ticks % 7) - 3);
   int32_t y = (int32_t)(((ticks >> 16) % 7) - 3);
   
-  moveMouse(x, y, 0, 0, 0);
+  moveMouse(x, y, 0, 0, 0, 0);
   vTaskDelay(pdMS_TO_TICKS(1000));
-  moveMouse(-x, -y, 0, 0, 0);
+  moveMouse(-x, -y, 0, 0, 0, 0);
   vTaskDelay(pdMS_TO_TICKS(1000));
 }
 

@@ -75,7 +75,7 @@ interface KeyboardMouseProps {
     onWheel: WheelEventHandler<HTMLInputElement>;
     ctrlPressed: RefObject<boolean>;
     sendKeyboardShortcut: (keySequence: string[]) => void;
-    sendMouseReport: (leftClick: number, rightClick: number, scrollDelta?: number) => void;
+    sendMouseReport: (leftClick: number, rightClick: number, middleClick?: number, scrollDelta?: number) => void;
 }
 
 export default function KeyboardMouse({

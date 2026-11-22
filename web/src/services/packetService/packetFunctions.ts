@@ -26,7 +26,7 @@ export function createUnencryptedPacket(inputString: string): Uint8Array<ArrayBu
 }
 
 // Return an EncryptedData packet containing a MousePacket
-export function createMousePacket(x: number, y: number, leftClick = 0, rightClick = 0): EncryptedData {
+export function createMousePacket(x: number, y: number, leftClick = 0, rightClick = 0, middleClick = 0): EncryptedData {
     const frame = create(ToothPacketPB.FrameSchema, {});
     frame.x = Math.round(x);
     frame.y = Math.round(y);
@@ -37,6 +37,7 @@ export function createMousePacket(x: number, y: number, leftClick = 0, rightClic
     mousePacket.numFrames = 1;
     mousePacket.lClick = leftClick;
     mousePacket.rClick = rightClick;
+    mousePacket.mClick = middleClick;
 
     const encryptedPacket = create(ToothPacketPB.EncryptedDataSchema, {
         packetType: ToothPacketPB.EncryptedData_PacketType.MOUSE,
@@ -50,7 +51,7 @@ export function createMousePacket(x: number, y: number, leftClick = 0, rightClic
 }
 
 // Return an EncryptedData packet containing a MousePacket
-export function createMouseStream(frames: MouseFrameLike[], leftClick = 0, rightClick = 0, scrollDelta = 0): EncryptedData {
+export function createMouseStream(frames: MouseFrameLike[], leftClick = 0, rightClick = 0, middleClick = 0, scrollDelta = 0): EncryptedData {
     const mousePacket = create(ToothPacketPB.MousePacketSchema, {});
 
     for (const frame of frames) {
@@ -63,6 +64,7 @@ export function createMouseStream(frames: MouseFrameLike[], leftClick = 0, right
     mousePacket.numFrames = frames.length;
     mousePacket.lClick = Number(leftClick);
     mousePacket.rClick = Number(rightClick);
+    mousePacket.mClick = Number(middleClick);
     mousePacket.wheel = scrollDelta;
 
     const encryptedPacket = create(ToothPacketPB.EncryptedDataSchema, {

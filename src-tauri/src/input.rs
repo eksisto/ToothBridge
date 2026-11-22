@@ -64,7 +64,7 @@ mod grab_impl {
         pub key: Option<String>,
         // active modifiers at event time ("Control" / "Shift" / "Alt" / "Meta")
         pub modifiers: Vec<String>,
-        // 1 = left, 2 = right
+        // 1 = left, 2 = right, 3 = middle
         pub button: Option<u8>,
         pub frames: Option<Vec<InputFrame>>,
         // wheel steps, negative = down/left
@@ -184,7 +184,8 @@ mod grab_impl {
                         let (kind, button) = match b {
                             Button::Left => ("mouse", 1u8),
                             Button::Right => ("mouse", 2u8),
-                            _ => return None, // middle/extra buttons: no protocol support
+                            Button::Middle => ("mouse", 3u8),
+                            _ => return None, // extra buttons: no protocol support
                         };
                         let _ = app.emit("input-event", InputEvent {
                             kind: if matches!(event.event_type, EventType::ButtonPress(_)) {

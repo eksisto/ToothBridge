@@ -92,7 +92,7 @@ VERIFY 包很小：明文约 22 字节，加密后连 DataPacket 外层约 60 �
 |---|---|---|
 | keyboardPacket (2) | `KeyboardPacket{message, length}`，message ≤ 190 B | 文本输入 |
 | keycodePacket (3) | `KeycodePacket{code, length}`，code ≤ 190 B | 原始键码序列 |
-| mousePacket (4) | `MousePacket{num_frames, frames[], l_click, r_click, wheel}`，frames 上限见 `.options` | 鼠标移动曲线 + 按键 + 滚轮 |
+| mousePacket (4) | `MousePacket{num_frames, frames[], l_click, r_click, wheel, m_click}`，frames 上限见 `.options` | 鼠标移动曲线 + 左/中/右键 + 滚轮 |
 | renamePacket (5) | `RenamePacket{message, length}` | 改设备名 |
 | consumerControlPacket (6) | `ConsumerControlPacket{code[], length}` | 消费控制（标准 HID Usage，如音量+ `0x00E9`、音量− `0x00EA`、电源 `0x0030`） |
 | mouseJigglePacket (7) | `MouseJigglePacket{enable}` | 鼠标抖动开关 |

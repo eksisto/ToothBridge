@@ -13,7 +13,7 @@ interface TouchpadProps {
     onTouchStart: (e: TouchEvent) => void;
     onTouchMove: (e: TouchEvent) => void;
     onTouchEnd: (e: TouchEvent) => void;
-    onSendMouseClick: (leftClick: number, rightClick: number) => void;
+    onSendMouseClick: (leftClick: number, rightClick: number, middleClick?: number) => void;
     onSendKeyboardShortcut: (keySequence: string[]) => void;
     onSendScroll?: (delta: number) => void;
     leftButtonColumn?: ReactNode;
@@ -45,28 +45,28 @@ export default function Touchpad({
         { id: 'right', label: t('inputs.mouseRight'), flex: 2, rounded: 'rounded-br-xl' }
     ];
 
-    const MOUSE_PRESS_MAP: Record<string, [number, number]> = {
-        'left': [1, 0],
-        'mid': [0, 0],
-        'right': [0, 1]
+    const MOUSE_PRESS_MAP: Record<string, [number, number, number]> = {
+        'left': [1, 0, 0],
+        'mid': [0, 0, 1],
+        'right': [0, 1, 0]
     };
 
-    const MOUSE_RELEASE_MAP: Record<string, [number, number]> = {
-        'left': [2, 0],
-        'mid': [0, 0],
-        'right': [0, 2]
+    const MOUSE_RELEASE_MAP: Record<string, [number, number, number]> = {
+        'left': [2, 0, 0],
+        'mid': [0, 0, 2],
+        'right': [0, 2, 0]
     };
 
     const handleMouseButtonPress = (buttonId: string | number) => {
         if (!captureMouse) return;
-        const [leftClick, rightClick] = MOUSE_PRESS_MAP[buttonId];
-        onSendMouseClick(leftClick, rightClick);
+        const [leftClick, rightClick, middleClick] = MOUSE_PRESS_MAP[buttonId];
+        onSendMouseClick(leftClick, rightClick, middleClick);
     };
 
     const handleMouseButtonRelease = (buttonId: string | number) => {
         if (!captureMouse) return;
-        const [leftClick, rightClick] = MOUSE_RELEASE_MAP[buttonId];
-        onSendMouseClick(leftClick, rightClick);
+        const [leftClick, rightClick, middleClick] = MOUSE_RELEASE_MAP[buttonId];
+        onSendMouseClick(leftClick, rightClick, middleClick);
     };
 
     const getFingerDistance = (touches: TouchList): number | null => {

@@ -206,9 +206,7 @@ export function ClickButtonGroup({ buttons, onButtonPress, onButtonRelease }: Cl
     };
 
     const handleButtonRelease = (buttonId: string | number) => {
-        if (pressedButton === buttonId) {
-            setPressedButton(null);
-        }
+        setPressedButton(prev => (prev === buttonId ? null : prev));
         onButtonRelease(buttonId);
     };
 
@@ -224,9 +222,15 @@ export function ClickButtonGroup({ buttons, onButtonPress, onButtonRelease }: Cl
                 <React.Fragment key={button.id}>
                     <button
                         className={`flex-[${button.flex}] ${getButtonClass(button.id, button.rounded)}`}
-                        onTouchStart={() => handleButtonPress(button.id)}
-                        onTouchEnd={() => handleButtonRelease(button.id)}
-                        onTouchCancel={() => handleButtonRelease(button.id)}
+                        // Pointer events cover touch, mouse and pen. Capturing the
+                        // pointer keeps the release on this button even if it slides off.
+                        onPointerDown={(e) => {
+                            e.preventDefault();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            handleButtonPress(button.id);
+                        }}
+                        onPointerUp={() => handleButtonRelease(button.id)}
+                        onPointerCancel={() => handleButtonRelease(button.id)}
                     >
                         <span className="text-sm font-medium">{button.label}</span>
                     </button>

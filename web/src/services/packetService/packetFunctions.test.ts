@@ -5,6 +5,7 @@ import {
     unpackResponsePacket,
     supportsVerify,
     createVerifyPacket,
+    createMouseStream,
     isVersionCompatible,
     VERIFY_MIN_FIRMWARE_VERSION,
 } from "./packetFunctions";
@@ -116,5 +117,37 @@ describe("isVersionCompatible (moved from BLEContext)", () => {
         expect(isVersionCompatible("0.12.0", ["0.9.0^"])).toBe(true);
         expect(isVersionCompatible("0.8.0", ["0.9.0^"])).toBe(false);
         expect(isVersionCompatible("0.9.0", ["0.9.0"])).toBe(true);
+    });
+});
+
+describe("createMouseStream click states", () => {
+    function roundTrip(frames: { x: number; y: number }[], l = 0, r = 0, m = 0, wheel = 0) {
+        const decoded = fromBinary(
+            ToothPacketPB.EncryptedDataSchema,
+            toBinary(ToothPacketPB.EncryptedDataSchema, createMouseStream(frames, l, r, m, wheel))
+        );
+        if (decoded.packetData.case !== "mousePacket") {
+            throw new Error(`expected mousePacket, got ${decoded.packetData.case}`);
+        }
+        return decoded.packetData.value;
+    }
+
+    it("carries the middle-click state through encode/decode", () => {
+        const press = roundTrip([], 0, 0, 1);
+        expect(press.mClick).toBe(1);
+        expect(press.lClick).toBe(0);
+        expect(press.rClick).toBe(0);
+
+        const release = roundTrip([], 0, 0, 2);
+        expect(release.mClick).toBe(2);
+    });
+
+    it("keeps left/right clicks and wheel independent of middle", () => {
+        const packet = roundTrip([{ x: 3, y: -4 }], 1, 2, 0, 5);
+        expect(packet.lClick).toBe(1);
+        expect(packet.rClick).toBe(2);
+        expect(packet.mClick).toBe(0);
+        expect(packet.wheel).toBe(5);
+        expect(packet.frames).toHaveLength(1);
     });
 });

@@ -16,22 +16,22 @@ export const mouseHandler = {
     /**
      * Send a mouse movement and click report
      */
-    sendMouseReport(frames: MouseFrame[] = [], leftClick = 0, rightClick = 0, scrollDelta = 0, sendEncrypted: SendEncrypted) {
-        const mousePacket = createMouseStream(frames, leftClick, rightClick, scrollDelta);
+    sendMouseReport(frames: MouseFrame[] = [], leftClick = 0, rightClick = 0, middleClick = 0, scrollDelta = 0, sendEncrypted: SendEncrypted) {
+        const mousePacket = createMouseStream(frames, leftClick, rightClick, middleClick, scrollDelta);
         sendEncrypted(mousePacket);
     },
 
     /**
      * Send a single mouse click
      */
-    sendMouseClick(leftClick = 0, rightClick = 0, sendEncrypted: SendEncrypted) {
-        this.sendMouseReport([], leftClick, rightClick, 0, sendEncrypted);
+    sendMouseClick(leftClick = 0, rightClick = 0, middleClick = 0, sendEncrypted: SendEncrypted) {
+        this.sendMouseReport([], leftClick, rightClick, middleClick, 0, sendEncrypted);
     },
 
     /**
      * Send mouse scroll event
      */
     sendMouseScroll(scrollDelta = 0, sendEncrypted: SendEncrypted) {
-        this.sendMouseReport([], 0, 0, scrollDelta, sendEncrypted);
+        this.sendMouseReport([], 0, 0, 0, scrollDelta, sendEncrypted);
     }
 };

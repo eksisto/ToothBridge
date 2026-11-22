@@ -516,6 +516,13 @@ export declare type MousePacket = Message<"toothpaste.MousePacket"> & {
    * @generated from field: int32 wheel = 5;
    */
   wheel: number;
+
+  /**
+   * middle click state
+   *
+   * @generated from field: int32 m_click = 6;
+   */
+  mClick: number;
 };
 
 /**

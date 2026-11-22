@@ -85,15 +85,16 @@ export function useGlobalCapture(sendEncrypted: SendEncrypted): GlobalCaptureCon
             }
             case "mouse_frames":
                 if (e.frames && e.frames.length > 0) {
-                    mouseHandler.sendMouseReport(e.frames, 0, 0, 0, send);
+                    mouseHandler.sendMouseReport(e.frames, 0, 0, 0, 0, send);
                 }
                 break;
             case "mouse_down":
             case "mouse_up": {
                 // Click reports use 1 = down, 2 = release (matches the DOM path)
                 const v = e.kind === "mouse_down" ? 1 : 2;
-                if (e.button === 1) mouseHandler.sendMouseClick(v, 0, send);
-                else if (e.button === 2) mouseHandler.sendMouseClick(0, v, send);
+                if (e.button === 1) mouseHandler.sendMouseClick(v, 0, 0, send);
+                else if (e.button === 2) mouseHandler.sendMouseClick(0, v, 0, send);
+                else if (e.button === 3) mouseHandler.sendMouseClick(0, 0, v, send);
                 break;
             }
             case "wheel":

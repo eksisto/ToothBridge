@@ -86,20 +86,28 @@ export default function LiveCapture() {
         isMouseTracking.current = true;
 
         if (captureMouse) {
-            if (e.button == 0) mouseHandler.sendMouseClick(1, 0, sendEncrypted); // Send left click
+            if (e.button == 0) mouseHandler.sendMouseClick(1, 0, 0, sendEncrypted); // Send left click
+            if (e.button == 1) {
+                e.preventDefault();
+                mouseHandler.sendMouseClick(0, 0, 1, sendEncrypted);
+            }
             if (e.button == 2) {
                 e.preventDefault();
-                mouseHandler.sendMouseClick(0, 1, sendEncrypted);
+                mouseHandler.sendMouseClick(0, 1, 0, sendEncrypted);
             }
         }
     }
 
     function onMouseUp(e: MouseEvent<HTMLInputElement>) {
         if (!isFocused) return; // Only capture when focused
-        if (e.button == 0) mouseHandler.sendMouseClick(2, 0, sendEncrypted); // Send left click
+        if (e.button == 0) mouseHandler.sendMouseClick(2, 0, 0, sendEncrypted); // Send left click
+        if (e.button == 1) {
+            e.preventDefault();
+            mouseHandler.sendMouseClick(0, 0, 2, sendEncrypted);
+        }
         if (e.button == 2) {
             e.preventDefault();
-            mouseHandler.sendMouseClick(0, 2, sendEncrypted);
+            mouseHandler.sendMouseClick(0, 2, 0, sendEncrypted);
         }
     }
 
@@ -216,15 +224,15 @@ export default function LiveCapture() {
         gestureStartPos.current = null;
 
         if (isTap && captureMouse) {
-            mouseHandler.sendMouseClick(1, 0, sendEncrypted); // Left click down
-            setTimeout(() => mouseHandler.sendMouseClick(2, 0, sendEncrypted), 50); // Left click up
+            mouseHandler.sendMouseClick(1, 0, 0, sendEncrypted); // Left click down
+            setTimeout(() => mouseHandler.sendMouseClick(2, 0, 0, sendEncrypted), 50); // Left click up
         }
     }
 
     // Make a mouse packet and send it
-    function sendMouseReport(LClick: number, RClick: number, scrollDelta = 0) {
+    function sendMouseReport(LClick: number, RClick: number, middleClick = 0, scrollDelta = 0) {
         const mouseFrames = displacementList.current.slice(0, 8);
-        mouseHandler.sendMouseReport(mouseFrames, LClick, RClick, scrollDelta, sendEncrypted);
+        mouseHandler.sendMouseReport(mouseFrames, LClick, RClick, middleClick, scrollDelta, sendEncrypted);
         displacementList.current = []; // reset list
     }
 

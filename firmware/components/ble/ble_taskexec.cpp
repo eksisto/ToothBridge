@@ -198,8 +198,8 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
     case toothpaste_EncryptedData_mousePacket_tag:
     {
       auto& mp = decrypted.packetData.mousePacket;
-      ESP_LOGD(TAG, "MOUSE     decrypt=%lldus  frames=%lu  L=%ld R=%ld wheel=%ld",
-        decryptUs, mp.num_frames, mp.l_click, mp.r_click, mp.wheel);
+      ESP_LOGD(TAG, "MOUSE     decrypt=%lldus  frames=%lu  L=%ld R=%ld M=%ld wheel=%ld",
+        decryptUs, mp.num_frames, mp.l_click, mp.r_click, mp.m_click, mp.wheel);
       moveMouse(mp);
       break;
     }

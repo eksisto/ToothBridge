@@ -111,6 +111,7 @@ message MousePacket {
     int32 l_click = 3;         // left click state
     int32 r_click = 4;         // right click state
     int32 wheel = 5;           // wheel movement
+    int32 m_click = 6;         // middle click state
 }
 
 // Consumer Control Device Data (Volume, Playback, etc.)
