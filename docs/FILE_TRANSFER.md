@@ -1,0 +1,161 @@
+# 文件传输
+
+文件传输的目标：在 ToothBrush 里拖入/粘贴/选择文件，经现有 AES-GCM BLE 通道传到
+ToothPaste，落到只读 MSC 卷的 `UPLOADS/` 目录，目标机打开磁盘即可取用。
+
+> 状态：**已跑通 256 KB 端到端**（2026-11-22，SuperMini + Linux，目标文件 SHA-256 一致）。
+> 吞吐计时和 1 MB/图片测试仍待补；详见下方「实测记录」。
+
+## 组成
+
+| 层 | 位置 | 内容 |
+|---|---|---|
+| 协议 | `shared/toothpacket.proto` / `.options` | FileBegin/Chunk/End/Abort/Caps/Clear；`encryptedData` 上限 460 B；`fileData` 64 B |
+| 固件 | `components/mscSpike/` | PSRAM 缓冲、SHA-256、`UPLOADS/` 写盘、USB 断开/重连、只读 MSC |
+| 固件 BLE | `components/ble/` | MTU 517、2M PHY、文件分发、FILE_ACK/CAPS/OK/ERROR |
+| App | `web/src/views/Files.tsx` + `context/BLEContext.tsx` | 拖入/粘贴/选择、分片窗口、进度、容量、清空 |
+| 桌面壳 | `src-tauri/tauri.conf.json` | `dragDropEnabled: false`，让 WebView 接收 HTML5 拖放 |
+
+## 数据流
+
+```
+ToothBrush Files 视图
+  │ ① FILE_CAPS（查 MTU / maxChunk / PSRAM / 空间）
+  │ ② FILE_BEGIN（name, size, sha256）
+  │ ③ FILE_CHUNK × N（每片 ≈420 B，每 8 片等一次 FILE_ACK）
+  │ ④ FILE_END
+  ▼
+ESP32-S3
+  ├─ 分片复制到 PSRAM 整文件缓冲；增量 SHA-256
+  ├─ END：校验 SHA → tud_disconnect() → 写 FAT16 UPLOADS/<name> → tud_connect()
+  └─ 回 FILE_OK
+  ▼
+目标机：ToothPaste 磁盘 / UPLOADS/<name>
+```
+
+- 写入期间 USB 复合设备会短暂断开，HID 键盘/鼠标也会消失几秒；BLE 连接不受影响。
+- 目标机重新枚举后看到新的 `UPLOADS/` 内容；根目录的兼容性测试文件保留。
+- 卷仍然是只读 MSC；只能通过 App 写入/清空。
+
+### 实测记录（2026-11-22，SuperMini + Debian 13）
+
+- 板子：ESP32-S3 SuperMini，固件 0.11.0。
+- 客户端：ToothBrush Tauri release，复用既有配对；`CHALLENGE → VERIFY → PONG`，
+  firmware `0.11.0`。
+- FILE_CAPS：MTU **517**、PHY **2M**、分片 **420 B**、单文件上限 **1.83 MB**、
+  空闲 **2.17 MB**、总容量 **2.4 MB**。
+- 测试文件：256 KB 随机数据，源 SHA-256
+  `2e43d21a3448f3fa522d55900abedb5f3f95412fb64451cfcba0afa2465c2f13`。
+- 目标机：文件出现在 ToothPaste 卷的 `UPLOADS/toothpaste_send_256k.bin`，
+  大小 262144 B，SHA-256 与源文件一致。
+- USB：传输后重新枚举为 4 接口，HID `event-kbd`/`event-mouse`/consumer 恢复；
+  BLE 连接保持；根目录兼容性测试文件完好；卷剩余约 1.8 MB。
+- BLE：日志记录 632 次 write，外层 DataPacket 480 B（MTU 517）。
+- 吞吐：本次未记录精确耗时（App/Rust 日志此前没有时间戳）。已加入分段计时日志并
+  移除 Tauri 逐包完整 hex 日志；下次 1 MB 文件测试即可给出稳定 KiB/s。
+
+### 只读修复后复验（2026-11-23）
+
+- Linux MSC 只读复验 PASS：`/dev/sda1` 的 `lsblk RO=1`、挂载 `ro`、写入报
+  “只读文件系统”；4 接口和根目录测试文件正常。
+- `tools/ble_file_probe.py` 连接成功但返回 `PEER_UNKNOWN`（探针身份不在设备的
+  配对槽中），因此本轮没有重跑文件传输。MTU 517 下 `maxChunk` 仍是 420 B，
+  该路径未改；需要用 Tauri 或重新配对的探针复测。
+- MTU 256 回退已编译并刷入板子，但仍需要能协商 256 的中心设备实测。
+
+## 容量与缓冲区
+
+- PSRAM 整文件缓冲在启动时分配：`psram_free - 256 KB`，上限 6 MB。
+  - SuperMini 2 MB PSRAM：实际约 1.7 MB，`FILE_CAPS.maxFile` 还会受 FAT 剩余空间限制。
+  - V2 N16R8（8 MB PSRAM）：可支持更大的单文件，后续只需放宽 `max_file`。
+- 当前是**整文件缓冲**，不支持超过缓冲区的大文件/断点续传。
+- 一次只允许一个传输；App 串行发送多个文件。
+- SHA-256 在固件端增量计算，与 App 发来的值比对；不一致会回 FILE_ERROR 并丢弃。
+
+## BLE 参数
+
+- 固件优先协商 MTU 517（`BLEDevice::setMTU(517)` + Kconfig），请求 2M PHY。
+- App 从 FILE_CAPS 读取实际 MTU/PHY/`maxChunk`：
+  - MTU 517：420 B 分片；
+  - MTU 256：160 B 分片（`mtu - 96`）；FileBegin 的 name ≤64 B、mime ≤24 B；
+  - MTU <240：name ≤32 B、mime 为空；
+  - 更低 MTU 自动降到 ≥64 B；低于 160 不启用文件传输。
+- 发送窗口：每批 8 片，等固件 FILE_ACK 后再发下一批；固件收包队列 32，避免溢出。
+- 桌面端（btleplug）不暴露 MTU，以固件回报值为准；Web BLE 的实际写入上限也由固件回报的 MTU 约束。
+
+## 构建与刷机
+
+固件：
+
+```bash
+source <ESP-IDF>/export.sh
+export IDF_TOOLS_PATH=<ESP-IDF tools>
+cd firmware
+idf.py -B build_supermini \
+  -D SDKCONFIG=sdkconfig_supermini \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.4mb_mbedtls_led48;sdkconfig.defaults.4mb_mbedtls_led48_msc" \
+  build
+```
+
+刷机（板子按住 BOOT → 点 RESET → 松开 BOOT）：
+
+```bash
+tools/flash_supermini.sh --erase-storage --watch 600
+```
+
+`--erase-storage` 会擦除 0x190000 起的 2.4 MB FAT 分区。**建议本次使用**：这样
+0.11.0 首次启动会重新格式化，写入 `TOOTHPASTE` 卷标、UTF-8 测试文件名和
+`UPLOADS/`。不擦除也能用，但旧卷标/旧 CP437 测试文件会保留。
+
+App：
+
+```bash
+cd web
+npm ci          # 首次
+npm run typecheck
+npm test
+npm run build
+# 桌面壳：
+cd ..
+npm run dev     # 或 npm run build
+```
+
+## 使用
+
+1. 连接并 VERIFY 一台 0.11.0 设备；打开导航栏 **文件 / Files**。
+2. 首次进入会请求 FILE_CAPS；显示容量、单文件上限、MTU/PHY/分片大小。
+3. 拖入、选择或 Ctrl/⌘+V 粘贴图片；点“发送到设备”。
+4. 进度先“发送中”，最后“正在写入目标机磁盘…”（USB 重新枚举）。
+5. 目标机打开 ToothPaste 磁盘 → `UPLOADS/` 取文件。
+6. “清空已上传文件”删除 `UPLOADS/` 下的内容；根目录测试文件不动。
+
+## 测试计划
+
+| 项 | 方法 | 通过标准 |
+|---|---|---|
+| 能力协商 | 打开 Files | PASS：MTU 517 / 2M / 420 B / 1.83 MB |
+| MTU 256 回退 | 用能协商 256 的中心设备 | PENDING（`maxChunk = mtu - 96` 已编译并刷入，name/mime 截断已生效，待 256 中心） |
+| 小文件 | 64 KB PNG/BIN | PENDING |
+| 中文件 | 256 KB | PASS：目标文件 SHA-256 一致 |
+| 大文件 | 1 MB | PENDING |
+| 图片 | BMP/PNG/JPEG | PENDING（拖入/粘贴路径） |
+| 粘贴 | 剪贴板图片 | PENDING |
+| 清空 | 清空按钮 | PENDING |
+| 中断 | 传输中取消/断开 | PENDING |
+| USB | 传输后 | PASS：4 接口 + HID 恢复 |
+| 超限 | 文件 > maxFile | PENDING |
+| 吞吐 | 记录 App 分段计时 | PENDING（已加计时，待 1 MB） |
+
+建议用 Linux `sha256sum`、Windows `Get-FileHash` 对比目标机 `UPLOADS/` 文件与源文件。
+
+## 已知限制
+
+1. **整文件 PSRAM 缓冲**：SuperMini 单文件约 1.7 MB；视频/大图需要流式写入或 V2 的 8 MB PSRAM。
+2. **USB 重枚举**：`tud_disconnect/connect` 已在 256 KB 传输验证：卷重新挂载，HID 恢复，
+   BLE 连接保持。Windows 修复后复验确认只读卷重新枚举正常（`IsReadOnly=True`，
+   拔插/重启后内容一致）。
+3. **HID 短暂消失**：写盘期间键盘/鼠标不可用；App 不应在此期间发送输入。
+4. **无断点续传**：中断后需重传整个文件。
+5. **文件名**：固件会过滤路径/非法字符、Windows 保留名，并覆盖同名文件；App 的列表是本地列表，没有设备端文件枚举。
+6. **清空范围**：只清 `UPLOADS/`，兼容性测试文件保留。
+7. **CH340 日志**：本机 CH340 收不到 UART0 输出；刷机/验证走原生 USB。吞吐调优需要先修好日志接线。

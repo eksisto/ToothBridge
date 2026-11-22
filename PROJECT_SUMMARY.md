@@ -99,6 +99,7 @@ python3 tools/ble_probe.py
 - **协议对包大小有硬限制**，改 `shared/toothpacket.proto` 前先读 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 - **固件有两条加密路径**：软件（mbedTLS PSA）与硬件（ATECC608B），由 `CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO` 切换，`SecureSession.cpp` 用 `USE_SOFTWARE_CRYPTO` 宏区分。改加密相关代码时两条路径都要验证。
 - **固件日志默认输出密钥材料**。`main/log_config.cpp` 当前为 `LOG_BUILD_DEBUG` 模式，发布前切到 `LOG_BUILD_PROD`。
+- **文件传输需要固件 0.11.0+，一次一整文件**。文件先暂存在 PSRAM（SuperMini 约 1.7 MB），写盘时短暂断开 USB MSC 再重新枚举；细节和测试步骤见 [docs/FILE_TRANSFER.md](docs/FILE_TRANSFER.md)。
 
 ## 安全模型
 
@@ -112,7 +113,8 @@ python3 tools/ble_probe.py
 | 文档 | 主题 |
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 系统架构、端到端数据流、固件组件依赖、状态机、Web 分层 |
-| [docs/PROTOCOL.md](docs/PROTOCOL.md) | BLE GATT、ToothPacket 包格式、配对流程、密钥派生参数 |
+| [docs/PROTOCOL.md](docs/PROTOCOL.md) | BLE GATT、ToothPacket 包格式、配对流程、密钥派生参数、文件传输消息 |
+| [docs/FILE_TRANSFER.md](docs/FILE_TRANSFER.md) | 文件传输：PSRAM 缓冲、UPLOADS 写盘、USB 重枚举、测试计划 |
 | [docs/FIRMWARE.md](docs/FIRMWARE.md) | 固件构建变体、Kconfig、日志级别、按钮与 LED 状态、nanopb 生成 |
 | [docs/WEBAPP.md](docs/WEBAPP.md) | ToothBrush UI 目录、命令、传输层抽象、输入流水线、本地加密存储、PWA 与固件拉取 |
 | [docs/ESP32-S3-SuperMini.md](docs/ESP32-S3-SuperMini.md) | 常用开发板（ESP32-S3 SuperMini）引脚与开发环境速查 |

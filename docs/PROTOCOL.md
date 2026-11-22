@@ -74,14 +74,17 @@ VERIFY 包很小：明文约 22 字节，加密后连 DataPacket 外层约 60 �
 | slowMode | bool | — | 为 true 时固件在按键间加延时（`SLOWMODE_DELAY_MS`，5 ms，见 `espHID.h`） |
 | iv | bytes | 12 B | AES-GCM IV，AUTH 包为空（12 个 0） |
 | dataLen | uint32 | — | 密文长度（AUTH 包为公钥 base64 长度） |
-| encryptedData | bytes | 200 B | 密文，或 AUTH 包的 base64 公钥 |
+| encryptedData | bytes | 460 B | 密文，或 AUTH 包的 base64 公钥 |
 | tag | bytes | 16 B | GCM tag，AUTH 包为空（16 个 0） |
 
-proto 注释要求整个 DataPacket 在 BLE 上小于 253 字节。固件接收缓冲 `BLE_MAX_RAW_PACKET` 为 320 字节（`ble.h`）。
+固件优先协商 ATT MTU 517，此时整个 DataPacket 上限约 514 字节，接收缓冲
+`BLE_MAX_RAW_PACKET` 为 600 字节（`ble.h`）。中心设备只支持 MTU 256 时，发射端
+必须把文件分片降到约 160 B（`maxChunk = mtu - 96`），并按 MTU 截断 FileBegin
+的 name/mime；文件能力由 FILE_CAPS 下发（见下）。
 
 ### EncryptedData（内层，解密后的明文）
 
-字段 `packetType` 的枚举：KEYBOARD_STRING = 0、KEYBOARD_KEYCODE = 1、MOUSE = 2、RENAME = 3、CONSUMER_CONTROL = 4、COMPOSITE = 5。
+字段 `packetType` 的枚举：KEYBOARD_STRING = 0、KEYBOARD_KEYCODE = 1、MOUSE = 2、RENAME = 3、CONSUMER_CONTROL = 4、COMPOSITE = 5、FILE_TRANSFER = 6。
 
 实际分发按 oneof 分支识别（固件 `ble_taskexec.cpp` 的 `which_packetData`），分支与上限：
 
@@ -94,8 +97,16 @@ proto 注释要求整个 DataPacket 在 BLE 上小于 253 字节。固件接收�
 | consumerControlPacket (6) | `ConsumerControlPacket{code[], length}` | 消费控制（标准 HID Usage，如音量+ `0x00E9`、音量− `0x00EA`、电源 `0x0030`） |
 | mouseJigglePacket (7) | `MouseJigglePacket{enable}` | 鼠标抖动开关 |
 | verifyPacket (8) | `VerifyPacket{nonce}`，nonce 16 B | 连接验证，固件 ≥ 0.10.0，回 PONG |
+| fileBeginPacket (9) | `FileBeginPacket{transferId, name, size, sha256, mime}`，name ≤ 120 B，sha256 32 B | 开始文件传输，固件 ≥ 0.11.0 |
+| fileChunkPacket (10) | `FileChunkPacket{transferId, offset, data}`，data ≤ 420 B | 文件分片 |
+| fileEndPacket (11) | `FileEndPacket{transferId}` | 校验 SHA、写盘、USB 重新枚举 |
+| fileAbortPacket (12) | `FileAbortPacket{transferId}` | 放弃当前传输 |
+| fileCapsRequest (13) | 空消息 | 查询 MTU / 分片 / PSRAM / 空间 |
+| fileClearRequest (14) | 空消息 | 清空 `UPLOADS/` 下的用户文件 |
 
-注意：`MouseJigglePacket` 与 `VerifyPacket` 在 oneof 里，但 `packetType` 枚举没有对应值。发射端构造这两类包时 `packetType` 填 COMPOSITE（5），固件只按 oneof 分支分发。
+注意：`MouseJigglePacket` 与 `VerifyPacket` 在 oneof 里，但 `packetType` 枚举没有对应值。
+发射端构造这两类包时 `packetType` 填 COMPOSITE（5）。文件类包填 FILE_TRANSFER（6），
+固件只按 oneof 分支分发。
 
 ### ResponsePacket（响应通知，另一条特征）
 
@@ -107,10 +118,34 @@ proto 注释要求整个 DataPacket 在 BLE 上小于 253 字节。固件接收�
 | CHALLENGE (3) | `challengeData` 携带 32 字节会话盐（上限 150 B） |
 | DECRYPT_FAILED (4) | 收到数据包但 GCM 认证失败，密钥不匹配。每次连接只发第一条，断开后重新计数 |
 | PONG (5) | VERIFY 包解密成功，`challengeData` 原样回传 nonce |
+| FILE_ACK (6) | 文件进度/开始确认，`fileData` 见下 |
+| FILE_CAPS (7) | 文件能力，`fileData` 见下 |
+| FILE_OK (8) | 文件已写入并通过 MSC 暴露，`fileData` = transferId (u32 LE) |
+| FILE_ERROR (9) | 传输失败，`fileData` = id u32 + code u8 + len u8 + message |
+| FILE_CLEARED (10) | 清空结果，`fileData[0]` = 0 成功 / 1 失败 |
+
+`fileData` 上限 64 B；`challengeData` 仍只用于认证。文件响应的二进制布局：
+
+- FILE_ACK：`id u32` + `received u32` + `status u8`（1 = BEGIN ready，0 = 分片进度）。
+- FILE_CAPS：`protocol u8` + `phy u8`（0 未知/1 1M/2 2M）+ `mtu u16` + `maxChunk u16` +
+  `freeBytes u32` + `maxFile u32` + `bufferBytes u32` + `totalBytes u32`，全部小端，共 22 B。
+- FILE_ERROR：`id u32` + `code u8` + `len u8` + `message[len]`。
 
 DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失败成串出现，逐条通知会刷爆特征，所以每次连接只发第一条。
 
 `firmwareVersion` 字段（上限 50 B）随通知下发，网页端据此做兼容性检查（见 [WEBAPP.md](WEBAPP.md)）。
+
+### 文件传输流程（固件 ≥ 0.11.0）
+
+1. App 加密发送 `fileCapsRequest`，固件回 `FILE_CAPS`。
+2. App 计算文件 SHA-256，发 `fileBeginPacket`；固件检查 PSRAM 缓冲/空间，回 FILE_ACK ready。
+3. App 按 `maxChunk` 分片发送；固件把分片复制进 PSRAM 并增量计算 SHA-256，
+   每 8 片（或最后一片）回 FILE_ACK，App 以此做滑动窗口/背压。
+4. App 发 `fileEndPacket`；固件校验 SHA-256，断开 USB MSC、把整文件写入
+   `UPLOADS/<name>`，再重新枚举 USB，回 FILE_OK。
+5. App 刷新 FILE_CAPS；目标机打开 ToothPaste 磁盘即可看到 `UPLOADS/` 下的文件。
+
+完整实现与限制见 [FILE_TRANSFER.md](FILE_TRANSFER.md)。
 
 ## 加密算法参数
 
