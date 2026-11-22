@@ -11,7 +11,8 @@ import type { Message } from "@bufbuild/protobuf";
 export declare const file_toothpacket: GenFile;
 
 /**
- * Total permissible size of DataPacket must be < 253 bytes on the wire (over BLE)
+ * Maximum serialized DataPacket size is 514 bytes on the wire (ATT MTU 517).
+ * The app chooses a smaller encrypted chunk when the negotiated MTU is lower.
  *
  * @generated from message toothpaste.DataPacket
  */
@@ -61,7 +62,7 @@ export declare type DataPacket = Message<"toothpaste.DataPacket"> & {
   dataLen: number;
 
   /**
-   * 200 bytes 
+   * 460 bytes (MTU 517; 200 for MTU 256)
    *
    * @generated from field: bytes encryptedData = 7;
    */
@@ -157,6 +158,42 @@ export declare type EncryptedData = Message<"toothpaste.EncryptedData"> & {
      */
     value: VerifyPacket;
     case: "verifyPacket";
+  } | {
+    /**
+     * @generated from field: toothpaste.FileBeginPacket fileBeginPacket = 9;
+     */
+    value: FileBeginPacket;
+    case: "fileBeginPacket";
+  } | {
+    /**
+     * @generated from field: toothpaste.FileChunkPacket fileChunkPacket = 10;
+     */
+    value: FileChunkPacket;
+    case: "fileChunkPacket";
+  } | {
+    /**
+     * @generated from field: toothpaste.FileEndPacket fileEndPacket = 11;
+     */
+    value: FileEndPacket;
+    case: "fileEndPacket";
+  } | {
+    /**
+     * @generated from field: toothpaste.FileAbortPacket fileAbortPacket = 12;
+     */
+    value: FileAbortPacket;
+    case: "fileAbortPacket";
+  } | {
+    /**
+     * @generated from field: toothpaste.FileCapsRequest fileCapsRequest = 13;
+     */
+    value: FileCapsRequest;
+    case: "fileCapsRequest";
+  } | {
+    /**
+     * @generated from field: toothpaste.FileClearRequest fileClearRequest = 14;
+     */
+    value: FileClearRequest;
+    case: "fileClearRequest";
   } | { case: undefined; value?: undefined };
 };
 
@@ -201,6 +238,11 @@ export enum EncryptedData_PacketType {
    * @generated from enum value: COMPOSITE = 5;
    */
   COMPOSITE = 5,
+
+  /**
+   * @generated from enum value: FILE_TRANSFER = 6;
+   */
+  FILE_TRANSFER = 6,
 }
 
 /**
@@ -232,6 +274,13 @@ export declare type ResponsePacket = Message<"toothpaste.ResponsePacket"> & {
    * @generated from field: string firmwareVersion = 3;
    */
   firmwareVersion: string;
+
+  /**
+   * 64 bytes max, binary file-transfer response payload
+   *
+   * @generated from field: bytes fileData = 4;
+   */
+  fileData: Uint8Array;
 };
 
 /**
@@ -279,6 +328,41 @@ export enum ResponsePacket_ResponseType {
    * @generated from enum value: PONG = 5;
    */
   PONG = 5,
+
+  /**
+   * file transfer progress (fileData: id, received, status)
+   *
+   * @generated from enum value: FILE_ACK = 6;
+   */
+  FILE_ACK = 6,
+
+  /**
+   * file transfer capabilities (fileData: protocol, mtu, ...)
+   *
+   * @generated from enum value: FILE_CAPS = 7;
+   */
+  FILE_CAPS = 7,
+
+  /**
+   * file stored and exposed over MSC (fileData: id, size)
+   *
+   * @generated from enum value: FILE_OK = 8;
+   */
+  FILE_OK = 8,
+
+  /**
+   * file transfer failed (fileData: id, code, message)
+   *
+   * @generated from enum value: FILE_ERROR = 9;
+   */
+  FILE_ERROR = 9,
+
+  /**
+   * uploaded files cleared (fileData: status)
+   *
+   * @generated from enum value: FILE_CLEARED = 10;
+   */
+  FILE_CLEARED = 10,
 }
 
 /**
@@ -501,4 +585,136 @@ export declare type VerifyPacket = Message<"toothpaste.VerifyPacket"> & {
  * Use `create(VerifyPacketSchema)` to create a new message.
  */
 export declare const VerifyPacketSchema: GenMessage<VerifyPacket>;
+
+/**
+ * @generated from message toothpaste.FileBeginPacket
+ */
+export declare type FileBeginPacket = Message<"toothpaste.FileBeginPacket"> & {
+  /**
+   * @generated from field: uint32 transferId = 1;
+   */
+  transferId: number;
+
+  /**
+   * 120 bytes, UTF-8
+   *
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * total file size
+   *
+   * @generated from field: uint32 size = 3;
+   */
+  size: number;
+
+  /**
+   * 32 bytes
+   *
+   * @generated from field: bytes sha256 = 4;
+   */
+  sha256: Uint8Array;
+
+  /**
+   * 40 bytes, optional
+   *
+   * @generated from field: string mime = 5;
+   */
+  mime: string;
+};
+
+/**
+ * Describes the message toothpaste.FileBeginPacket.
+ * Use `create(FileBeginPacketSchema)` to create a new message.
+ */
+export declare const FileBeginPacketSchema: GenMessage<FileBeginPacket>;
+
+/**
+ * @generated from message toothpaste.FileChunkPacket
+ */
+export declare type FileChunkPacket = Message<"toothpaste.FileChunkPacket"> & {
+  /**
+   * @generated from field: uint32 transferId = 1;
+   */
+  transferId: number;
+
+  /**
+   * @generated from field: uint32 offset = 2;
+   */
+  offset: number;
+
+  /**
+   * 420 bytes max (app uses less for low MTU)
+   *
+   * @generated from field: bytes data = 3;
+   */
+  data: Uint8Array;
+};
+
+/**
+ * Describes the message toothpaste.FileChunkPacket.
+ * Use `create(FileChunkPacketSchema)` to create a new message.
+ */
+export declare const FileChunkPacketSchema: GenMessage<FileChunkPacket>;
+
+/**
+ * @generated from message toothpaste.FileEndPacket
+ */
+export declare type FileEndPacket = Message<"toothpaste.FileEndPacket"> & {
+  /**
+   * @generated from field: uint32 transferId = 1;
+   */
+  transferId: number;
+};
+
+/**
+ * Describes the message toothpaste.FileEndPacket.
+ * Use `create(FileEndPacketSchema)` to create a new message.
+ */
+export declare const FileEndPacketSchema: GenMessage<FileEndPacket>;
+
+/**
+ * @generated from message toothpaste.FileAbortPacket
+ */
+export declare type FileAbortPacket = Message<"toothpaste.FileAbortPacket"> & {
+  /**
+   * @generated from field: uint32 transferId = 1;
+   */
+  transferId: number;
+};
+
+/**
+ * Describes the message toothpaste.FileAbortPacket.
+ * Use `create(FileAbortPacketSchema)` to create a new message.
+ */
+export declare const FileAbortPacketSchema: GenMessage<FileAbortPacket>;
+
+/**
+ * Ask the firmware for MTU, chunk size, PSRAM/flash limits.
+ *
+ * @generated from message toothpaste.FileCapsRequest
+ */
+export declare type FileCapsRequest = Message<"toothpaste.FileCapsRequest"> & {
+};
+
+/**
+ * Describes the message toothpaste.FileCapsRequest.
+ * Use `create(FileCapsRequestSchema)` to create a new message.
+ */
+export declare const FileCapsRequestSchema: GenMessage<FileCapsRequest>;
+
+/**
+ * Delete all app-uploaded files (UPLOADS directory), keep the spike test files.
+ *
+ * @generated from message toothpaste.FileClearRequest
+ */
+export declare type FileClearRequest = Message<"toothpaste.FileClearRequest"> & {
+};
+
+/**
+ * Describes the message toothpaste.FileClearRequest.
+ * Use `create(FileClearRequestSchema)` to create a new message.
+ */
+export declare const FileClearRequestSchema: GenMessage<FileClearRequest>;
 

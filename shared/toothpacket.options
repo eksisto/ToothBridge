@@ -1,6 +1,6 @@
 # DataPacket fields
 toothpaste.DataPacket.iv             max_size:12
-toothpaste.DataPacket.encryptedData  max_size:200
+toothpaste.DataPacket.encryptedData  max_size:460
 toothpaste.DataPacket.tag            max_size:16
 
 # Keyboard packets
@@ -19,6 +19,13 @@ toothpaste.ConsumerControlPacket.code        max_count:10
 # Response Packet (Same as DataPacket since its on another characteristic)
 toothpaste.ResponsePacket.challengeData max_size:150
 toothpaste.ResponsePacket.firmwareVersion max_size:50
+toothpaste.ResponsePacket.fileData max_size:64
 
 # Verify packets (connection verification nonce)
 toothpaste.VerifyPacket.nonce max_size:16
+
+# File transfer
+toothpaste.FileBeginPacket.name max_size:120
+toothpaste.FileBeginPacket.sha256 max_size:32
+toothpaste.FileBeginPacket.mime max_size:40
+toothpaste.FileChunkPacket.data max_size:420

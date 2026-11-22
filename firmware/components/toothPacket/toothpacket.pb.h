@@ -23,7 +23,8 @@ typedef enum _toothpaste_EncryptedData_PacketType {
     toothpaste_EncryptedData_PacketType_MOUSE = 2,
     toothpaste_EncryptedData_PacketType_RENAME = 3,
     toothpaste_EncryptedData_PacketType_CONSUMER_CONTROL = 4,
-    toothpaste_EncryptedData_PacketType_COMPOSITE = 5
+    toothpaste_EncryptedData_PacketType_COMPOSITE = 5,
+    toothpaste_EncryptedData_PacketType_FILE_TRANSFER = 6
 } toothpaste_EncryptedData_PacketType;
 
 /* Indicate the notification type */
@@ -33,14 +34,20 @@ typedef enum _toothpaste_ResponsePacket_ResponseType {
     toothpaste_ResponsePacket_ResponseType_PEER_KNOWN = 2,
     toothpaste_ResponsePacket_ResponseType_CHALLENGE = 3,
     toothpaste_ResponsePacket_ResponseType_DECRYPT_FAILED = 4, /* received a packet but GCM authentication failed (key mismatch) */
-    toothpaste_ResponsePacket_ResponseType_PONG = 5 /* VERIFY packet decrypted OK, nonce echoed back in challengeData */
+    toothpaste_ResponsePacket_ResponseType_PONG = 5, /* VERIFY packet decrypted OK, nonce echoed back in challengeData */
+    toothpaste_ResponsePacket_ResponseType_FILE_ACK = 6, /* file transfer progress (fileData: id, received, status) */
+    toothpaste_ResponsePacket_ResponseType_FILE_CAPS = 7, /* file transfer capabilities (fileData: protocol, mtu, ...) */
+    toothpaste_ResponsePacket_ResponseType_FILE_OK = 8, /* file stored and exposed over MSC (fileData: id, size) */
+    toothpaste_ResponsePacket_ResponseType_FILE_ERROR = 9, /* file transfer failed (fileData: id, code, message) */
+    toothpaste_ResponsePacket_ResponseType_FILE_CLEARED = 10 /* uploaded files cleared (fileData: status) */
 } toothpaste_ResponsePacket_ResponseType;
 
 /* Struct definitions */
 typedef PB_BYTES_ARRAY_T(12) toothpaste_DataPacket_iv_t;
-typedef PB_BYTES_ARRAY_T(200) toothpaste_DataPacket_encryptedData_t;
+typedef PB_BYTES_ARRAY_T(460) toothpaste_DataPacket_encryptedData_t;
 typedef PB_BYTES_ARRAY_T(16) toothpaste_DataPacket_tag_t;
-/* Total permissible size of DataPacket must be < 253 bytes on the wire (over BLE) */
+/* Maximum serialized DataPacket size is 514 bytes on the wire (ATT MTU 517).
+ The app chooses a smaller encrypted chunk when the negotiated MTU is lower. */
 typedef struct _toothpaste_DataPacket {
     toothpaste_DataPacket_PacketID packetID; /* 1 - 4 bytes */
     uint32_t packetNumber; /* 1 - 4 bytes */
@@ -49,16 +56,18 @@ typedef struct _toothpaste_DataPacket {
     /* Packet.data */
     toothpaste_DataPacket_iv_t iv; /* 12 bytes */
     uint32_t dataLen; /* 4 bytes */
-    toothpaste_DataPacket_encryptedData_t encryptedData; /* 200 bytes */
+    toothpaste_DataPacket_encryptedData_t encryptedData; /* 460 bytes (MTU 517; 200 for MTU 256) */
     toothpaste_DataPacket_tag_t tag; /* 16 bytes */
 } toothpaste_DataPacket;
 
 typedef PB_BYTES_ARRAY_T(150) toothpaste_ResponsePacket_challengeData_t;
+typedef PB_BYTES_ARRAY_T(64) toothpaste_ResponsePacket_fileData_t;
 /* Packet Sent by receiver to indicate state */
 typedef struct _toothpaste_ResponsePacket {
     toothpaste_ResponsePacket_ResponseType responseType;
     toothpaste_ResponsePacket_challengeData_t challengeData; /* 150 bytes max */
     char firmwareVersion[50]; /* 50 bytes max */
+    toothpaste_ResponsePacket_fileData_t fileData; /* 64 bytes max, binary file-transfer response payload */
 } toothpaste_ResponsePacket;
 
 /* Arbitrary String Data (processed based on packet type byte) */
@@ -114,6 +123,40 @@ typedef struct _toothpaste_VerifyPacket {
     toothpaste_VerifyPacket_nonce_t nonce; /* 16 bytes */
 } toothpaste_VerifyPacket;
 
+typedef PB_BYTES_ARRAY_T(32) toothpaste_FileBeginPacket_sha256_t;
+typedef struct _toothpaste_FileBeginPacket {
+    uint32_t transferId;
+    char name[120]; /* 120 bytes, UTF-8 */
+    uint32_t size; /* total file size */
+    toothpaste_FileBeginPacket_sha256_t sha256; /* 32 bytes */
+    char mime[40]; /* 40 bytes, optional */
+} toothpaste_FileBeginPacket;
+
+typedef PB_BYTES_ARRAY_T(420) toothpaste_FileChunkPacket_data_t;
+typedef struct _toothpaste_FileChunkPacket {
+    uint32_t transferId;
+    uint32_t offset;
+    toothpaste_FileChunkPacket_data_t data; /* 420 bytes max (app uses less for low MTU) */
+} toothpaste_FileChunkPacket;
+
+typedef struct _toothpaste_FileEndPacket {
+    uint32_t transferId;
+} toothpaste_FileEndPacket;
+
+typedef struct _toothpaste_FileAbortPacket {
+    uint32_t transferId;
+} toothpaste_FileAbortPacket;
+
+/* Ask the firmware for MTU, chunk size, PSRAM/flash limits. */
+typedef struct _toothpaste_FileCapsRequest {
+    char dummy_field;
+} toothpaste_FileCapsRequest;
+
+/* Delete all app-uploaded files (UPLOADS directory), keep the spike test files. */
+typedef struct _toothpaste_FileClearRequest {
+    char dummy_field;
+} toothpaste_FileClearRequest;
+
 typedef struct _toothpaste_EncryptedData {
     toothpaste_EncryptedData_PacketType packetType;
     pb_size_t which_packetData;
@@ -125,6 +168,12 @@ typedef struct _toothpaste_EncryptedData {
         toothpaste_ConsumerControlPacket consumerControlPacket;
         toothpaste_MouseJigglePacket mouseJigglePacket;
         toothpaste_VerifyPacket verifyPacket;
+        toothpaste_FileBeginPacket fileBeginPacket;
+        toothpaste_FileChunkPacket fileChunkPacket;
+        toothpaste_FileEndPacket fileEndPacket;
+        toothpaste_FileAbortPacket fileAbortPacket;
+        toothpaste_FileCapsRequest fileCapsRequest;
+        toothpaste_FileClearRequest fileClearRequest;
     } packetData;
 } toothpaste_EncryptedData;
 
@@ -139,12 +188,12 @@ extern "C" {
 #define _toothpaste_DataPacket_PacketID_ARRAYSIZE ((toothpaste_DataPacket_PacketID)(toothpaste_DataPacket_PacketID_AUTH_PACKET+1))
 
 #define _toothpaste_EncryptedData_PacketType_MIN toothpaste_EncryptedData_PacketType_KEYBOARD_STRING
-#define _toothpaste_EncryptedData_PacketType_MAX toothpaste_EncryptedData_PacketType_COMPOSITE
-#define _toothpaste_EncryptedData_PacketType_ARRAYSIZE ((toothpaste_EncryptedData_PacketType)(toothpaste_EncryptedData_PacketType_COMPOSITE+1))
+#define _toothpaste_EncryptedData_PacketType_MAX toothpaste_EncryptedData_PacketType_FILE_TRANSFER
+#define _toothpaste_EncryptedData_PacketType_ARRAYSIZE ((toothpaste_EncryptedData_PacketType)(toothpaste_EncryptedData_PacketType_FILE_TRANSFER+1))
 
 #define _toothpaste_ResponsePacket_ResponseType_MIN toothpaste_ResponsePacket_ResponseType_KEEPALIVE
-#define _toothpaste_ResponsePacket_ResponseType_MAX toothpaste_ResponsePacket_ResponseType_PONG
-#define _toothpaste_ResponsePacket_ResponseType_ARRAYSIZE ((toothpaste_ResponsePacket_ResponseType)(toothpaste_ResponsePacket_ResponseType_PONG+1))
+#define _toothpaste_ResponsePacket_ResponseType_MAX toothpaste_ResponsePacket_ResponseType_FILE_CLEARED
+#define _toothpaste_ResponsePacket_ResponseType_ARRAYSIZE ((toothpaste_ResponsePacket_ResponseType)(toothpaste_ResponsePacket_ResponseType_FILE_CLEARED+1))
 
 #define toothpaste_DataPacket_packetID_ENUMTYPE toothpaste_DataPacket_PacketID
 
@@ -161,10 +210,16 @@ extern "C" {
 
 
 
+
+
+
+
+
+
 /* Initializer values for message structs */
 #define toothpaste_DataPacket_init_default       {_toothpaste_DataPacket_PacketID_MIN, 0, 0, 0, {0, {0}}, 0, {0, {0}}, {0, {0}}}
 #define toothpaste_EncryptedData_init_default    {_toothpaste_EncryptedData_PacketType_MIN, 0, {toothpaste_KeyboardPacket_init_default}}
-#define toothpaste_ResponsePacket_init_default   {_toothpaste_ResponsePacket_ResponseType_MIN, {0, {0}}, ""}
+#define toothpaste_ResponsePacket_init_default   {_toothpaste_ResponsePacket_ResponseType_MIN, {0, {0}}, "", {0, {0}}}
 #define toothpaste_KeyboardPacket_init_default   {"", 0}
 #define toothpaste_RenamePacket_init_default     {"", 0}
 #define toothpaste_KeycodePacket_init_default    {{0, {0}}, 0}
@@ -173,9 +228,15 @@ extern "C" {
 #define toothpaste_ConsumerControlPacket_init_default {0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0}
 #define toothpaste_MouseJigglePacket_init_default {0}
 #define toothpaste_VerifyPacket_init_default     {{0, {0}}}
+#define toothpaste_FileBeginPacket_init_default  {0, "", 0, {0, {0}}, ""}
+#define toothpaste_FileChunkPacket_init_default  {0, 0, {0, {0}}}
+#define toothpaste_FileEndPacket_init_default    {0}
+#define toothpaste_FileAbortPacket_init_default  {0}
+#define toothpaste_FileCapsRequest_init_default  {0}
+#define toothpaste_FileClearRequest_init_default {0}
 #define toothpaste_DataPacket_init_zero          {_toothpaste_DataPacket_PacketID_MIN, 0, 0, 0, {0, {0}}, 0, {0, {0}}, {0, {0}}}
 #define toothpaste_EncryptedData_init_zero       {_toothpaste_EncryptedData_PacketType_MIN, 0, {toothpaste_KeyboardPacket_init_zero}}
-#define toothpaste_ResponsePacket_init_zero      {_toothpaste_ResponsePacket_ResponseType_MIN, {0, {0}}, ""}
+#define toothpaste_ResponsePacket_init_zero      {_toothpaste_ResponsePacket_ResponseType_MIN, {0, {0}}, "", {0, {0}}}
 #define toothpaste_KeyboardPacket_init_zero      {"", 0}
 #define toothpaste_RenamePacket_init_zero        {"", 0}
 #define toothpaste_KeycodePacket_init_zero       {{0, {0}}, 0}
@@ -184,6 +245,12 @@ extern "C" {
 #define toothpaste_ConsumerControlPacket_init_zero {0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0}
 #define toothpaste_MouseJigglePacket_init_zero   {0}
 #define toothpaste_VerifyPacket_init_zero        {{0, {0}}}
+#define toothpaste_FileBeginPacket_init_zero     {0, "", 0, {0, {0}}, ""}
+#define toothpaste_FileChunkPacket_init_zero     {0, 0, {0, {0}}}
+#define toothpaste_FileEndPacket_init_zero       {0}
+#define toothpaste_FileAbortPacket_init_zero     {0}
+#define toothpaste_FileCapsRequest_init_zero     {0}
+#define toothpaste_FileClearRequest_init_zero    {0}
 
 /* Field tags (for use in manual encoding/decoding) */
 #define toothpaste_DataPacket_packetID_tag       1
@@ -197,6 +264,7 @@ extern "C" {
 #define toothpaste_ResponsePacket_responseType_tag 1
 #define toothpaste_ResponsePacket_challengeData_tag 2
 #define toothpaste_ResponsePacket_firmwareVersion_tag 3
+#define toothpaste_ResponsePacket_fileData_tag   4
 #define toothpaste_KeyboardPacket_message_tag    1
 #define toothpaste_KeyboardPacket_length_tag     2
 #define toothpaste_RenamePacket_message_tag      1
@@ -214,6 +282,16 @@ extern "C" {
 #define toothpaste_ConsumerControlPacket_length_tag 2
 #define toothpaste_MouseJigglePacket_enable_tag  1
 #define toothpaste_VerifyPacket_nonce_tag        1
+#define toothpaste_FileBeginPacket_transferId_tag 1
+#define toothpaste_FileBeginPacket_name_tag      2
+#define toothpaste_FileBeginPacket_size_tag      3
+#define toothpaste_FileBeginPacket_sha256_tag    4
+#define toothpaste_FileBeginPacket_mime_tag      5
+#define toothpaste_FileChunkPacket_transferId_tag 1
+#define toothpaste_FileChunkPacket_offset_tag    2
+#define toothpaste_FileChunkPacket_data_tag      3
+#define toothpaste_FileEndPacket_transferId_tag  1
+#define toothpaste_FileAbortPacket_transferId_tag 1
 #define toothpaste_EncryptedData_packetType_tag  1
 #define toothpaste_EncryptedData_keyboardPacket_tag 2
 #define toothpaste_EncryptedData_keycodePacket_tag 3
@@ -222,6 +300,12 @@ extern "C" {
 #define toothpaste_EncryptedData_consumerControlPacket_tag 6
 #define toothpaste_EncryptedData_mouseJigglePacket_tag 7
 #define toothpaste_EncryptedData_verifyPacket_tag 8
+#define toothpaste_EncryptedData_fileBeginPacket_tag 9
+#define toothpaste_EncryptedData_fileChunkPacket_tag 10
+#define toothpaste_EncryptedData_fileEndPacket_tag 11
+#define toothpaste_EncryptedData_fileAbortPacket_tag 12
+#define toothpaste_EncryptedData_fileCapsRequest_tag 13
+#define toothpaste_EncryptedData_fileClearRequest_tag 14
 
 /* Struct field encoding specification for nanopb */
 #define toothpaste_DataPacket_FIELDLIST(X, a) \
@@ -244,7 +328,13 @@ X(a, STATIC,   ONEOF,    MESSAGE,  (packetData,mousePacket,packetData.mousePacke
 X(a, STATIC,   ONEOF,    MESSAGE,  (packetData,renamePacket,packetData.renamePacket),   5) \
 X(a, STATIC,   ONEOF,    MESSAGE,  (packetData,consumerControlPacket,packetData.consumerControlPacket),   6) \
 X(a, STATIC,   ONEOF,    MESSAGE,  (packetData,mouseJigglePacket,packetData.mouseJigglePacket),   7) \
-X(a, STATIC,   ONEOF,    MESSAGE,  (packetData,verifyPacket,packetData.verifyPacket),   8)
+X(a, STATIC,   ONEOF,    MESSAGE,  (packetData,verifyPacket,packetData.verifyPacket),   8) \
+X(a, STATIC,   ONEOF,    MESSAGE,  (packetData,fileBeginPacket,packetData.fileBeginPacket),   9) \
+X(a, STATIC,   ONEOF,    MESSAGE,  (packetData,fileChunkPacket,packetData.fileChunkPacket),  10) \
+X(a, STATIC,   ONEOF,    MESSAGE,  (packetData,fileEndPacket,packetData.fileEndPacket),  11) \
+X(a, STATIC,   ONEOF,    MESSAGE,  (packetData,fileAbortPacket,packetData.fileAbortPacket),  12) \
+X(a, STATIC,   ONEOF,    MESSAGE,  (packetData,fileCapsRequest,packetData.fileCapsRequest),  13) \
+X(a, STATIC,   ONEOF,    MESSAGE,  (packetData,fileClearRequest,packetData.fileClearRequest),  14)
 #define toothpaste_EncryptedData_CALLBACK NULL
 #define toothpaste_EncryptedData_DEFAULT NULL
 #define toothpaste_EncryptedData_packetData_keyboardPacket_MSGTYPE toothpaste_KeyboardPacket
@@ -254,11 +344,18 @@ X(a, STATIC,   ONEOF,    MESSAGE,  (packetData,verifyPacket,packetData.verifyPac
 #define toothpaste_EncryptedData_packetData_consumerControlPacket_MSGTYPE toothpaste_ConsumerControlPacket
 #define toothpaste_EncryptedData_packetData_mouseJigglePacket_MSGTYPE toothpaste_MouseJigglePacket
 #define toothpaste_EncryptedData_packetData_verifyPacket_MSGTYPE toothpaste_VerifyPacket
+#define toothpaste_EncryptedData_packetData_fileBeginPacket_MSGTYPE toothpaste_FileBeginPacket
+#define toothpaste_EncryptedData_packetData_fileChunkPacket_MSGTYPE toothpaste_FileChunkPacket
+#define toothpaste_EncryptedData_packetData_fileEndPacket_MSGTYPE toothpaste_FileEndPacket
+#define toothpaste_EncryptedData_packetData_fileAbortPacket_MSGTYPE toothpaste_FileAbortPacket
+#define toothpaste_EncryptedData_packetData_fileCapsRequest_MSGTYPE toothpaste_FileCapsRequest
+#define toothpaste_EncryptedData_packetData_fileClearRequest_MSGTYPE toothpaste_FileClearRequest
 
 #define toothpaste_ResponsePacket_FIELDLIST(X, a) \
 X(a, STATIC,   SINGULAR, UENUM,    responseType,      1) \
 X(a, STATIC,   SINGULAR, BYTES,    challengeData,     2) \
-X(a, STATIC,   SINGULAR, STRING,   firmwareVersion,   3)
+X(a, STATIC,   SINGULAR, STRING,   firmwareVersion,   3) \
+X(a, STATIC,   SINGULAR, BYTES,    fileData,          4)
 #define toothpaste_ResponsePacket_CALLBACK NULL
 #define toothpaste_ResponsePacket_DEFAULT NULL
 
@@ -312,6 +409,42 @@ X(a, STATIC,   SINGULAR, BYTES,    nonce,             1)
 #define toothpaste_VerifyPacket_CALLBACK NULL
 #define toothpaste_VerifyPacket_DEFAULT NULL
 
+#define toothpaste_FileBeginPacket_FIELDLIST(X, a) \
+X(a, STATIC,   SINGULAR, UINT32,   transferId,        1) \
+X(a, STATIC,   SINGULAR, STRING,   name,              2) \
+X(a, STATIC,   SINGULAR, UINT32,   size,              3) \
+X(a, STATIC,   SINGULAR, BYTES,    sha256,            4) \
+X(a, STATIC,   SINGULAR, STRING,   mime,              5)
+#define toothpaste_FileBeginPacket_CALLBACK NULL
+#define toothpaste_FileBeginPacket_DEFAULT NULL
+
+#define toothpaste_FileChunkPacket_FIELDLIST(X, a) \
+X(a, STATIC,   SINGULAR, UINT32,   transferId,        1) \
+X(a, STATIC,   SINGULAR, UINT32,   offset,            2) \
+X(a, STATIC,   SINGULAR, BYTES,    data,              3)
+#define toothpaste_FileChunkPacket_CALLBACK NULL
+#define toothpaste_FileChunkPacket_DEFAULT NULL
+
+#define toothpaste_FileEndPacket_FIELDLIST(X, a) \
+X(a, STATIC,   SINGULAR, UINT32,   transferId,        1)
+#define toothpaste_FileEndPacket_CALLBACK NULL
+#define toothpaste_FileEndPacket_DEFAULT NULL
+
+#define toothpaste_FileAbortPacket_FIELDLIST(X, a) \
+X(a, STATIC,   SINGULAR, UINT32,   transferId,        1)
+#define toothpaste_FileAbortPacket_CALLBACK NULL
+#define toothpaste_FileAbortPacket_DEFAULT NULL
+
+#define toothpaste_FileCapsRequest_FIELDLIST(X, a) \
+
+#define toothpaste_FileCapsRequest_CALLBACK NULL
+#define toothpaste_FileCapsRequest_DEFAULT NULL
+
+#define toothpaste_FileClearRequest_FIELDLIST(X, a) \
+
+#define toothpaste_FileClearRequest_CALLBACK NULL
+#define toothpaste_FileClearRequest_DEFAULT NULL
+
 extern const pb_msgdesc_t toothpaste_DataPacket_msg;
 extern const pb_msgdesc_t toothpaste_EncryptedData_msg;
 extern const pb_msgdesc_t toothpaste_ResponsePacket_msg;
@@ -323,6 +456,12 @@ extern const pb_msgdesc_t toothpaste_MousePacket_msg;
 extern const pb_msgdesc_t toothpaste_ConsumerControlPacket_msg;
 extern const pb_msgdesc_t toothpaste_MouseJigglePacket_msg;
 extern const pb_msgdesc_t toothpaste_VerifyPacket_msg;
+extern const pb_msgdesc_t toothpaste_FileBeginPacket_msg;
+extern const pb_msgdesc_t toothpaste_FileChunkPacket_msg;
+extern const pb_msgdesc_t toothpaste_FileEndPacket_msg;
+extern const pb_msgdesc_t toothpaste_FileAbortPacket_msg;
+extern const pb_msgdesc_t toothpaste_FileCapsRequest_msg;
+extern const pb_msgdesc_t toothpaste_FileClearRequest_msg;
 
 /* Defines for backwards compatibility with code written before nanopb-0.4.0 */
 #define toothpaste_DataPacket_fields &toothpaste_DataPacket_msg
@@ -336,19 +475,31 @@ extern const pb_msgdesc_t toothpaste_VerifyPacket_msg;
 #define toothpaste_ConsumerControlPacket_fields &toothpaste_ConsumerControlPacket_msg
 #define toothpaste_MouseJigglePacket_fields &toothpaste_MouseJigglePacket_msg
 #define toothpaste_VerifyPacket_fields &toothpaste_VerifyPacket_msg
+#define toothpaste_FileBeginPacket_fields &toothpaste_FileBeginPacket_msg
+#define toothpaste_FileChunkPacket_fields &toothpaste_FileChunkPacket_msg
+#define toothpaste_FileEndPacket_fields &toothpaste_FileEndPacket_msg
+#define toothpaste_FileAbortPacket_fields &toothpaste_FileAbortPacket_msg
+#define toothpaste_FileCapsRequest_fields &toothpaste_FileCapsRequest_msg
+#define toothpaste_FileClearRequest_fields &toothpaste_FileClearRequest_msg
 
 /* Maximum encoded size of messages (where known) */
 #define TOOTHPASTE_TOOTHPACKET_PB_H_MAX_SIZE     toothpaste_EncryptedData_size
 #define toothpaste_ConsumerControlPacket_size    66
-#define toothpaste_DataPacket_size               257
+#define toothpaste_DataPacket_size               517
 #define toothpaste_EncryptedData_size            524
+#define toothpaste_FileAbortPacket_size          6
+#define toothpaste_FileBeginPacket_size          208
+#define toothpaste_FileCapsRequest_size          0
+#define toothpaste_FileChunkPacket_size          435
+#define toothpaste_FileClearRequest_size         0
+#define toothpaste_FileEndPacket_size            6
 #define toothpaste_Frame_size                    22
 #define toothpaste_KeyboardPacket_size           198
 #define toothpaste_KeycodePacket_size            199
 #define toothpaste_MouseJigglePacket_size        2
 #define toothpaste_MousePacket_size              519
 #define toothpaste_RenamePacket_size             198
-#define toothpaste_ResponsePacket_size           206
+#define toothpaste_ResponsePacket_size           272
 #define toothpaste_VerifyPacket_size             18
 
 #ifdef __cplusplus

@@ -2,7 +2,8 @@ syntax = "proto3";
 
 package toothpaste;
 
-// Total permissible size of DataPacket must be < 253 bytes on the wire (over BLE)
+// Maximum serialized DataPacket size is 514 bytes on the wire (ATT MTU 517).
+// The app chooses a smaller encrypted chunk when the negotiated MTU is lower.
 message DataPacket{
 
     // Packet.Header
@@ -19,7 +20,7 @@ message DataPacket{
     // Packet.data
     bytes iv = 5; // 12 bytes
     uint32 dataLen = 6; // 4 bytes
-    bytes encryptedData = 7; // 200 bytes 
+    bytes encryptedData = 7; // 460 bytes (MTU 517; 200 for MTU 256)
     bytes tag = 8; // 16 bytes
 
 }
@@ -33,6 +34,7 @@ message EncryptedData{
         RENAME = 3;
         CONSUMER_CONTROL = 4;
         COMPOSITE = 5;
+        FILE_TRANSFER = 6;
     }
     
     PacketType packetType = 1;
@@ -45,6 +47,12 @@ message EncryptedData{
         ConsumerControlPacket consumerControlPacket = 6;
         MouseJigglePacket mouseJigglePacket = 7;
         VerifyPacket verifyPacket = 8;
+        FileBeginPacket fileBeginPacket = 9;
+        FileChunkPacket fileChunkPacket = 10;
+        FileEndPacket fileEndPacket = 11;
+        FileAbortPacket fileAbortPacket = 12;
+        FileCapsRequest fileCapsRequest = 13;
+        FileClearRequest fileClearRequest = 14;
     }
 
 }
@@ -60,11 +68,17 @@ message ResponsePacket{
         CHALLENGE = 3;
         DECRYPT_FAILED = 4; // received a packet but GCM authentication failed (key mismatch)
         PONG = 5;           // VERIFY packet decrypted OK, nonce echoed back in challengeData
+        FILE_ACK = 6;       // file transfer progress (fileData: id, received, status)
+        FILE_CAPS = 7;      // file transfer capabilities (fileData: protocol, mtu, ...)
+        FILE_OK = 8;        // file stored and exposed over MSC (fileData: id, size)
+        FILE_ERROR = 9;     // file transfer failed (fileData: id, code, message)
+        FILE_CLEARED = 10;  // uploaded files cleared (fileData: status)
     }
 
     ResponseType responseType = 1;
     bytes challengeData = 2; // 150 bytes max
     string firmwareVersion = 3; // 50 bytes max
+    bytes fileData = 4; // 64 bytes max, binary file-transfer response payload
 }
 
 // Arbitrary String Data (processed based on packet type byte)
@@ -114,6 +128,38 @@ message MouseJigglePacket{
 // firmware echoes the nonce back in a PONG ResponsePacket
 message VerifyPacket{
     bytes nonce = 1; // 16 bytes
+}
+
+// ---------------------------------------------------------------- files ---
+
+message FileBeginPacket{
+    uint32 transferId = 1;
+    string name = 2;     // 120 bytes, UTF-8
+    uint32 size = 3;     // total file size
+    bytes sha256 = 4;    // 32 bytes
+    string mime = 5;     // 40 bytes, optional
+}
+
+message FileChunkPacket{
+    uint32 transferId = 1;
+    uint32 offset = 2;
+    bytes data = 3;      // 420 bytes max (app uses less for low MTU)
+}
+
+message FileEndPacket{
+    uint32 transferId = 1;
+}
+
+message FileAbortPacket{
+    uint32 transferId = 1;
+}
+
+// Ask the firmware for MTU, chunk size, PSRAM/flash limits.
+message FileCapsRequest{
+}
+
+// Delete all app-uploaded files (UPLOADS directory), keep the spike test files.
+message FileClearRequest{
 }
 
 
