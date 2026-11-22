@@ -278,13 +278,9 @@ pub async fn ble_write(characteristic_uuid: String, data: Vec<u8>) -> Result<(),
         .as_ref()
         .and_then(|s| s.peripheral.as_ref())
         .ok_or("not connected")?;
-    // Write-without-response matches the firmware's packet characteristic
-    println!(
-        "[ble] write {} len={}: {}",
-        characteristic_uuid,
-        data.len(),
-        data.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    );
+    // Write-without-response matches the firmware's packet characteristic.
+    // Do not print the payload here: file transfer writes hundreds of packets
+    // per second and hex-dumping each one is a measurable throughput cost.
     peripheral
         .write(&ch, &data, WriteType::WithoutResponse)
         .await
