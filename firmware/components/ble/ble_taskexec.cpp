@@ -113,11 +113,13 @@ static void sendFileCaps()
   (void)rxPhy;
   if (mtu == 0) mtu = 256;
 
-  // The outer DataPacket adds ~55-60 B of protobuf/IV/tag overhead. Leave
-  // room for that, otherwise a full chunk overflows the ATT payload.
+  // A full FileChunk DataPacket adds ~76 B of protobuf/IV/GCM overhead on
+  // top of the payload. The ATT payload is mtu - 3, so keep ~20 B of extra
+  // headroom for varint growth: mtu - 96. At MTU 256 this gives 160 B; the
+  // old mtu - 64 value produced 268 B packets that could not be written.
   uint16_t maxChunk = 0;
-  if (mtu >= 120) {
-    int chunk = (int)mtu - 64;
+  if (mtu >= 160) {
+    int chunk = (int)mtu - 96;
     if (chunk > 420) chunk = 420;
     maxChunk = (uint16_t)chunk;
   }

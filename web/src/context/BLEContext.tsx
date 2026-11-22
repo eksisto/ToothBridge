@@ -87,6 +87,17 @@ export interface FileProgress {
     phase: FilePhase;
 }
 
+// Truncate a UTF-8 byte string without splitting a multi-byte code point.
+function utf8Prefix(bytes: Uint8Array, maxBytes: number): string {
+    let end = Math.min(bytes.length, maxBytes);
+    while (end > 0) {
+        const byte = bytes[end];
+        if (byte === undefined || (byte & 0xc0) !== 0x80) break;
+        end--;
+    }
+    return new TextDecoder().decode(bytes.slice(0, end));
+}
+
 interface VoidWaiter {
     resolve: () => void;
     reject: (error: Error) => void;
@@ -348,10 +359,16 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         const sha = new Uint8Array(await crypto.subtle.digest("SHA-256", buffer));
         const encoder = new TextEncoder();
         const nameBytes = encoder.encode(file.name || "file.bin");
-        const safeName = nameBytes.length <= 120
+        // FileBeginPacket must fit in a single ATT write. Measured serialized
+        // sizes: 120 B name + 40 B mime = 271 B (MTU 517), 64 + 24 = 199 B
+        // (MTU 256), 32 + 0 = 138 B (MTU 160). Keep low-MTU links usable
+        // instead of letting the begin packet overflow the ATT payload.
+        const maxNameBytes = caps.mtu >= 400 ? 120 : caps.mtu >= 240 ? 64 : 32;
+        const maxMimeBytes = caps.mtu >= 400 ? 40 : caps.mtu >= 240 ? 24 : 0;
+        const safeName = nameBytes.length <= maxNameBytes
             ? (file.name || "file.bin")
-            : new TextDecoder().decode(nameBytes.slice(0, 120));
-        const mime = (file.type || "").slice(0, 40);
+            : utf8Prefix(nameBytes, maxNameBytes);
+        const mime = (file.type || "").slice(0, maxMimeBytes);
         const random = crypto.getRandomValues(new Uint32Array(1))[0] >>> 0;
         const transferId = random === 0 ? 1 : random;
 
