@@ -3,15 +3,16 @@
 // "ble-notification" and are dispatched to the handler registered per
 // characteristic UUID. The disconnect event is "ble-disconnected".
 //
-// Write pipelining: BLE throughput is limited by writes-in-flight, so up to
-// WRITE_WINDOW ble_write invokes are kept outstanding; further writes queue
-// until earlier ones complete.
+// File chunks are validated against a strictly sequential offset, and
+// concurrent ble_write invokes can overtake each other inside the Tauri
+// command layer. Keep one write in flight so arrival order matches send
+// order; BLE airtime, not the IPC round-trip, is the throughput bottleneck.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { DiscoveredDevice, ConnectedDevice, DeviceId, Transport } from "./types";
 
-const WRITE_WINDOW = 4;
+const WRITE_WINDOW = 1;
 
 interface NotificationPayload {
     characteristic: string;
