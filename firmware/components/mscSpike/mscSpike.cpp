@@ -941,6 +941,15 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void* buff
   return (int32_t)bufsize;
 }
 
+bool tud_msc_is_writable_cb(uint8_t lun)
+{
+  (void)lun;
+  // TinyUSB uses this for MODE SENSE(6) and rejects WRITE(10) before it
+  // reaches tud_msc_write10_cb. Returning false makes the host mount the
+  // volume read-only instead of letting writes fail only at I/O time.
+  return false;
+}
+
 int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset,
                            uint8_t* buffer, uint32_t bufsize)
 {
@@ -948,7 +957,8 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset,
   (void)offset;
   (void)buffer;
   (void)bufsize;
-  // Read-only volume: every write attempt is rejected with DATA PROTECT.
+  // Defence in depth: TinyUSB normally rejects the write via
+  // tud_msc_is_writable_cb() before this callback is reached.
   tud_msc_set_sense(lun, SCSI_SENSE_DATA_PROTECT, 0x27, 0x00);
   return -1;
 }
@@ -991,5 +1001,57 @@ int32_t tud_msc_scsi_cb(uint8_t lun, uint8_t const scsi_cmd[16], void* buffer,
 }
 
 } // extern "C"
+
+#else  // !CONFIG_TOOTHPASTE_MSC_SPIKE
+
+// HID-only builds still compile the BLE file-transfer dispatch. These stubs
+// keep that path linkable and let the app see "no storage" instead of a
+// missing capability. MSC remains opt-in via CONFIG_TOOTHPASTE_MSC_SPIKE.
+
+#include <cstring>
+
+static void setStubErr(char* err, size_t errlen, const char* msg)
+{
+  if (err == nullptr || errlen == 0) return;
+  strncpy(err, msg, errlen - 1);
+  err[errlen - 1] = '\0';
+}
+
+void mscSpikeInit() {}
+
+bool mscSpikeGetCaps(MscSpikeCaps* caps)
+{
+  if (caps != nullptr) *caps = MscSpikeCaps{};
+  return false;
+}
+
+bool mscSpikeBeginTransfer(uint32_t, const char*, uint32_t, const uint8_t*,
+                           char* err, size_t errlen)
+{
+  setStubErr(err, errlen, "file transfer not enabled in this build");
+  return false;
+}
+
+bool mscSpikeWriteChunk(uint32_t, uint32_t, const uint8_t*, size_t,
+                        uint32_t* received, char* err, size_t errlen)
+{
+  if (received != nullptr) *received = 0;
+  setStubErr(err, errlen, "file transfer not enabled in this build");
+  return false;
+}
+
+bool mscSpikeEndTransfer(uint32_t, char* err, size_t errlen)
+{
+  setStubErr(err, errlen, "file transfer not enabled in this build");
+  return false;
+}
+
+void mscSpikeAbortTransfer(uint32_t) {}
+
+uint8_t mscSpikeClearUploads(char* err, size_t errlen)
+{
+  setStubErr(err, errlen, "file transfer not enabled in this build");
+  return 1;
+}
 
 #endif // CONFIG_TOOTHPASTE_MSC_SPIKE

@@ -12,7 +12,7 @@ DEV="${1:-}"
 
 if [[ -z "$DEV" ]]; then
   for _ in $(seq 1 30); do
-    DEV="$(lsblk -P -o NAME,LABEL,FSTYPE,SIZE -n \
+    DEV="$(lsblk -P -o NAME,LABEL,FSTYPE,SIZE -n -p \
       | grep 'LABEL="TOOTHPASTE"' \
       | sed -n 's/.*NAME="\([^"]*\)".*/\1/p' | head -1)"
     [[ -n "$DEV" ]] && break
@@ -22,7 +22,7 @@ fi
 
 if [[ -z "$DEV" ]]; then
   # First spike build: no volume label. Match the 2.4 MB vfat volume.
-  DEV="$(lsblk -P -o NAME,LABEL,FSTYPE,SIZE -n \
+  DEV="$(lsblk -P -o NAME,LABEL,FSTYPE,SIZE -n -p \
     | grep 'FSTYPE="vfat"' | grep 'SIZE="2.4M"' \
     | sed -n 's/.*NAME="\([^"]*\)".*/\1/p' | head -1)"
 fi
@@ -38,6 +38,16 @@ echo "Device: $DEV"
 lsblk -f "$DEV"
 lsblk -o NAME,LABEL,FSTYPE,SIZE,RO,TRAN -p "$DEV"
 
+# The MSC volume must report write-protection at the block layer. This is
+# what tud_msc_is_writable_cb() drives in the firmware; RO=0 means the fix is
+# missing or the host is still using a stale mount.
+RO="$(lsblk -no RO "$DEV" | head -1 | tr -d '[:space:]')"
+if [[ "$RO" != "1" ]]; then
+  echo "FAIL: block device is not read-only (RO=${RO:-?}); expected RO=1" >&2
+  exit 1
+fi
+echo "PASS: block device reports RO=1"
+
 MNT="$(findmnt -no TARGET "$DEV" 2>/dev/null || true)"
 if [[ -z "$MNT" ]] && command -v udisksctl >/dev/null 2>&1; then
   udisksctl mount -b "$DEV" -o ro >/tmp/mount_out 2>&1 || udisksctl mount -b "$DEV" >/tmp/mount_out 2>&1
@@ -51,6 +61,12 @@ fi
 
 echo "Mount: $MNT"
 findmnt -no TARGET,OPTIONS "$DEV"
+OPTIONS="$(findmnt -no OPTIONS "$DEV" 2>/dev/null || true)"
+if ! tr ',' '\n' <<<"$OPTIONS" | grep -qx 'ro'; then
+  echo "FAIL: mount is not read-only: $OPTIONS" >&2
+  exit 1
+fi
+echo "PASS: mounted read-only"
 echo
 ls -la "$MNT"
 echo
@@ -64,15 +80,14 @@ cp "$MNT/FOLDER/INSIDE.TXT" /tmp/toothpaste_inside.txt && echo "PASS: subdirecto
 echo -n "BMP type: "; file -b /tmp/toothpaste_image.bmp
 
 echo
-# The kernel mounts the volume rw and buffers writes, so a plain touch may
-# appear to succeed. conv=fsync forces the WRITE(10) and surfaces the SCSI
-# DATA PROTECT error.
+# With tud_msc_is_writable_cb() returning false the kernel should mount the
+# volume read-only, so this fails immediately with EROFS. If an older firmware
+# is still running, the volume may mount rw and only fail at fsync with EIO.
 if dd if=/dev/zero of="$MNT/should-fail.bin" bs=4096 count=1 conv=fsync 2>/tmp/write_err; then
   echo "FAIL: write unexpectedly succeeded; volume is not read-only" >&2
   exit 1
 else
-  echo "PASS: write rejected: $(grep -m1 -i 'fsync\|input/output\|输入/输出' /tmp/write_err || tail -1 /tmp/write_err)"
-  echo "      (touch may look successful due to page cache; fsync is what fails)"
+  echo "PASS: write rejected: $(grep -m1 -i 'read-only\|fsync\|input/output\|只读\|输入/输出' /tmp/write_err || tail -1 /tmp/write_err)"
 fi
 
 echo
