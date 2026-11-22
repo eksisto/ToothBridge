@@ -6,12 +6,14 @@ import {
     CpuChipIcon,
     PlayCircleIcon,
 } from '@heroicons/react/24/outline';
+import { useTranslation } from 'react-i18next';
 import ToothPasteLogo from '../../../../assets/ToothPaste.png';
 
 // A purely decorative recreation of components/Navigation/Navbar.tsx - not wired to any
 // real state and not interactive, permanently shown "connected" to a device named
 // "ToothPaste V2" with "Live Capture" as the current page (what this box is simulating).
 export default function MockNavbar() {
+    const { t } = useTranslation();
     return (
         <div className="flex items-center justify-between gap-2 h-10 md:h-10 px-2 md:px-3 bg-ink border-b border-ash flex-shrink-0 select-none pointer-events-none">
             <div className="flex items-center gap-1.5 min-w-0 flex-shrink-0">
@@ -22,26 +24,26 @@ export default function MockNavbar() {
             <div className="hidden md:flex items-center gap-2.5 whitespace-nowrap">
                 <span className="flex items-center gap-1 text-[10px] lg:text-xs font-header text-text border border-text rounded px-1.5 py-0.5">
                     <PlayIcon className="h-3.5 w-3.5" />
-                    Live Capture
+                    {t('navbar.liveCapture')}
                 </span>
                 <span className="flex items-center gap-1 text-[10px] lg:text-xs font-header text-dust">
                     <ClipboardIcon className="h-3.5 w-3.5" />
-                    Paste
+                    {t('navbar.paste')}
                 </span>
                 <span className="flex items-center gap-1 text-[10px] lg:text-xs font-header text-dust">
                     <QuestionMarkCircleIcon className="h-3.5 w-3.5" />
-                    About
+                    {t('navbar.about')}
                 </span>
 
                 <div className="h-3.5 border-l border-text opacity-50" />
 
                 <span className="flex items-center gap-1 text-[10px] lg:text-xs font-header text-dust">
                     <CpuChipIcon className="h-3.5 w-3.5" />
-                    Update
+                    {t('navbar.update')}
                 </span>
                 <span className="flex items-center gap-1 text-[10px] lg:text-xs font-header text-dust">
                     <PlayCircleIcon className="h-3.5 w-3.5" />
-                    Quick Start
+                    {t('navbar.quickStart')}
                 </span>
             </div>
 

@@ -7,17 +7,32 @@ import {
     useCallback,
 } from "react";
 import type { RefObject, ReactNode } from "react";
+import i18n from "../i18n";
 import { keyExists, loadBase64 } from "../services/localSecurity/EncryptedStorage";
 import { ECDHContext } from "./ECDHContext";
 import { createUnencryptedPacket, unpackResponsePacket, createVerifyPacket, supportsVerify, isVersionCompatible } from "../services/packetService/packetFunctions";
 import { PacketQueue } from "../services/packetService/PacketQueue";
+import {
+    createTransport,
+    SERVICE_UUID,
+    PACKET_CHARACTERISTIC_UUID,
+    SEMAPHORE_CHARACTERISTIC_UUID,
+} from "../services/transport";
+import type { Transport, DiscoveredDevice } from "../services/transport";
 import { toBinary } from "@bufbuild/protobuf";
 import { getErrorMessage } from "../lib/utils";
 
 import * as ToothPacketPB from '../services/packetService/toothpacket/toothpacket_pb.js';
 import type { DataPacket, EncryptedData } from '../services/packetService/toothpacket/toothpacket_pb.js';
 
-type ClipboardDevice = BluetoothDevice & { macAddress?: string };
+// The connected device as exposed to the UI. Named for the old GATT
+// characteristic field it replaces; consumers only use it as a
+// "connection exists" guard and read `.name` / `.macAddress`.
+export type ClipboardDevice = {
+    id: string;
+    name: string | null;
+    macAddress: string;
+};
 
 export const ConnectionStatus = {
     disconnected: 0,
@@ -26,12 +41,16 @@ export const ConnectionStatus = {
     unsupported: 3,
     verifying: 4, // keys derived, VERIFY sent, waiting for PONG
     mismatch: 5,  // DECRYPT_FAILED received or verification timed out
+    scanning: 6,  // desktop: scanning for advertising devices (no UI feedback from a native picker)
 } as const;
 export type ConnectionStatus = typeof ConnectionStatus[keyof typeof ConnectionStatus];
 
 // How long to wait for a PONG after sending a VERIFY packet before
 // declaring a key mismatch
 const VERIFY_TIMEOUT_MS = 3000;
+
+// How long the desktop scan waits for advertising devices
+const SCAN_TIMEOUT_MS = 5000;
 
 interface ReadySignal {
     promise: Promise<void> | null;
@@ -40,8 +59,8 @@ interface ReadySignal {
 
 export interface BLEContextValue {
     device: ClipboardDevice | null;
-    server: BluetoothRemoteGATTServer | null;
-    pktCharacteristic: BluetoothRemoteGATTCharacteristic | null;
+    server: Transport | null;
+    pktCharacteristic: ClipboardDevice | null;
     status: ConnectionStatus;
     connectToDevice: () => Promise<void>;
     readyToReceive: RefObject<ReadySignal>;
@@ -50,6 +69,11 @@ export interface BLEContextValue {
     retryVerify: () => void;
     lastSendError: string | null;
     dismissSendError: () => void;
+    // Desktop-only: scan found several devices and is waiting for the user to
+    // pick one (the web host uses the browser's own device picker)
+    scanChoices: DiscoveredDevice[] | null;
+    selectDevice: (id: string) => void;
+    cancelDeviceSelection: () => void;
 }
 
 export const BLEContext = createContext<BLEContextValue | null>(null);
@@ -58,19 +82,11 @@ export const supportedFirmwareVersions = ["0.9.0^"]; // Supported firmware versi
 
 export function BLEProvider({ children }: { children: ReactNode }) {
 
-    // Constants
-    const serviceUUID = "19b10000-e8f2-537e-4f6c-d104768a1214"; // ClipBoard service UUID from example
-
-    const packetCharacteristicUUID = "6856e119-2c7b-455a-bf42-cf7ddd2c5907"; // String pktCharacteristic UUID
-    const hidSemaphorepktCharacteristicUUID = "6856e119-2c7b-455a-bf42-cf7ddd2c5908"; // String pktCharacteristic UUID
-    const macAddressCharacteristicUUID = "19b10002-e8f2-537e-4f6c-d104768a1214"
-
     // BLE Connection Variables
     const [status, setStatus] = useState<ConnectionStatus>(ConnectionStatus.disconnected); // 0 = disconnected, 1 = connected & paired, 2 = connected & not paired
     const [device, setDevice] = useState<ClipboardDevice | null>(null);
-    const [server, setServer] = useState<BluetoothRemoteGATTServer | null>(null);
-    const [pktCharacteristic, setpktCharacteristic] = useState<BluetoothRemoteGATTCharacteristic | null>(null);
-    const pktCharRef = useRef<BluetoothRemoteGATTCharacteristic | null>(null);
+    const [scanChoices, setScanChoices] = useState<DiscoveredDevice[] | null>(null);
+    const [transport, setTransport] = useState<Transport | null>(null);
 
     // VERIFY/PONG state: nonce of the in-flight VERIFY packet and its timeout timer
     const verifyNonceRef = useRef<Uint8Array | null>(null);
@@ -79,6 +95,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     const sendErrorShownRef = useRef(false);
     const [lastSendError, setLastSendError] = useState<string | null>(null);
 
+    const transportRef = useRef<Transport | null>(null);
 
     const { loadKeys, createEncryptedPackets } = useContext(ECDHContext)!;
     const readyToReceive = useRef<ReadySignal>({ promise: null, resolve: null });
@@ -87,7 +104,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     const sendUnencrypted = async (inputString: string): Promise<void> => {
         try {
             const packetData = createUnencryptedPacket(inputString);
-            await pktCharRef.current!.writeValueWithoutResponse(packetData);
+            await transportRef.current!.write(PACKET_CHARACTERISTIC_UUID, packetData);
         } catch (error) {
             console.error("Error sending AUTH packet", error);
         }
@@ -98,11 +115,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // Uses a FIFO queue where encryption produces packets and sending consumes them concurrently
     // (encoding into protobuf must be done by the calling function)
     const sendEncrypted = async (inputPayload: unknown, prefix = 0): Promise<void> => {
-        // Read the characteristic through the ref: this function may be invoked
-        // from notification listeners that close over an older render, where the
-        // pktCharacteristic state is still null
-        const pktChar = pktCharRef.current;
-        if (!pktChar) return;
+        const tp = transportRef.current;
+        if (!tp) return;
 
         // Create a packet queue to hold encrypted packets before sending
         const packetQueue = new PacketQueue<DataPacket>();
@@ -134,7 +148,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     if (packet === null) break;
 
                     // Each packet is a ToothPaste DataPacket object with encryptedData component
-                    await pktChar.writeValueWithoutResponse(
+                    await tp.write(
+                        PACKET_CHARACTERISTIC_UUID,
                         toBinary(ToothPacketPB.DataPacketSchema, packet)
                     );
                 }
@@ -148,7 +163,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             // Surface the first failure per connection — sends are otherwise silent
             if (!sendErrorShownRef.current) {
                 sendErrorShownRef.current = true;
-                setLastSendError(`Send failed: ${getErrorMessage(error)}`);
+                setLastSendError(i18n.t("ble.sendFailed", { message: getErrorMessage(error) }));
             }
         }
     };
@@ -180,7 +195,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     const startVerification = async (deviceObj: ClipboardDevice, salt?: Uint8Array<ArrayBuffer>): Promise<void> => {
         clearVerifyTimer();
         try {
-            await loadKeys(deviceObj.macAddress!, salt);
+            await loadKeys(deviceObj.macAddress, salt);
         } catch (error) {
             console.error("Failed to load keys for verification", error);
             setStatus(ConnectionStatus.mismatch);
@@ -199,10 +214,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
     // Try to load the self public key from storage and send it unencrypted
     const sendAuth = async (device: ClipboardDevice): Promise<void> => {
-        if (!pktCharRef.current) return;
+        if (!transportRef.current) return;
 
         try {
-            const selfPublicKey = await loadBase64(device.macAddress!, "SelfPublicKey");
+            const selfPublicKey = await loadBase64(device.macAddress, "SelfPublicKey");
 
             // If the public key is found send it to verify auth
             if (selfPublicKey) {
@@ -214,17 +229,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         }
     };
 
-    // Subscribe to the semaphore notification and attach its event listener
-    const subscribeToResponse = async (responseChar: BluetoothRemoteGATTCharacteristic, deviceObj: ClipboardDevice): Promise<void> => {
+    // Subscribe to the response notification and dispatch its packets
+    const subscribeToResponse = async (tp: Transport, deviceObj: ClipboardDevice): Promise<void> => {
         try {
-            await responseChar.startNotifications();
-            responseChar.addEventListener("characteristicvaluechanged", async (event: Event) => {
-                const target = event.target as BluetoothRemoteGATTCharacteristic;
-                const responsePacketBytes = target.value!;
-
-                // Convert to Uint8Array and log in base64
-                const bytesArray = new Uint8Array(responsePacketBytes.buffer, responsePacketBytes.byteOffset, responsePacketBytes.byteLength);
-
+            await tp.subscribe(SEMAPHORE_CHARACTERISTIC_UUID, async (bytesArray) => {
                 var responsePacket = unpackResponsePacket(bytesArray);
 
                 if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.CHALLENGE) {
@@ -234,7 +242,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     if (supportsVerify(responsePacket.firmwareVersion)) {
                         await startVerification(deviceObj, responsePacket.challengeData as Uint8Array<ArrayBuffer>);
                     } else {
-                        await loadKeys(deviceObj.macAddress!, responsePacket.challengeData as Uint8Array<ArrayBuffer>);
+                        await loadKeys(deviceObj.macAddress, responsePacket.challengeData as Uint8Array<ArrayBuffer>);
                         setStatus(ConnectionStatus.ready);
                     }
                 }
@@ -270,6 +278,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     setStatus(ConnectionStatus.mismatch);
                 }
 
+
                 console.log("Firmware version:", responsePacket.firmwareVersion);
                 if (!isVersionCompatible(responsePacket.firmwareVersion, supportedFirmwareVersions)) {
                     console.error("Incompatible firmware version:", responsePacket.firmwareVersion);
@@ -281,7 +290,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                 if (readyToReceive.current.resolve) {
                     readyToReceive.current.resolve(); // Signal the next packet can send
                     readyToReceive.current.promise = null; // Reset
-                    readyToReceive.current.resolve = null;
+                    readyToReceive.current.resolve = null; // Reset
                 }
             });
         } catch (err) {
@@ -292,63 +301,71 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         }
     };
 
-    // Connecting to a clipboard device using WEB BLE
+    // Connect to the chosen device over the given transport and run the
+    // post-connection auth/key flow
+    const connectWithTransport = async (tp: Transport, deviceId: string): Promise<void> => {
+        transportRef.current = tp;
+
+        tp.onDisconnected(() => {
+            clearVerifyTimer(); // Cancel any in-flight VERIFY exchange
+            sendErrorShownRef.current = false; // Re-arm the send-failure toast
+            setStatus(ConnectionStatus.disconnected);
+            setDevice(null); // Clear the device object, not doing this causes inconsistent connections when trying to reconnect
+            transportRef.current = null;
+
+            console.log("Clipboard Disconnected");
+        });
+
+        const connected = await tp.connect(deviceId);
+        if (connected.mtu) {
+            console.log("Negotiated ATT MTU:", connected.mtu);
+        }
+        const deviceObj: ClipboardDevice = {
+            id: connected.id,
+            name: connected.name,
+            macAddress: connected.macAddress,
+        };
+
+        setTransport(tp);
+        setDevice(deviceObj);
+
+        console.log("Connected to device:", deviceObj.name, "MAC:", deviceObj.macAddress);
+        await subscribeToResponse(tp, deviceObj); // Subscribe to the BLE characteristic that notifies when a HID message has finished sending
+
+        // Get the MAC : PubKey mapping from storage, if we don't have it we need to pair first
+        if (!(await keyExists(deviceObj.macAddress))) {
+            console.error("ECDH keys not found for device", deviceObj.macAddress);
+            setStatus(ConnectionStatus.connected);
+        }
+
+        // Else send auth and wait for semaphore to receive salt before loading keys
+        else {
+            await sendAuth(deviceObj);
+        }
+    };
+
+    // Scan for devices and connect. On the web host the browser shows its own
+    // device picker; on desktop the scan result list comes back and, when more
+    // than one device was found, the user chooses via scanChoices/selectDevice.
     const connectToDevice = async (): Promise<void> => {
         try {
-            // Look for devices advertising the toothpaste service uuid
-            const device = await navigator.bluetooth.requestDevice({
-                //acceptAllDevices: true,
-                filters: [{ services: [serviceUUID] }],
-            }) as ClipboardDevice;
+            const tp = transportRef.current ?? await createTransport();
 
-            // Set an on disconnect listener
-            device.addEventListener("gattserverdisconnected", () => {
-                clearVerifyTimer(); // Cancel any in-flight VERIFY exchange
-                sendErrorShownRef.current = false; // Re-arm the send-failure toast
-                setStatus(ConnectionStatus.disconnected); // Set status to disconnected
-                setDevice(null); // Clear the device object, not doing this causes inconsistent connections when trying to reconnect
+            setStatus(ConnectionStatus.scanning);
+            const found = await tp.scan(SERVICE_UUID, SCAN_TIMEOUT_MS);
 
-                console.log("Clipboard Disconnected");
-            });
-
-            // Try to connect
-            if (!device.gatt!.connected) {
-                await device.gatt!.connect();
+            if (found.length === 0) {
+                setStatus(ConnectionStatus.disconnected);
+                return;
             }
 
-            const server = device.gatt!;
-            await new Promise<void>(r => setTimeout(r, 200)); // Wait a bit before getting any GATT information
-
-            // Get device info, retry on fail for each
-            const service = await getServiceWithRetry(server, serviceUUID);
-            pktCharRef.current = await getCharacteristicWithRetry(service, packetCharacteristicUUID);
-            const semChar = await getCharacteristicWithRetry(service, hidSemaphorepktCharacteristicUUID);
-            const MACChar = await getCharacteristicWithRetry(service, macAddressCharacteristicUUID);
-
-            // Get the MAC address for the newly connected device (bypass mac obfuscation in WEB BLE)
-            const dataView = await MACChar.readValue();
-            let macStr = '';
-            for (let i = 0; i < dataView.byteLength; i++) {
-                macStr += dataView.getUint8(i).toString(16).padStart(2, '0');
-            }
-            device.macAddress = macStr;
-
-            setServer(server);
-            setpktCharacteristic(pktCharRef.current);
-            setDevice(device);
-
-            console.log("Connected to device:", device.name, "MAC:", device.macAddress);
-            await subscribeToResponse(semChar, device); // Subscribe to the BLE characteristic that notifies when a HID message has finished sending
-
-            // Get the MAC : PubKey mapping from storage, if we don't have it we need to pair first
-            if (!(await keyExists(device.macAddress))) {
-                console.error("ECDH keys not found for device", device.macAddress);
-                setStatus(ConnectionStatus.connected);
-            }
-
-            // Else send auth and wait for semaphore to receive salt before loading keys
-            else {
-                await sendAuth(device);
+            if (found.length === 1 || tp.kind === "web") {
+                setStatus(ConnectionStatus.disconnected); // connect flow sets the real state
+                await connectWithTransport(tp, found[0].id);
+            } else {
+                // Park the transport and let the UI ask the user which device
+                transportRef.current = tp;
+                setScanChoices(found);
             }
 
         } catch (error) {
@@ -356,46 +373,32 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
             // Only set status to disconnected if the device is not connected,
             // a ble scan cancel might fail but the device could still be connected
-            if (!device || !device.gatt?.connected) {
+            if (!device) {
                 setStatus(ConnectionStatus.disconnected);
             }
         }
     };
 
-    // Generic retry wrapper for async BLE calls
-    const retryAsyncCall = async <TParam, TResult>(
-        fn: (param: TParam) => Promise<TResult>,
-        param: TParam,
-        attempts = 3,
-        warnMsg = "Retrying..."
-    ): Promise<TResult> => {
-        for (let i = 0; i < attempts; i++) {
-            try {
-                return await fn(param);
-            } catch (err) {
-                if (i < attempts - 1) {
-                    console.warn(warnMsg, err);
-                    await new Promise((r) => setTimeout(r, 300));
-                } else {
-                    throw err;
-                }
-            }
-        }
-        throw new Error("retryAsyncCall: exhausted attempts");
+    // Desktop device picker callbacks
+    const selectDevice = (id: string) => {
+        const tp = transportRef.current;
+        setScanChoices(null);
+        if (!tp) return;
+        void connectWithTransport(tp, id).catch((error) => {
+            console.error("Connection failed", error);
+            setStatus(ConnectionStatus.disconnected);
+        });
     };
 
-    // Get service details, retry on fail
-    const getServiceWithRetry = async (server: BluetoothRemoteGATTServer, uuid: BluetoothServiceUUID, attempts = 3): Promise<BluetoothRemoteGATTService> =>
-        retryAsyncCall((uuid) => server.getPrimaryService(uuid), uuid, attempts, "Retrying service discovery...");
-
-    // Get characteristic details, retry on fail
-    const getCharacteristicWithRetry = async (service: BluetoothRemoteGATTService, characteristicUUID: BluetoothCharacteristicUUID, attempts = 3): Promise<BluetoothRemoteGATTCharacteristic> =>
-        retryAsyncCall((characteristicUUID) => service.getCharacteristic(characteristicUUID), characteristicUUID, attempts, "Retrying characteristic discovery...");
+    const cancelDeviceSelection = () => {
+        setScanChoices(null);
+        transportRef.current = null;
+    };
 
     const contextValue: BLEContextValue = useMemo(() => ({
         device,
-        server,
-        pktCharacteristic,
+        server: transport,
+        pktCharacteristic: device,
         status,
         connectToDevice,
         readyToReceive,
@@ -404,7 +407,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         retryVerify,
         lastSendError,
         dismissSendError,
-    }), [device, server, pktCharacteristic, status, connectToDevice, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, lastSendError, dismissSendError]);
+        scanChoices,
+        selectDevice,
+        cancelDeviceSelection,
+    }), [device, transport, status, connectToDevice, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, lastSendError, dismissSendError, scanChoices]);
 
     return (
         <BLEContext.Provider value={contextValue}>

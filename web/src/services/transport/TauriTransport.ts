@@ -1,0 +1,91 @@
+// TauriTransport: each method is one invoke() into the Rust backend
+// (src-tauri/src/ble.rs). Notifications arrive as the Tauri event
+// "ble-notification" and are dispatched to the handler registered per
+// characteristic UUID. The disconnect event is "ble-disconnected".
+//
+// Write pipelining: BLE throughput is limited by writes-in-flight, so up to
+// WRITE_WINDOW ble_write invokes are kept outstanding; further writes queue
+// until earlier ones complete.
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { DiscoveredDevice, ConnectedDevice, DeviceId, Transport } from "./types";
+
+const WRITE_WINDOW = 4;
+
+interface NotificationPayload {
+    characteristic: string;
+    data: number[];
+}
+
+export class TauriTransport implements Transport {
+    readonly kind = "tauri" as const;
+
+    private handlers = new Map<string, (data: Uint8Array) => void>();
+    private unlistenNotification: UnlistenFn | null = null;
+    private unlistenDisconnected: UnlistenFn | null = null;
+    private disconnectCb: (() => void) | null = null;
+
+    // Write-window state
+    private writeQueue: Array<() => void> = [];
+    private inFlight = 0;
+
+    private async ensureListeners(): Promise<void> {
+        if (this.unlistenNotification) return;
+        this.unlistenNotification = await listen<NotificationPayload>("ble-notification", (event) => {
+            const { characteristic, data } = event.payload;
+            this.handlers.get(characteristic)?.(new Uint8Array(data));
+        });
+        this.unlistenDisconnected = await listen("ble-disconnected", () => {
+            this.disconnectCb?.();
+        });
+    }
+
+    async scan(serviceUUID: string, timeoutMs = 5000): Promise<DiscoveredDevice[]> {
+        await this.ensureListeners();
+        return invoke<DiscoveredDevice[]>("ble_scan", { serviceUuid: serviceUUID, timeoutMs });
+    }
+
+    async connect(id: DeviceId): Promise<ConnectedDevice> {
+        await this.ensureListeners();
+        return invoke<ConnectedDevice>("ble_connect", { deviceId: id });
+    }
+
+    async subscribe(characteristicUUID: string, handler: (data: Uint8Array) => void): Promise<void> {
+        this.handlers.set(characteristicUUID, handler);
+        await invoke("ble_subscribe", { characteristicUuid: characteristicUUID });
+    }
+
+    async read(characteristicUUID: string): Promise<Uint8Array> {
+        const data = await invoke<number[]>("ble_read", { characteristicUuid: characteristicUUID });
+        return new Uint8Array(data);
+    }
+
+    async write(characteristicUUID: string, data: Uint8Array): Promise<void> {
+        if (this.inFlight >= WRITE_WINDOW) {
+            await new Promise<void>((resolve) => this.writeQueue.push(resolve));
+        }
+        this.inFlight++;
+        try {
+            // Serialize as plain array: Tauri IPC JSON-serializes; a plain
+            // number[] survives the boundary unambiguouslly
+            await invoke("ble_write", { characteristicUuid: characteristicUUID, data: Array.from(data) });
+        } finally {
+            this.inFlight--;
+            this.writeQueue.shift()?.();
+        }
+    }
+
+    onDisconnected(cb: () => void): void {
+        this.disconnectCb = cb;
+    }
+
+    async disconnect(): Promise<void> {
+        this.handlers.clear();
+        this.unlistenNotification?.();
+        this.unlistenNotification = null;
+        this.unlistenDisconnected?.();
+        this.unlistenDisconnected = null;
+        await invoke("ble_disconnect");
+    }
+}

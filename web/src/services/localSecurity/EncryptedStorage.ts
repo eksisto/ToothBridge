@@ -10,6 +10,43 @@
 import * as Storage from '../Storage';
 import argon2 from 'argon2-wasm-esm';
 import { getErrorMessage } from '../../lib/utils';
+import { isTauriHost } from '../transport';
+
+// Device-key storage backend. On the desktop host
+// the per-device key material goes to the OS keychain via the Rust secrets
+// commands; when no secret-service is available it falls back to the original
+// IndexedDB + Argon2id scheme and the UI can surface the security downgrade
+// via getKeyStoreMode().
+type KeyStoreMode = "keychain" | "encrypted-storage";
+
+let keyStoreMode: KeyStoreMode | null = null;
+let keyStoreModeResolved = false;
+
+async function resolveKeyStoreMode(): Promise<KeyStoreMode> {
+    if (keyStoreModeResolved) return keyStoreMode!;
+    keyStoreModeResolved = true;
+    keyStoreMode = "encrypted-storage";
+    if (isTauriHost()) {
+        try {
+            const { invoke } = await import("@tauri-apps/api/core");
+            if (await invoke<boolean>("secret_available")) {
+                keyStoreMode = "keychain";
+            } else {
+                console.warn("[EncryptedStorage] OS keychain unavailable, falling back to encrypted IndexedDB");
+            }
+        } catch {
+            console.warn("[EncryptedStorage] keychain probe failed, falling back to encrypted IndexedDB");
+        }
+    }
+    return keyStoreMode;
+}
+
+/**
+ * Which backend device keys are stored in (null until first resolved).
+ */
+export async function getKeyStoreMode(): Promise<KeyStoreMode> {
+    return resolveKeyStoreMode();
+}
 
 // Session-based encryption key and salt (salt is used for key re-derivation, not secret)
 let sessionEncryptionKey: CryptoKey | null = null;
@@ -490,18 +527,27 @@ export function getSessionSalt(): Uint8Array | null {
 }
 
 /**
- * Save encrypted base64 data to IndexedDB
+ * Save encrypted base64 data to IndexedDB (or the OS keychain on desktop)
  */
 export async function saveBase64(clientID: string, key: string, value: unknown): Promise<boolean> {
+    if ((await resolveKeyStoreMode()) === "keychain") {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("secret_set", { key: `${clientID}/${key}`, value: String(value) });
+        return true;
+    }
     const encryptedValue = await encryptValue(value);
     return Storage.saveBase64(clientID, key, encryptedValue);
 }
 
 /**
- * Load and decrypt base64 data from IndexedDB
+ * Load and decrypt base64 data from IndexedDB (or the OS keychain on desktop)
  * Uses the session key (derived at unlock time).
  */
 export async function loadBase64(clientID: string, key: string): Promise<unknown | null> {
+    if ((await resolveKeyStoreMode()) === "keychain") {
+        const { invoke } = await import("@tauri-apps/api/core");
+        return await invoke<string | null>("secret_get", { key: `${clientID}/${key}` });
+    }
     try {
         const storedValue = await Storage.loadBase64(clientID, key);
 
@@ -521,9 +567,13 @@ export async function loadBase64(clientID: string, key: string): Promise<unknown
 }
 
 /**
- * Delete a specific key from a client's encrypted data in IndexedDB
+ * Delete a specific key from a client's encrypted data in IndexedDB (or the OS keychain on desktop)
  */
 export async function deleteBase64(clientID: string, key: string): Promise<boolean> {
+    if ((await resolveKeyStoreMode()) === "keychain") {
+        const { invoke } = await import("@tauri-apps/api/core");
+        return await invoke<boolean>("secret_delete", { key: `${clientID}/${key}` });
+    }
     return Storage.deleteBase64(clientID, key);
 }
 
@@ -531,6 +581,11 @@ export async function deleteBase64(clientID: string, key: string): Promise<boole
  * Check if device keys exist
  */
 export async function keyExists(clientID: string): Promise<boolean> {
+    if ((await resolveKeyStoreMode()) === "keychain") {
+        // Any stored key material for this device counts as "paired"
+        const selfKey = await loadBase64(clientID, "SelfPublicKey");
+        return selfKey !== null;
+    }
     return Storage.keyExists(clientID);
 }
 

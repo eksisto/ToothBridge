@@ -1,0 +1,149 @@
+// Global input capture (desktop only).
+//
+// While the Rust grab is active, system-wide keyboard/mouse events arrive as
+// "input-event" Tauri events and are mapped here onto the same
+// packet-building handlers the DOM capture path uses. Because the grab
+// swallows events at OS level, the WebView never sees them, so no double
+// sends are possible while global capture is on.
+//
+// Capture modes reported by the backend: "x11" = full grab,
+// "wayland"/"none" = unavailable; the UI then stays on window-focused DOM
+// capture and labels the mode.
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { keyboardHandler } from "./keyboardHandler";
+import { mouseHandler } from "./mouseHandler";
+import { HIDMap } from "./HIDMap";
+import type { SendEncrypted } from "./mouseHandler";
+import { isTauriHost } from "../transport";
+
+interface InputEventPayload {
+    kind: "key_down" | "mouse_frames" | "mouse_down" | "mouse_up" | "wheel";
+    key: string | null;
+    modifiers: string[];
+    button: number | null;
+    frames: Array<{ x: number; y: number }> | null;
+    deltaY: number | null;
+}
+
+export type CaptureMode = "x11" | "wayland" | "none";
+
+export interface GlobalCaptureController {
+    /** null while probing, then the backend's capture capability */
+    mode: CaptureMode | null;
+    active: boolean;
+    error: string | null;
+    start: () => void;
+    stop: () => void;
+}
+
+export function useGlobalCapture(sendEncrypted: SendEncrypted): GlobalCaptureController {
+    const [mode, setMode] = useState<CaptureMode | null>(null);
+    const [active, setActive] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const unlistenRef = useRef<UnlistenFn | null>(null);
+    const unlistenStoppedRef = useRef<UnlistenFn | null>(null);
+    const sendRef = useRef(sendEncrypted);
+    sendRef.current = sendEncrypted;
+
+    // Probe the capture capability once on the desktop host
+    useEffect(() => {
+        if (!isTauriHost()) return;
+        let cancelled = false;
+        void (async () => {
+            try {
+                const { invoke } = await import("@tauri-apps/api/core");
+                const m = (await invoke<CaptureMode>("input_capture_mode")) ?? "none";
+                if (!cancelled) setMode(m);
+            } catch {
+                if (!cancelled) setMode("none");
+            }
+        })();
+        return () => { cancelled = true; };
+    }, []);
+
+    const dispatch = useCallback((e: InputEventPayload) => {
+        const send = sendRef.current;
+        switch (e.kind) {
+            case "key_down": {
+                const key = e.key ?? "";
+                const mods = e.modifiers ?? [];
+                if (key.length === 1) {
+                    // Printable: mirror the DOM capture path — Shift+char and
+                    // real combos go as keycodes (preserves capitalization and
+                    // shortcuts), bare characters as text stream
+                    if (mods.length > 0) {
+                        keyboardHandler.sendKeyCode(key, mods, send);
+                    } else {
+                        keyboardHandler.sendKeyboardString(key, send);
+                    }
+                } else if (HIDMap[key] !== undefined) {
+                    keyboardHandler.sendKeyCode(key, mods, send);
+                }
+                break;
+            }
+            case "mouse_frames":
+                if (e.frames && e.frames.length > 0) {
+                    mouseHandler.sendMouseReport(e.frames, 0, 0, 0, send);
+                }
+                break;
+            case "mouse_down":
+            case "mouse_up": {
+                // Click reports use 1 = down, 2 = release (matches the DOM path)
+                const v = e.kind === "mouse_down" ? 1 : 2;
+                if (e.button === 1) mouseHandler.sendMouseClick(v, 0, send);
+                else if (e.button === 2) mouseHandler.sendMouseClick(0, v, send);
+                break;
+            }
+            case "wheel":
+                if (e.deltaY) mouseHandler.sendMouseScroll(e.deltaY > 0 ? -1 : 1, send);
+                break;
+        }
+    }, []);
+
+    const teardown = useCallback(() => {
+        unlistenRef.current?.();
+        unlistenRef.current = null;
+        unlistenStoppedRef.current?.();
+        unlistenStoppedRef.current = null;
+    }, []);
+
+    const start = useCallback(() => {
+        setError(null);
+        if (!isTauriHost()) return;
+        void (async () => {
+            try {
+                const { invoke } = await import("@tauri-apps/api/core");
+                const { listen } = await import("@tauri-apps/api/event");
+                await invoke("input_start_grab");
+                if (!unlistenRef.current) {
+                    unlistenRef.current = await listen<InputEventPayload>("input-event", (ev) => dispatch(ev.payload));
+                    // Escape hotkey (Ctrl+F12) stops the grab on the Rust side
+                    unlistenStoppedRef.current = await listen("input-capture-stopped", () => setActive(false));
+                }
+                setActive(true);
+            } catch (e) {
+                setError(String(e));
+            }
+        })();
+    }, [dispatch]);
+
+    const stop = useCallback(() => {
+        setActive(false);
+        teardown();
+        if (!isTauriHost()) return;
+        void (async () => {
+            try {
+                const { invoke } = await import("@tauri-apps/api/core");
+                await invoke("input_stop_grab");
+            } catch {
+                // grab already stopped
+            }
+        })();
+    }, [teardown]);
+
+    useEffect(() => teardown, [teardown]);
+
+    return { mode, active, error, start, stop };
+}

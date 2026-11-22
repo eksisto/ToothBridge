@@ -12,6 +12,7 @@ import type {
     PointerEventHandler,
     WheelEventHandler,
 } from "react";
+import { useTranslation } from "react-i18next";
 import { Typography } from "@material-tailwind/react";
 import { LeftButtonColumn, RightButtonColumn } from "./sharedComponents";
 import type { ConnectionStatus } from "../../context/BLEContext";
@@ -23,25 +24,27 @@ import {
 } from "@heroicons/react/24/outline";
 
 interface StatusMessage {
-    text: string;
+    textKey: string;
     icon: ReactNode;
 }
 
+// Texts are i18n keys, translated at render time so the display follows
+// language switches (the icon JSX is language-independent)
 const STATUS_MESSAGES: Record<string, StatusMessage> = {
     MOUSE_CAPTURE: {
-        text: "Mouse capture is enabled, hold CTRL to pause tracking (hint: use this like 'lifting your finger off a touchpad')",
+        textKey: "inputs.statusMouseCapture",
         icon: <CursorArrowRaysIcon className="w-5 h-5 text-white" />
     },
     COMMAND_PASSTHROUGH_ON: {
-        text: "Keyboard shortcuts will be sent to the remote device",
+        textKey: "inputs.statusPassthroughOn",
         icon: <ArrowUpOnSquareStackIcon className="w-5 h-5 text-white" />
     },
     COMMAND_PASSTHROUGH_OFF: {
-        text: "Keyboard shortcuts will be used by this device",
+        textKey: "inputs.statusPassthroughOff",
         icon: <ArrowDownOnSquareStackIcon className="w-5 h-5 text-white" />
     },
     MOUSE_JIGGLE: {
-        text: "Mouse is jiggling to prevent sleep",
+        textKey: "inputs.statusMouseJiggle",
         icon: <CursorArrowRippleIcon className="w-5 h-5 text-white" />
     }
 };
@@ -103,6 +106,7 @@ export default function KeyboardMouse({
     sendKeyboardShortcut,
     sendMouseReport,
 }: KeyboardMouseProps) {
+    const { t } = useTranslation();
     const StatusMessagesDisplay = () => {
         const messages: StatusMessage[] = [];
         
@@ -132,7 +136,7 @@ export default function KeyboardMouse({
                     className="font-light font-header"
                     aria-hidden="true"
                 >
-                    {msgObj.text}
+                    {t(msgObj.textKey)}
                 </Typography>
             </div>
         ));
@@ -166,7 +170,7 @@ export default function KeyboardMouse({
                 className="flex items-center justify-center opacity-70 pointer-events-none select-none text-white py-4 px-14 whitespace-pre-wrap font-light font-header absolute inset-0 z-0 group-focus-within:hidden"
                 aria-hidden="true"
             >
-                Click here to start sending keystrokes in real time (kinda...)
+                {t('inputs.clickToStart')}
             </Typography>
 
             <div className="hidden group-focus-within:flex opacity-70 items-center justify-center pointer-events-none select-none text-white py-4 px-14 whitespace-pre-wrap absolute inset-0 z-0 text-center flex-col gap-16">
@@ -175,7 +179,7 @@ export default function KeyboardMouse({
                     className="font-light font-header"
                     aria-hidden="true"
                 >
-                    Capturing inputs...
+                    {t('liveCapture.capturing')}
                 </Typography>
             </div>
 

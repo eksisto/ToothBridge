@@ -9,6 +9,7 @@ import { BLEProvider } from "./context/BLEContext";
 import ECDHOverlay from "./components/overlays/ECDHOverlay";
 import UpdateController from "./components/overlays/UpdateOverlay";
 import QuickStartOverlay from "./components/overlays/QuickStartOverlay";
+import DevicePickerOverlay from "./components/overlays/DevicePickerOverlay";
 import GridBackground from './components/shared/GridBackground';
 import { ECDHProvider } from "./context/ECDHContext";
 import { DuckyscriptProvider } from "./context/DuckyscriptContext";
@@ -86,6 +87,7 @@ function App() {
               />
             )}
           </div>
+          <DevicePickerOverlay />
         </BLEProvider>
       </ECDHProvider>
     </DuckyscriptProvider>

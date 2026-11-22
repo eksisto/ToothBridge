@@ -6,6 +6,7 @@
 
 import { useState, useContext, useRef, useEffect } from 'react';
 import type { ChangeEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Button, Typography, Spinner } from '@material-tailwind/react';
 import {
     DocumentPlusIcon,
@@ -24,6 +25,7 @@ interface DuckyscriptEditorProps {
 }
 
 const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
+    const { t } = useTranslation();
     const {
         scripts,
         currentScript,
@@ -128,7 +130,7 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
             {/* Editor Header */}
             <div className="flex items-center justify-between gap-2">
                 <Typography type="h6" className="text-text font-header">
-                    {isEditing ? 'Edit Script' : 'Duckyscript Manager'}
+                    {isEditing ? t('editor.editScript') : t('editor.manager')}
                 </Typography>
                 <div className="flex gap-2">
                     {isEditing && (
@@ -141,7 +143,7 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                             >
                                 <CheckIcon className="h-5 w-5" />
                                 <Typography type="small" className="font-semibold">
-                                    {currentScript?.id ? 'Update' : 'Save'}
+                                    {currentScript?.id ? t('editor.update') : t('editor.save')}
                                 </Typography>
                             </Button>
 
@@ -182,7 +184,7 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                         type="text"
                         value={scriptName}
                         onChange={(e) => setScriptName(e.target.value)}
-                        placeholder="Script name"
+                        placeholder={t('editor.scriptNamePlaceholder')}
                         className="w-full h-10 bg-ink border-2 border-ash focus:border-primary outline-none text-text px-3 rounded"
                     />
 
@@ -192,7 +194,7 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                         <textarea
                             value={editingContent}
                             onChange={(e) => updateContent(e.target.value)}
-                            placeholder="Enter duckyscript code..."
+                            placeholder={t('editor.codePlaceholder')}
                             className="w-full flex-1 bg-ink outline-none text-text p-3 rounded-t font-mono text-sm resize-none focus:border-primary"
                         />
 
@@ -202,9 +204,9 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
 
                             {/* Middle - Stats (grows to fill space) */}
                             <div className="flex gap-3 text-dust flex-1">
-                                <span>Lines: {editingContent.split('\n').length}</span>
-                                <span>Commands: {parseResult?.ast?.length || 0}</span>
-                                <span>Est. Time: {Math.round(estimatedTime)}ms</span>
+                                <span>{t('editor.lines', { count: editingContent.split('\n').length })}</span>
+                                <span>{t('editor.commands', { count: parseResult?.ast?.length || 0 })}</span>
+                                <span>{t('editor.estTime', { time: Math.round(estimatedTime) })}</span>
                             </div>
 
                             {/* Right side - Error message (pinned to right) */}
@@ -220,14 +222,14 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                                     <>
                                         <ExclamationTriangleIcon className="h-4 w-4 text-orange flex-shrink-0" />
                                         <Typography type="small" className="text-orange font-semibold">
-                                            {parseResult!.errors.length} error{parseResult!.errors.length !== 1 ? 's' : ''}
+                                            {t('editor.errorsCount', { count: parseResult!.errors.length })}
                                         </Typography>
                                     </>
                                 ) : (
                                     <>
                                         <CheckIcon className="h-4 w-4 text-primary flex-shrink-0" />
                                         <Typography type="small" className="text-primary font-semibold">
-                                            Valid
+                                            {t('editor.valid')}
                                         </Typography>
                                     </>
                                 )}
@@ -239,7 +241,7 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                     {showDeleteConfirm && currentScript && (
                         <div className="bg-orange/20 border border-orange rounded p-3 flex flex-col gap-2">
                             <Typography type="small" className="text-orange font-semibold">
-                                Delete "{currentScript.name}"?
+                                {t('editor.deleteConfirm', { name: currentScript.name })}
                             </Typography>
                             <div className="flex gap-2">
                                 <Button
@@ -247,7 +249,7 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                                     onClick={() => setShowDeleteConfirm(false)}
                                     className="flex-1 bg-ash text-text"
                                 >
-                                    <Typography type="small">Cancel</Typography>
+                                    <Typography type="small">{t('editor.cancel')}</Typography>
                                 </Button>
                                 <Button
                                     size="sm"
@@ -255,7 +257,7 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                                     disabled={isLoading}
                                     className="flex-1 bg-secondary text-text"
                                 >
-                                    <Typography type="small">Delete</Typography>
+                                    <Typography type="small">{t('editor.delete')}</Typography>
                                 </Button>
                             </div>
                         </div>
@@ -271,7 +273,7 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                             className="flex-1 bg-primary border-none text-text hover:bg-primary-ash py-2 disabled:bg-ash"
                         >
                             <DocumentPlusIcon className="h-5 w-5 mr-2 border-none" />
-                            <Typography type="small" className="font-semibold">New Script</Typography>
+                            <Typography type="small" className="font-semibold">{t('editor.newScript')}</Typography>
                         </Button>
                         <Button
                             onClick={() => fileInputRef.current?.click()}
@@ -279,7 +281,7 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                             className="flex-1 bg-orange border-none text-text hover:bg-orange py-2 disabled:bg-ash"
                         >
                             <DocumentArrowUpIcon className="h-5 w-5 mr-2 " />
-                            <Typography type="small" className="font-semibold">Import From .txt File</Typography>
+                            <Typography type="small" className="font-semibold">{t('editor.importTxt')}</Typography>
                         </Button>
                         <input
                             ref={fileInputRef}
@@ -304,7 +306,7 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                                         {script.name}
                                     </Typography>
                                     <Typography type="small" className="text-dust text-xs">
-                                        {script.lineCount} lines • {script.hasErrors ? '❌ Errors' : '✓ Valid'} • {Math.round(script.estimatedTime)}ms
+                                        {t('editor.listStats', { lines: script.lineCount, status: script.hasErrors ? t('editor.errorsShort') : t('editor.validShort'), time: Math.round(script.estimatedTime) })}
                                     </Typography>
                                 </button>
                             ))}
@@ -312,7 +314,7 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                     ) : (
                         <div className="text-center py-8">
                             <Typography type="small" className="text-dust">
-                                No scripts yet. Create a new one or import a file.
+                                {t('editor.noScripts')}
                             </Typography>
                         </div>
                     )}

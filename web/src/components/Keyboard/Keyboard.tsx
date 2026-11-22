@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef } from "react";
 import type { RefObject } from "react";
+import { useTranslation } from "react-i18next";
 import { Button } from "@material-tailwind/react";
 import type { ConnectionStatus } from "../../context/BLEContext";
 
@@ -144,6 +145,7 @@ interface KeyboardProps {
 }
 
 const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true }: KeyboardProps) => {
+    const { t } = useTranslation();
     const [activeKeys, setActiveKeys] = useState<Set<string>>(new Set());
     const [history, setHistory] = useState<HistoryEntry[]>([]);
     const timeoutsRef = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
@@ -186,10 +188,10 @@ const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true }: Keyb
             <Button
                 variant="outline"
                 onClick={handleToggle}
-                className={`hidden lg:block p-3 border border-dust text-text hover:bg-white hover:text-ink 
+                className={`hidden lg:block p-3 border border-dust text-text hover:bg-white hover:text-ink
                     ${showKeyboard ? "bg-white text-ink" : "bg-ink "}`}
             >
-                Keyboard
+                {t('liveCapture.keyboardToggle')}
             </Button>
         );
     }

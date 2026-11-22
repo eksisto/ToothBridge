@@ -1,0 +1,53 @@
+// Transport abstraction over the BLE link.
+// Two implementations: WebTransport (navigator.bluetooth) and TauriTransport
+// (invoke() into the Rust backend). The connection state machine in BLEContext
+// sits on top of this interface and is shared by both hosts.
+
+export type DeviceId = string;
+
+// A device as reported by scan(). `mac` is only available on hosts that do not
+// obfuscate it (Tauri); Web Bluetooth requires reading the MAC characteristic
+// after connecting.
+export interface DiscoveredDevice {
+    id: DeviceId;
+    name: string | null;
+    mac: string | null;
+}
+
+// A connected device. macAddress comes from the device's MAC GATT
+// characteristic on both hosts, bypassing Web Bluetooth's MAC obfuscation.
+export interface ConnectedDevice {
+    id: DeviceId;
+    name: string | null;
+    macAddress: string;
+    // Effective ATT MTU if the host reports it (Tauri only, may be null)
+    mtu: number | null;
+}
+
+export interface Transport {
+    readonly kind: "web" | "tauri";
+
+    // Web: opens the browser's device picker and resolves with 0 or 1 device.
+    // Tauri: runs a scan for `timeoutMs` and resolves with every device
+    // advertising the ToothPaste service found in that window.
+    scan(serviceUUID: string, timeoutMs?: number): Promise<DiscoveredDevice[]>;
+
+    // Connect, discover the ToothPaste service/characteristics and read the MAC
+    // characteristic. Throws on failure.
+    connect(id: DeviceId): Promise<ConnectedDevice>;
+
+    // Forward notifications for a characteristic to the handler.
+    subscribe(characteristicUUID: string, handler: (data: Uint8Array) => void): Promise<void>;
+
+    // Read a characteristic once (used for the MAC characteristic on Web).
+    read(characteristicUUID: string): Promise<Uint8Array>;
+
+    // Write-without-response to a characteristic. Implementations may keep
+    // several writes in flight; the promise resolves once the write completed.
+    write(characteristicUUID: string, data: Uint8Array): Promise<void>;
+
+    // Register a callback fired exactly once when the link drops unexpectedly.
+    onDisconnected(cb: () => void): void;
+
+    disconnect(): Promise<void>;
+}

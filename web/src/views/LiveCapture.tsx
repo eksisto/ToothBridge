@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, useContext } from "react";
 import type { MouseEvent, PointerEvent, WheelEvent } from "react";
+import { useTranslation } from "react-i18next";
 
 import { Typography } from "@material-tailwind/react";
 import { CommandLineIcon } from "@heroicons/react/24/outline";
-import { BLEContext } from "../context/BLEContext";
+import { BLEContext, ConnectionStatus } from "../context/BLEContext";
 import Keyboard from "../components/Keyboard/Keyboard";
 import Touchpad from "../components/inputComponents/touchpad";
 import KeyboardMouse from "../components/inputComponents/keyboardMouse";
@@ -12,6 +13,7 @@ import { useInputController } from "../services/inputHandlers/liveCaptureHooks";
 
 import { mouseHandler } from "../services/inputHandlers/mouseHandler";
 import { keyboardHandler } from "../services/inputHandlers/keyboardHandler";
+import { useGlobalCapture } from "../services/inputHandlers/globalCapture";
 
 interface Point {
     x: number;
@@ -19,6 +21,7 @@ interface Point {
 }
 
 export default function LiveCapture() {
+    const { t } = useTranslation();
     // Input controller hooks
     const {
         inputRef,
@@ -230,11 +233,39 @@ export default function LiveCapture() {
         keyboardHandler.sendKeyboardShortcut(keySequence, sendEncrypted);
     }
 
+    // Desktop-only global capture (phase 3). While the grab is active the OS
+    // never delivers input to this window, so the DOM capture path below is
+    // naturally muted. Under Wayland the grab is unavailable and the bar
+    // reports window-focused capture as the fallback mode.
+    const globalCapture = useGlobalCapture(sendEncrypted);
+
     return (
         <div className="flex flex-col flex-1 w-full p-0 md:p-4 bg-transparent text-text z-10">
             <div className="hidden xl:block">
                 <Keyboard listenerRef={inputRef} deviceStatus={status}></Keyboard>
             </div>
+
+            {globalCapture.mode !== null && (
+                <div className="flex items-center gap-3 mb-2 px-3 py-2 rounded-lg border border-ash bg-ink text-sm">
+                    <button
+                        onClick={() => (globalCapture.active ? globalCapture.stop() : globalCapture.start())}
+                        disabled={globalCapture.mode !== "x11" || status !== ConnectionStatus.ready}
+                        className={`px-3 py-1 rounded-md border cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                            globalCapture.active ? "border-primary text-primary" : "border-secondary text-text"
+                        }`}
+                    >
+                        {globalCapture.active ? t('liveCapture.stopGlobalCapture') : t('liveCapture.startGlobalCapture')}
+                    </button>
+                    <span className="opacity-70">
+                        {globalCapture.mode === "x11"
+                            ? globalCapture.active
+                                ? t('liveCapture.globalActive')
+                                : t('liveCapture.globalInactive')
+                            : t('liveCapture.globalUnsupported')}
+                    </span>
+                    {globalCapture.error && <span className="text-error">{globalCapture.error}</span>}
+                </div>
+            )}
 
             {/* Mobile Input Area - Visible only on small screens */}
             <div className="xl:hidden flex flex-row mt-4 mb-1 rounded-lg transition-all border border-ash min-h-12 bg-ink focus-within:bg-background relative group opacity-50">
@@ -244,7 +275,7 @@ export default function LiveCapture() {
                     aria-hidden="true"
                 >
                     <div className="flex items-center gap-2">
-                        Tap to focus keyboard
+                        {t('liveCapture.tapToFocus')}
                         <CommandLineIcon className="h-6 w-6 text-white opacity-50" />
                     </div>
                 </Typography>
@@ -254,7 +285,7 @@ export default function LiveCapture() {
                     className="hidden group-focus-within:flex opacity-70 items-center justify-center pointer-events-none select-none text-white p-4 whitespace-pre-wrap font-light absolute inset-0 z-0"
                     aria-hidden="true"
                 >
-                    {isAutofillFocused ? "Waiting for Password Manager..." : "Capturing inputs..."}
+                    {isAutofillFocused ? t('liveCapture.waitingPasswordManager') : t('liveCapture.capturing')}
                 </Typography>
 
                 <div className="flex-1 flex flex-col justify-center items-center">

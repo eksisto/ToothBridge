@@ -73,6 +73,7 @@ export default defineConfig({
   ],
   server: {
     host: '0.0.0.0', // Listen on all network interfaces
-    port: 3000, // optional
+    port: 1420, // must match tauri.conf.json's devUrl
+    strictPort: true, // fail rather than silently shifting ports (tauri window would load a dead devUrl)
   },
 });

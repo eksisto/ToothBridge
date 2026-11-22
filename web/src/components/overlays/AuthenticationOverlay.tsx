@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Button, Typography, Input } from "@material-tailwind/react";
 // This installed @material-tailwind/react version's Input/Button types don't include
 // `label`/`loading` props (present in some other version's docs/examples). Both are
@@ -15,6 +16,7 @@ interface AuthenticationOverlayProps {
 }
 
 const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlayProps) => {
+    const { t } = useTranslation();
     const [password, setPassword] = useState('');
     const [error, setError] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(false);
@@ -165,21 +167,21 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                 {authState === AuthState.FIRST_TIME && (
                     <>
                         <Typography type="h4" className="text-text font-header normal-case font-semibold text-center mb-4">
-                            Welcome to ToothPaste
+                            {t('auth.welcome')}
                         </Typography>
 
                         <Typography type="h6" className="text-text text-sm text-center mb-6">
-                            Choose how to secure your device.
+                            {t('auth.chooseSecurity')}
                         </Typography>
-                        
+
                         <Typography type="h6" className="text-text text-xs text-center mb-3">
-                            Set a password to encrypt your stored data:
+                            {t('auth.setPasswordPrompt')}
                         </Typography>
 
                         <Input
                             type="password"
                             // @ts-expect-error
-                            label="Create Password"
+                            label={t('auth.createPassword')}
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
                             onKeyDown={(e) => e.key === 'Enter' && handleSetPasswordFirstTime()}
@@ -195,12 +197,12 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                             className='w-full min-h-10 mb-3 bg-primary text-text hover:bg-primary-ash active:bg-primary-active flex flex-wrap items-center justify-center p-2'
                         >
                             <Typography type="h6" className={`text-text font-sans normal-case font-semibold ${isLoading ? "hidden" : ""}`}>
-                                Set Password and Continue
+                                {t('auth.setPasswordAndContinue')}
                             </Typography>
                         </Button>
 
                         <Typography type="h6" className="text-text text-xs text-center mb-3 border-t border-ash pt-3 mt-3">
-                            Or continue without a password:
+                            {t('auth.orWithoutPassword')}
                         </Typography>
 
                         <Button
@@ -211,13 +213,12 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                             className='w-full min-h-10 flex flex-wrap items-center justify-center bg-orange border-none p-2'
                         >
                             <Typography type="h6" className={`text-text normal-case font-semibold ${isLoading ? "hidden" : ""}`}>
-                                Use Passwordless Mode
+                                {t('auth.usePasswordless')}
                             </Typography>
                         </Button>
 
                         <Typography type="h6" className="text-gray-500 text-xs font-normal text-center mt-4">
-                            Passwordless mode is faster, but doesn't encrypt data on this device. 
-                            Your data is still End-to-End encrypted when communicating with ToothPaste.
+                            {t('auth.passwordlessNote')}
                         </Typography>
                     </>
                 )}
@@ -226,17 +227,17 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                 {authState === AuthState.AWAITING_PASSWORD && !showForgotPasswordConfirm && (
                     <>
                         <Typography type="h4" className="text-text font-header normal-case font-semibold text-center mb-4">
-                            Unlock ToothPaste
+                            {t('auth.unlockTitle')}
                         </Typography>
 
                         <Typography type="h6" className="text-text text-sm font-normal text-center mb-4">
-                            Your data is encrypted with a password. Enter it to continue.
+                            {t('auth.enterPassword')}
                         </Typography>
 
                         <Input
                             type="password"
                             // @ts-expect-error
-                            label="Password"
+                            label={t('auth.passwordLabel')}
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
                             onKeyDown={(e) => e.key === 'Enter' && handlePasswordUnlock()}
@@ -252,7 +253,7 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                             className='w-full min-h-10 mb-3 bg-primary text-text hover:bg-primary-ash active:bg-primary-active flex flex-wrap items-center justify-center p-2'
                         >
                             <Typography type="h6" className={`text-text font-sans normal-case font-semibold ${isLoading ? "hidden" : ""}`}>
-                                Unlock
+                                {t('auth.unlock')}
                             </Typography>
                         </Button>
 
@@ -263,7 +264,7 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                             className="text-sm text-primary hover:text-primary-ash underline mt-2"
                             disabled={isLoading}
                         >
-                            Forgot Password?
+                            {t('auth.forgotPassword')}
                         </button>
                     </>
                 )}
@@ -272,11 +273,11 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                 {authState === AuthState.AWAITING_PASSWORD && showForgotPasswordConfirm && (
                     <>
                         <Typography type="h5" className="text-text font-header normal-case font-semibold text-center mb-4">
-                            Reset All Data?
+                            {t('auth.resetAllTitle')}
                         </Typography>
 
                         <Typography className="text-text text-lg font-body text-center mb-6">
-                            This will reset all your macros and paired devices. Are you sure you didn't write it on a sticky-note somewhere?
+                            {t('auth.resetAllBody')}
                         </Typography>
 
                         <div className="w-full flex gap-3">
@@ -285,7 +286,7 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                                 className='flex-1 min-h-10 bg-gray-600 border-none flex flex-wrap items-center justify-center p-2'
                             >
                                 <Typography type="h6" className="text-text font-header font-semibold">
-                                    I'll consult an oracle first...
+                                    {t('auth.consultOracle')}
                                 </Typography>
                             </Button>
 
@@ -302,7 +303,7 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                                 className='flex-1 min-h-10 bg-secondary border-none text-text flex flex-wrap items-center justify-center p-2'
                             >
                                 <Typography type="h6" className={`text-text font-header font-semibold ${isLoading ? "hidden" : ""}`}>
-                                    It's gone forever, Reset Everything.
+                                    {t('auth.resetEverything')}
                                 </Typography>
                             </Button>
                         </div>
@@ -313,11 +314,11 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                 {authState === AuthState.AWAITING_PASSWORDLESS && (
                     <>
                         <Typography type="h4" className="text-text font-header normal-case font-semibold text-center mb-4">
-                            Unlock ToothPaste
+                            {t('auth.unlockTitle')}
                         </Typography>
 
                         <Typography type="h6" className="text-text text-sm font-normal text-center mb-6">
-                            Using passwordless mode to access your device.
+                            {t('auth.passwordlessDesc')}
                         </Typography>
 
                         <Button
@@ -328,7 +329,7 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                             className='w-full min-h-10 flex flex-wrap items-center justify-center bg-primary text-text hover:bg-primary-ash border-none p-2'
                         >
                             <Typography type="h6" className={`text-text normal-case font-semibold ${isLoading ? "hidden" : ""}`}>
-                                Unlock
+                                {t('auth.unlock')}
                             </Typography>
                         </Button>
                     </>
@@ -342,16 +343,15 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                         </div>
 
                         <Typography type="h4" className="text-orange font-header normal-case font-semibold text-center mb-4">
-                            Browser Data Corrupted
+                            {t('auth.corruptedTitle')}
                         </Typography>
 
                         <Typography type="h6" className="text-text text-sm font-normal text-center mb-6">
-                            Your device data appears to be corrupted. This is likely due to browser storage being partially cleared. 
-                            You'll need to set up ToothPaste again.
+                            {t('auth.corruptedBody')}
                         </Typography>
 
                         <Typography type="h6" className="text-gray-400 text-xs text-center mb-6 italic">
-                            <span className="text-orange">Note:</span> This will forget all paired devices and saved data.
+                            <span className="text-orange">{t('auth.noteLabel')}</span> {t('auth.corruptedNote')}
                         </Typography>
 
                         <Button
@@ -362,7 +362,7 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                             className='w-full min-h-10 bg-primary text-text hover:bg-primary-ash active:bg-primary-active flex flex-wrap items-center justify-center p-2'
                         >
                             <Typography type="h6" className={`text-text normal-case font-semibold ${isLoading ? "hidden" : ""}`}>
-                                Reset and Start Fresh
+                                {t('auth.resetFresh')}
                             </Typography>
                         </Button>
                     </>

@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Typography } from "@material-tailwind/react";
 import { ArrowDownIcon } from "@heroicons/react/24/outline";
 import TypingAnimation from '../../../components/shared/TypingAnimation';
@@ -32,6 +33,7 @@ const DEMO_LABEL_ROW = '2.25rem';
 const DEMO_BOX_WIDTH = `min((100cqw - ${DEMO_GAP}) / 2, (100cqh - ${DEMO_LABEL_ROW}) * 1.6)`;
 
 export default function HeroSection({ currentSlide, getSectionOpacity }: SectionProps) {
+    const { t } = useTranslation();
     // Shared notepad text - the live capture box (the real LiveCapture UI) owns it, the
     // paired device box just mirrors it.
     const [notepadValue, setNotepadValue] = useState('');
@@ -143,13 +145,13 @@ export default function HeroSection({ currentSlide, getSectionOpacity }: Section
                         <Typography className="font-header text-5xl [@media(max-height:760px)]:text-4xl font-bold text-primary mb-1 [@media(max-height:760px)]:mb-0">ToothPaste</Typography>
                         <Typography style={{ fontFamily: '"Libre Barcode 39 Extended", system-ui' }} className="text-lg leading-snug [@media(max-height:760px)]:hidden">ToothPaste</Typography>
                         <Typography className="font-body text-2xl [@media(max-height:760px)]:text-xl font-light italic leading-snug">
-                            <span className="text-secondary">Plug In.</span> <span className="text-orange">Pair.</span> <span className="text-primary">Paste.</span>
+                            <span className="text-secondary">{t('about.hero.taglinePlugin')}</span> <span className="text-orange">{t('about.hero.taglinePair')}</span> <span className="text-primary">{t('about.hero.taglinePaste')}</span>
                         </Typography>
                     </div>
 
                     <div className="flex flex-col gap-1.5 [@media(max-height:760px)]:gap-0.5 min-w-0">
                         <Typography type="h6" className="font-body text-white leading-snug">
-                            Because sometimes you just want to type
+                            {t('about.hero.because')}
                         </Typography>
                         <TypingAnimation
                             texts={[
@@ -163,7 +165,7 @@ export default function HeroSection({ currentSlide, getSectionOpacity }: Section
                             className="font-body font-light text-xl [@media(max-height:760px)]:text-lg text-dust block my-0"
                         />
                         <Typography type="h6" className="font-body text-white leading-snug">
-                            and you're in a rush.......
+                            {t('about.hero.andRush')}
                         </Typography>
                     </div>
                 </div>
@@ -182,8 +184,8 @@ export default function HeroSection({ currentSlide, getSectionOpacity }: Section
                         </div>
                         <div className="flex" style={{ width: DEMO_BOX_WIDTH }}>
                             <DesktopBox
-                                label="Paired Device"
-                                statusText="receiving"
+                                label={t('about.hero.pairedDevice')}
+                                statusText={t('about.hero.receiving')}
                                 screenRef={boxBScreenRef}
                                 cursorPos={cursorPos}
                                 clickPulse={clickPulse}
@@ -203,7 +205,7 @@ export default function HeroSection({ currentSlide, getSectionOpacity }: Section
                     {/* "medium" isn't in material-tailwind's Typography `type` union (h1-h6|lead|p|small) —
                         pre-existing usage, kept as-is rather than guessing the intended styling. */}
                     {/* @ts-expect-error */}
-                    <Typography type="medium">Scroll to explore</Typography>
+                    <Typography type="medium">{t('about.hero.scroll')}</Typography>
                 </div>
             </div>
 
@@ -215,12 +217,12 @@ export default function HeroSection({ currentSlide, getSectionOpacity }: Section
                         <Typography className="font-header text-5xl sm:text-6xl font-bold text-primary">ToothPaste</Typography>
                         <Typography style={{ fontFamily: '"Libre Barcode 39 Extended", system-ui' }} className="text-xl sm:text-2xl leading-relaxed">ToothPaste</Typography>
                         <Typography className="font-body text-xl sm:text-2xl font-light italic leading-relaxed">
-                            <span className="text-secondary">Plug In.</span> <span className="text-orange">Pair.</span> <span className="text-primary">Paste</span>
+                            <span className="text-secondary">{t('about.hero.taglinePlugin')}</span> <span className="text-orange">{t('about.hero.taglinePair')}</span> <span className="text-primary">{t('about.hero.taglinePaste')}</span>
                         </Typography>
                     </div>
                     <div className="flex flex-col gap-2 sm:gap-4">
                         <Typography type="h5" className="font-body text-white leading-relaxed mb-0">
-                            Because sometimes you just want to type
+                            {t('about.hero.because')}
                         </Typography>
                         <TypingAnimation
                             texts={[
@@ -234,14 +236,14 @@ export default function HeroSection({ currentSlide, getSectionOpacity }: Section
                             className="font-body font-light text-xl sm:text-2xl text-dust block my-0 break-words"
                         />
                         <Typography type="h5" className="font-body text-white leading-relaxed">
-                            and you're in a rush.......
+                            {t('about.hero.andRush')}
                         </Typography>
                     </div>
                 </div>
                 <div className="flex items-center gap-2 text-white mt-[8vh]">
                     <ArrowDownIcon className="h-5 w-5 animate-bounce" />
                     {/* @ts-expect-error */}
-                    <Typography type="medium">Scroll to explore</Typography>
+                    <Typography type="medium">{t('about.hero.scroll')}</Typography>
                 </div>
             </div>
         </section>

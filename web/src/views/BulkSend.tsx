@@ -1,4 +1,5 @@
 import { useState, useContext, useRef, useEffect, useCallback } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Button, Typography, Tabs } from "@material-tailwind/react";
 import { Textarea } from "@material-tailwind/react";
 import { BLEContext } from '../context/BLEContext';
@@ -22,6 +23,7 @@ interface ShortcutKeyEvent {
 }
 
 export default function BulkSend() {
+    const { t } = useTranslation();
     const [input, setInput] = useState('');
     const [selectedScript, setSelectedScript] = useState<ScriptMetadata | null>(null);
     const { status, sendEncrypted } = useContext(BLEContext)!;
@@ -122,13 +124,13 @@ export default function BulkSend() {
                         <Tabs.Trigger className="w-full text-text data-[state=active]:text-text" value="text">
                             <div className="flex items-center gap-2">
                                 <ClipboardIcon className="h-4 w-4" />
-                                Text
+                                {t('bulkSend.textTab')}
                             </div>
                         </Tabs.Trigger>
                         <Tabs.Trigger className="w-full text-text data-[state=active]:text-text" value="duckyscript">
                             <div className="flex items-center gap-2">
                                 <SparklesIcon className="h-4 w-4" />
-                                Duckyscript
+                                {t('bulkSend.duckyscriptTab')}
                             </div>
                         </Tabs.Trigger>
                         <Tabs.TriggerIndicator className="bg-ash rounded" />
@@ -140,14 +142,14 @@ export default function BulkSend() {
                                 ${status===1?'hover:border-primary border-primary':'hover:border-secondary border-secondary'} `}
                             ref={editorRef}
                             value={input}
-                            placeholder="Type or paste text here..."
+                            placeholder={t('bulkSend.placeholder')}
                             onChange={(e) => setInput(e.target.value)}
                             onKeyDown={handleShortcut}
                         />
                         <div className="flex text-text">
                             <InformationCircleIcon className="h-4 w-4 mr-2 stroke-2" />
                             <Typography type="small">
-                                Press Ctrl+Alt+Enter to send the text, or click the button below.
+                                {t('bulkSend.shortcutHint')}
                             </Typography>
                         </div>
                         <Button
@@ -155,7 +157,7 @@ export default function BulkSend() {
                             disabled={status !== 1}
                             className='bg-primary disabled:bg-ash disabled:border-secondary text-text active:bg-primary-active flex items-center justify-center size-lg '>
                             <ClipboardIcon className="h-7 w-7 mr-4" />
-                            <Typography type="h5" className="text-text font-header normal-case font-semibold">Paste to Device</Typography>
+                            <Typography type="h5" className="text-text font-header normal-case font-semibold">{t('bulkSend.pasteToDevice')}</Typography>
                         </Button>
                     </Tabs.Panel>
 
@@ -165,10 +167,10 @@ export default function BulkSend() {
                                 <div className="flex flex-col items-center gap-2">
                                     <LockClosedIcon className="h-8 w-8 text-dust" />
                                     <Typography type="h6" className="text-dust font-semibold">
-                                        Storage is Locked
+                                        {t('bulkSend.storageLocked')}
                                     </Typography>
                                     <Typography type="small" className="text-dust/70">
-                                        Unlock in the Authentication tab to access duckyscripts
+                                        {t('bulkSend.storageLockedHint')}
                                     </Typography>
                                 </div>
                             </div>
@@ -177,7 +179,7 @@ export default function BulkSend() {
                             <div className="flex text-orange">
                                 <InformationCircleIcon className="h-4 w-4 mr-2 stroke-2" />
                                 <Typography type="small">
-                                    The DuckyScript module is a work-in-progress. Features might not be fully functional.
+                                    {t('bulkSend.duckyWip')}
                                 </Typography>
                             </div>
                             <div className="flex-1 min-h-0 overflow-auto">
@@ -188,10 +190,10 @@ export default function BulkSend() {
                                 <div className="bg-ash rounded p-3 flex flex-col gap-3">
                                     <div>
                                         <Typography type="small" className="text-dust font-semibold mr-4">
-                                            Selected Script: {selectedScript.name}
+                                            {t('bulkSend.selectedScript', { name: selectedScript.name })}
                                         </Typography>
                                         <Typography type="small" className="text-text">
-                                            Lines: {selectedScript.content.split('\n').length} | Est. Time: {Math.round(selectedScript.estimatedTime)}ms
+                                            {t('bulkSend.scriptStats', { lines: selectedScript.content.split('\n').length, time: Math.round(selectedScript.estimatedTime) })}
                                         </Typography>
                                     </div>
                                     <Button
@@ -199,7 +201,7 @@ export default function BulkSend() {
                                         disabled={status !== 1 || !isUnlocked}
                                         className='bg-primary disabled:bg-ash disabled:border-secondary text-text active:bg-primary-active flex items-center justify-center size-lg'>
                                         <SparklesIcon className="h-7 w-7 mr-4" />
-                                        <Typography type="h5" className="text-text font-header normal-case font-semibold">Execute Script</Typography>
+                                        <Typography type="h5" className="text-text font-header normal-case font-semibold">{t('bulkSend.executeScript')}</Typography>
                                     </Button>
                                 </div>
                             )}

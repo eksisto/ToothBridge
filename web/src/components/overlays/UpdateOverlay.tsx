@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from "react";
+import { useTranslation } from "react-i18next";
 import { ESPLoader, Transport } from "esptool-js";
 import { Progress, Typography, Button, Menu } from "@material-tailwind/react";
 import { LinkIcon, ArrowUpCircleIcon } from "@heroicons/react/24/outline";
@@ -35,6 +36,7 @@ interface UpdateOverlayProps {
 }
 
 export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps) {
+  const { t } = useTranslation();
   const [connected, setConnected] = useState(false);
   const [status, setStatus] = useState<string>(UpdateStatus.IDLE);
   const [progress, setProgress] = useState(0);
@@ -156,11 +158,11 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
         </button>
 
         <Typography type="h4" className="text-text font-header normal-case font-semibold mb-4">
-          <span className="text-text">Update Your ToothPaste</span>
+          <span className="text-text">{t('update.title')}</span>
         </Typography>
 
         {manifest && (
-          <Typography className="text-dust text-sm -mt-2 mb-4">Latest firmware: {manifest.tag}</Typography>
+          <Typography className="text-dust text-sm -mt-2 mb-4">{t('update.latestFirmware', { tag: manifest.tag })}</Typography>
         )}
 
         {/* This material-tailwind version's Progress has no `barProps`/`label` props
@@ -174,7 +176,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
         {/* @ts-expect-error */}
         <Menu className="bg-ink">
           <Menu.Trigger as={Button} className="bg-dust border-none">
-            {selectedBoard?.label || "Select Board"}
+            {selectedBoard?.label || t('update.selectBoard')}
           </Menu.Trigger>
 
           <Menu.Content className="z-[10000] text-white bg-ink border-dust">
@@ -200,7 +202,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
           <LinkIcon className={`h-7 w-7 mr-2  ${connected ? "hidden" : ""}`} />
 
           {/* Connect to Serial device */}
-          <Typography type='h5' className={`font-header text-text normal-case font-semibold ${connected ? "hidden" : ""}`}>Connect</Typography>
+          <Typography type='h5' className={`font-header text-text normal-case font-semibold ${connected ? "hidden" : ""}`}>{t('update.connect')}</Typography>
         </Button>
 
 
@@ -216,16 +218,15 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
 
           <ArrowUpCircleIcon className={`h-7 w-7 mr-2  ${!connected ? "hidden" : ""}`} />
 
-          <Typography className={`text-text normal-case font-semibold`}>Write</Typography>
+          <Typography className={`text-text normal-case font-semibold`}>{t('update.write')}</Typography>
         </Button>
 
         <Typography className={`my-4 text-dust text-sm text-center ${connected ? "hidden" : ""}`}>
-          Hold down the button on your ToothPaste while plugging it in to a USB port to enter pairing mode.
-          Then click "Pair" and find the device in the list.
+          {t('update.pairingInstructions')}
         </Typography>
 
         <Typography className={`my-4 text-dust text-sm text-center ${status === UpdateStatus.COMPLETE ? "" : "hidden"}`}>
-          Your ToothPaste has been updated successfully! Unplug and replug it to get started.
+          {t('update.success')}
         </Typography>
 
 

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { ClipboardEvent, KeyboardEvent, MouseEvent, Ref } from 'react';
+import { useTranslation } from 'react-i18next';
 import { DocumentTextIcon, XMarkIcon, Squares2X2Icon } from '@heroicons/react/24/outline';
 import { Card, CardContent, CardHeader, CardTitle } from '../../../../components/ui/card';
 import { Textarea } from '../../../../components/ui/textarea';
@@ -65,6 +66,7 @@ export default function DesktopBox({
     onNotepadPaste,
     notepadRef,
 }: DesktopBoxProps) {
+    const { t } = useTranslation();
     const showCursor = !!cursorPos;
     const [startMenuOpen, setStartMenuOpen] = useState(false);
 
@@ -106,7 +108,7 @@ export default function DesktopBox({
                                 variant="ghost"
                                 size="icon"
                                 onClick={remoteOnly(() => onNotepadOpenChange(false))}
-                                aria-label="Close Notepad"
+                                aria-label={t('about.demo.closeNotepad')}
                             >
                                 <XMarkIcon className="h-4 w-4" />
                             </Button>
@@ -118,7 +120,7 @@ export default function DesktopBox({
                                 onKeyDown={onNotepadKeyDown}
                                 onPaste={onNotepadPaste}
                                 readOnly={notepadReadOnly}
-                                placeholder={notepadReadOnly ? '' : 'Start typing...'}
+                                placeholder={notepadReadOnly ? '' : t('about.demo.startTyping')}
                                 className="rounded-none border-none shadow-none focus-visible:ring-0 font-body text-sm h-full"
                             />
                         </CardContent>
@@ -137,7 +139,7 @@ export default function DesktopBox({
                             className="w-full flex items-center gap-2.5 px-4 py-2.5 text-base font-body text-text data-[fake-hover=true]:bg-white/10"
                         >
                             <DocumentTextIcon className="h-5 w-5 text-blueish" />
-                            Notepad
+                            {t('about.demo.notepad')}
                         </button>
                     </div>
                 )}
@@ -146,7 +148,7 @@ export default function DesktopBox({
                 <div className="absolute bottom-0 inset-x-0 h-14 bg-black/70 border-t border-ash flex items-center gap-3 px-3">
                     <button
                         type="button"
-                        aria-label="Start"
+                        aria-label={t('about.demo.start')}
                         onClick={remoteOnly(() => setStartMenuOpen(prev => !prev))}
                         className={`h-10 w-10 flex items-center justify-center rounded data-[fake-hover=true]:bg-white/10 ${startMenuOpen ? 'bg-white/10' : ''}`}
                     >
@@ -167,7 +169,7 @@ export default function DesktopBox({
                         }`}
                     >
                         <DocumentTextIcon className="h-5 w-5" />
-                        Notepad
+                        {t('about.demo.notepad')}
                     </button>
                 </div>
 

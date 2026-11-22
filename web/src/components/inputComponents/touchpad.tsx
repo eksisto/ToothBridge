@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import type { ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 import { Typography } from "@material-tailwind/react";
 import { ClickButtonGroup } from "../shared/buttons";
 import type { ClickButtonConfig } from "../shared/buttons";
@@ -31,6 +32,7 @@ export default function Touchpad({
     leftButtonColumn,
     rightButtonColumn,
 }: TouchpadProps) {
+    const { t } = useTranslation();
     // Multi-touch tracking for scroll
     const lastTwoFingerDistanceRef = useRef<number | null>(null);
     const touchSurfaceRef = useRef<HTMLDivElement | null>(null);
@@ -38,9 +40,9 @@ export default function Touchpad({
 
     // Mouse button configuration and handlers
     const MOUSE_BUTTONS: ClickButtonConfig[] = [
-        { id: 'left', label: 'Left', flex: 2, rounded: 'rounded-bl-xl' },
-        { id: 'mid', label: 'Mid', flex: 1, rounded: '' },
-        { id: 'right', label: 'Right', flex: 2, rounded: 'rounded-br-xl' }
+        { id: 'left', label: t('inputs.mouseLeft'), flex: 2, rounded: 'rounded-bl-xl' },
+        { id: 'mid', label: t('inputs.mouseMid'), flex: 1, rounded: '' },
+        { id: 'right', label: t('inputs.mouseRight'), flex: 2, rounded: 'rounded-br-xl' }
     ];
 
     const MOUSE_PRESS_MAP: Record<string, [number, number]> = {
@@ -143,7 +145,7 @@ export default function Touchpad({
                     className="font-light"
                     aria-hidden="true"
                 >
-                    {captureMouse ? "Drag to move cursor" : "Enable Mouse Capture To Use Touchpad"}
+                    {captureMouse ? t('inputs.dragToMove') : t('inputs.enableCaptureToUse')}
                 </Typography>
             </div>
 
@@ -153,7 +155,7 @@ export default function Touchpad({
                     className="flex items-center justify-center mt-2 opacity-70 pointer-events-none select-none text-text whitespace-pre-wrap font-light absolute left-0 right-0 top-1/2 translate-y-3 w-full z-10 text-center"
                     aria-hidden="true"
                 >
-                    Tap to Click
+                    {t('inputs.tapToClick')}
                 </Typography>
             )}
 
@@ -177,7 +179,7 @@ export default function Touchpad({
                         className="font-light"
                         aria-hidden="true"
                     >
-                        Enable Command Passthrough to use shortcuts
+                        {t('inputs.enablePassthroughHint')}
                     </Typography>
                 </div>
             )}

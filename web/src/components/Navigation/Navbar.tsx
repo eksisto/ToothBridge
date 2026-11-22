@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import type { Dispatch, SetStateAction, ChangeEvent, KeyboardEvent } from "react";
+import { useTranslation } from "react-i18next";
 import { Typography, Input, Button } from "@material-tailwind/react";
 import {
     PlayCircleIcon,
@@ -14,11 +15,14 @@ import {
     CpuChipIcon,
     SignalSlashIcon,
     SignalIcon,
+    LanguageIcon,
+    CheckIcon,
 } from "@heroicons/react/24/outline";
 
 import { useBLEContext, ConnectionStatus } from "../../context/BLEContext";
 import AuthenticationOverlay from "../overlays/AuthenticationOverlay";
 import { authStateManager, AuthState } from "../../services/localSecurity/AuthStateManager";
+import { persistLanguage, type SupportedLanguage } from "../../i18n";
 import ToothPaste from "../../assets/ToothPaste.png";
 import { createRenamePacket } from "../../services/packetService/packetFunctions";
 export function useClickOrLongPress(longPressTime = 2000) {
@@ -65,6 +69,7 @@ interface EditableDeviceNameProps {
 }
 
 function EditableDeviceName({ name, setName, isEditing, setIsEditing, isHovering}: EditableDeviceNameProps) {
+    const { t } = useTranslation();
     // Once user unfocuses from editing
     const handleBlur = () => {
         setIsEditing(false);
@@ -114,7 +119,7 @@ function EditableDeviceName({ name, setName, isEditing, setIsEditing, isHovering
                         className={`text-lg text-text font-header font-medium normal-case transition-opacity duration-1000 absolute inset-0 flex items-center ${isHovering ? "opacity-100" : "opacity-0"}`}
                         style={{ cursor: "pointer" }}
                     >
-                        Hold to Rename
+                        {t('navbar.holdToRename')}
                     </Typography>
                 </div>
             )}
@@ -133,6 +138,7 @@ function statusBorderClass(status: ConnectionStatus): string {
             [ConnectionStatus.unsupported]: "border-orange",
             [ConnectionStatus.verifying]: "border-blueish animate-pulse",
             [ConnectionStatus.mismatch]: "border-secondary",
+            [ConnectionStatus.scanning]: "border-blueish animate-pulse",
         }[status] || "border-orange"
     );
 }
@@ -141,9 +147,70 @@ interface ConnectionBannerProps {
     onChangeOverlay: (overlay: string | null) => void;
 }
 
+// Language selector: options show their own native names so users can always
+// find their language regardless of the current UI language
+function LanguageSwitcher({ onSelected }: { onSelected?: () => void }) {
+    const { i18n, t } = useTranslation();
+    const [open, setOpen] = useState(false);
+
+    const languages: { code: SupportedLanguage; label: string }[] = [
+        { code: "en", label: t('language.en') },
+        { code: "zh-CN", label: t('language.zhCN') },
+    ];
+
+    return (
+        <div className="relative">
+            <button
+                id="language-switcher"
+                aria-label={t('language.label')}
+                aria-haspopup="menu"
+                aria-expanded={open}
+                onClick={() => setOpen((prev) => !prev)}
+                className="flex items-center space-x-1 p-2 gap-2 rounded hover:bg-ash cursor-pointer"
+            >
+                <LanguageIcon className="h-5 w-5" />
+                <Typography className="font-header hidden md:inline">
+                    {languages.find((l) => l.code === i18n.language)?.label ?? i18n.language}
+                </Typography>
+            </button>
+
+            {open && (
+                <>
+                    {/* Invisible backdrop: clicking anywhere else closes the menu */}
+                    <div className="fixed inset-0 z-[9990]" onClick={() => setOpen(false)} />
+                    <div
+                        className="absolute right-0 md:left-0 md:right-auto top-full mt-1 rounded-lg bg-ink border border-ash shadow-lg z-[9991] py-1 min-w-[160px]"
+                        role="menu"
+                    >
+                        {languages.map((lang) => (
+                            <button
+                                key={lang.code}
+                                role="menuitem"
+                                onClick={() => {
+                                    i18n.changeLanguage(lang.code);
+                                    persistLanguage(lang.code);
+                                    setOpen(false);
+                                    onSelected?.();
+                                }}
+                                className={`w-full flex items-center justify-between px-4 py-2 text-sm hover:bg-ash ${
+                                    i18n.language === lang.code ? "text-primary font-semibold" : "text-text"
+                                }`}
+                            >
+                                <span>{lang.label}</span>
+                                {i18n.language === lang.code && <CheckIcon className="h-4 w-4" />}
+                            </button>
+                        ))}
+                    </div>
+                </>
+            )}
+        </div>
+    );
+}
+
 // Persistent banner for states that need user action: key mismatch (VERIFY
 // timeout or DECRYPT_FAILED) and unpaired device
 function ConnectionBanner({ onChangeOverlay }: ConnectionBannerProps) {
+    const { t } = useTranslation();
     const { status, retryVerify } = useBLEContext()!;
 
     if (status === ConnectionStatus.mismatch) {
@@ -152,7 +219,7 @@ function ConnectionBanner({ onChangeOverlay }: ConnectionBannerProps) {
                 <div className="flex items-center gap-2 min-w-0">
                     <ExclamationTriangleIcon className="h-5 w-5 text-secondary shrink-0" />
                     <Typography className="text-text text-sm font-body break-words">
-                        Key mismatch — the device may have regenerated its keys. Please re-pair.
+                        {t('navbar.banner.keyMismatch')}
                     </Typography>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -161,14 +228,14 @@ function ConnectionBanner({ onChangeOverlay }: ConnectionBannerProps) {
                         className="text-text normal-case font-header border border-ash p-2"
                     >
                         <ArrowPathIcon className="h-4 w-4 mr-1 inline" />
-                        Retry verification
+                        {t('navbar.banner.retryVerify')}
                     </Button>
                     <Button
                         onClick={() => onChangeOverlay("pair")}
                         className="bg-secondary text-text normal-case font-header p-2"
                     >
                         <LinkIcon className="h-4 w-4 mr-1 inline" />
-                        Re-pair
+                        {t('navbar.banner.repair')}
                     </Button>
                 </div>
             </div>
@@ -181,7 +248,7 @@ function ConnectionBanner({ onChangeOverlay }: ConnectionBannerProps) {
                 <div className="flex items-center gap-2 min-w-0">
                     <ExclamationTriangleIcon className="h-5 w-5 text-orange shrink-0" />
                     <Typography className="text-text text-sm font-body break-words">
-                        This device doesn't recognize this browser. Pair the device to continue.
+                        {t('navbar.banner.notRecognized')}
                     </Typography>
                 </div>
                 <Button
@@ -189,7 +256,7 @@ function ConnectionBanner({ onChangeOverlay }: ConnectionBannerProps) {
                     className="bg-orange text-text normal-case font-header p-2 shrink-0"
                 >
                     <LinkIcon className="h-4 w-4 mr-1 inline" />
-                    Pair Device
+                    {t('navbar.pairDevice')}
                 </Button>
             </div>
         );
@@ -230,6 +297,7 @@ interface ConnectionButtonProps {
 
 // Status icon for a given device
 function ConnectionButton({ showAuthOverlay, setShowAuthOverlay, authState }: ConnectionButtonProps) {
+    const { t } = useTranslation();
     const LONG_PRESS_DURATION = 2000;
     const { connectToDevice, status, device, sendEncrypted } = useBLEContext()!;
     const { start, end, cancel, longPressed } = useClickOrLongPress(LONG_PRESS_DURATION);
@@ -241,11 +309,16 @@ function ConnectionButton({ showAuthOverlay, setShowAuthOverlay, authState }: Co
     const longPressTriggered = useRef(false);
 
 
-    const [name, setName] = useState(device?.name || "Connect to Device");
+    const [name, setName] = useState(device?.name || t('navbar.connectToDevice'));
     // Sync name when device changes
     useEffect(() => {
-        setName(device?.name || "Connect to Device");
-    }, [device]);
+        setName(device?.name || t('navbar.connectToDevice'));
+    }, [device, t]);
+    // Show progress while the desktop scan runs (it takes several seconds
+    // with no other visual feedback)
+    useEffect(() => {
+        if (status === ConnectionStatus.scanning) setName(t('navbar.scanning'));
+    }, [status, t]);
 
     const borderClass = statusBorderClass(status);
 
@@ -321,7 +394,7 @@ function ConnectionButton({ showAuthOverlay, setShowAuthOverlay, authState }: Co
         <div className="flex justify-left w-full">
             <Button
                 id="connection-button"
-                title="Click to connect to a device, hold to rename it."
+                title={t('navbar.connectTooltip')}
                 className={`flex flex-col items-center justify-center w-full p-4 border-2 ${borderClass} bg-transparent hover:border-text min-h-10`}
                 style={{
                     backgroundImage: `linear-gradient(to right, rgba(79, 172, 254, 0.2) 0%, rgba(79, 172, 254, 0.2) ${progress}%, transparent ${progress}%, transparent 100%)`,
@@ -364,6 +437,7 @@ interface NavbarProps {
 }
 
 export default function Navbar({ onChangeOverlay, onNavigate, activeView, activeOverlay }: NavbarProps) {
+    const { t } = useTranslation();
     const [isOpen, setIsOpen] = useState(false);
     const [showAuthOverlay, setShowAuthOverlay] = useState(false);
     const [authState, setAuthState] = useState<AuthState | null>(null);
@@ -439,7 +513,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                             onClick={() => onNavigate("live")}
                         >
                             <PlayIcon className="h-5 w-5" />
-                            <Typography className="font-header">Live Capture</Typography>
+                            <Typography className="font-header">{t('navbar.liveCapture')}</Typography>
                         </button>
 
                         <button
@@ -450,7 +524,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                             onClick={() => onNavigate("paste")}
                         >
                             <ClipboardIcon className="h-5 w-5" />
-                            <Typography className="font-header">Paste</Typography>
+                            <Typography className="font-header">{t('navbar.paste')}</Typography>
                         </button>
 
                         <button
@@ -461,7 +535,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                             onClick={() => onNavigate("about")}
                         >
                             <QuestionMarkCircleIcon className="h-5 w-5" />
-                            <Typography className="font-header">About</Typography>
+                            <Typography className="font-header">{t('navbar.about')}</Typography>
                         </button>
                     </div>
 
@@ -477,17 +551,17 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                             onClick={() => onChangeOverlay("update")}
                         >
                             <CpuChipIcon className="h-5 w-5" />
-                            <Typography className="font-header">Update</Typography>
+                            <Typography className="font-header">{t('navbar.update')}</Typography>
                         </button>
 
                         <button
                             disabled={false}
                             className={`flex items-center space-x-1 p-2 gap-2 rounded hover:bg-ash`}
                             onClick={() => onChangeOverlay("quickstart")}
-                            title="Show Quick Start Guide"
+                            title={t('navbar.showQuickStartTooltip')}
                         >
                             <PlayCircleIcon className="h-5 w-5" />
-                            <Typography className="font-header">Quick Start</Typography>
+                            <Typography className="font-header">{t('navbar.quickStart')}</Typography>
                         </button>
 
                         {/* Visible whenever a device is connected, in any state —
@@ -503,18 +577,20 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                                     <ArrowPathIcon className="h-5 w-5" />
                                 )}
                                 <Typography className="font-header">
-                                    {status === ConnectionStatus.connected ? "Pair Device" : "Re-pair Device"}
+                                    {status === ConnectionStatus.connected ? t('navbar.pairDevice') : t('navbar.repairDevice')}
                                 </Typography>
                             </button>
                         )}
                     </div>
                 </div>
 
-                {/* Right: Desktop ConnectionButton and Mobile Hamburger */}
+                {/* Right: Desktop ConnectionButton, language switcher and Mobile Hamburger */}
                 <div className="flex items-center space-x-3">
+                    <LanguageSwitcher />
+
                     {/* Desktop */}
                     <div className="hidden xl:block">
-                        <ConnectionButton 
+                        <ConnectionButton
                             showAuthOverlay={showAuthOverlay}
                             setShowAuthOverlay={setShowAuthOverlay}
                             authState={authState}
@@ -526,12 +602,12 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                         id="navbar-toggle"
                         onClick={() => setIsOpen(!isOpen)}
                         className={`xl:hidden flex items-center space-x-2 px-3 py-2 rounded hover:bg-ash border border-2 ${borderClass} focus:outline-none max-w-[200px] overflow-hidden`}
-                        aria-label="Toggle menu"
+                        aria-label={t('navbar.toggleMenu')}
                     >
                         <div className="flex flex-col min-w-0 flex-1 p-1">
                             {/* @ts-expect-error - "text" isn't in material-tailwind's Typography `color` union */}
                             <Typography variant="h6" color="text" className="text-md font-header font-medium normal-case truncate">
-                                {device?.name || "Not Connected"}
+                                {device?.name || t('navbar.notConnected')}
                             </Typography>
                         </div>
                         {isOpen ? <XMarkIcon className="h-6 w-6" /> : <Bars3Icon className="h-6 w-6" />}
@@ -554,7 +630,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                             }}
                         >
                             <PlayIcon className="h-5 w-5" />
-                            <span>Live Capture</span>
+                            <span>{t('navbar.liveCapture')}</span>
                         </button>
 
                         <button
@@ -568,7 +644,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                             }}
                         >
                             <ClipboardIcon className="h-5 w-5" />
-                            <span>Paste</span>
+                            <span>{t('navbar.paste')}</span>
                         </button>
 
                         <button
@@ -582,7 +658,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                             }}
                         >
                             <QuestionMarkCircleIcon className="h-5 w-5" />
-                            <span>About</span>
+                            <span>{t('navbar.about')}</span>
                         </button>
                     </div>
 
@@ -601,7 +677,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                             }}
                         >
                             <CpuChipIcon className="h-5 w-5" />
-                            <span>Update</span>
+                            <span>{t('navbar.update')}</span>
                         </button>
 
                         <button
@@ -613,7 +689,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                             }}
                         >
                             <PlayCircleIcon className="h-5 w-5" />
-                            <span>Quick Start</span>
+                            <span>{t('navbar.quickStart')}</span>
                         </button>
 
                         {device !== null && (
@@ -629,12 +705,14 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                                 ) : (
                                     <ArrowPathIcon className="h-5 w-5" />
                                 )}
-                                <span>{status === ConnectionStatus.connected ? "Pair Device" : "Re-pair Device"}</span>
+                                <span>{status === ConnectionStatus.connected ? t('navbar.pairDevice') : t('navbar.repairDevice')}</span>
                             </button>
                         )}
                     </div>
 
-                    <ConnectionButton 
+                    <LanguageSwitcher onSelected={() => setIsOpen(false)} />
+
+                    <ConnectionButton
                         showAuthOverlay={showAuthOverlay}
                         setShowAuthOverlay={setShowAuthOverlay}
                         authState={authState}

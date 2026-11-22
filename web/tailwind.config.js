@@ -14,10 +14,9 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['Ubuntu Sans Mono', 'sans-serif'],
-        header: ['Roboto Mono', 'sans-serif'],
-        body: ['Ubuntu Sans Mono', 'sans-serif'],
-        barcode: ['Libre Barcode 39 Extended', 'system-ui'],
+        sans: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
+        header: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
+        body: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
       },
       colors: {
         ...appColors,

@@ -1,5 +1,6 @@
 import { useState, useContext, useRef, useEffect } from 'react';
 import type { KeyboardEvent, MouseEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 import { ECDHContext } from '../../context/ECDHContext';
 import { Button, Typography, Spinner } from "@material-tailwind/react";
 import { KeyIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
@@ -11,6 +12,7 @@ interface ECDHOverlayProps {
 }
 
 const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
+    const { t } = useTranslation();
     const { processPeerKeyAndGenerateSharedSecret } = useContext(ECDHContext)!;
     const [keyInput, setkeyInput] = useState("");
     const [error, setError] = useState<string | null>(null);
@@ -110,14 +112,13 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
                 </button>
 
                 <Typography variant="h4" className="text-text font-header normal-case font-semibold">
-                    <span className="text-dust">Pair Device - </span>
-                    <span className="text-text">{device?.name ?? ""}</span>
+                    <span className="text-dust">{t('ecdh.title', { name: device?.name ?? "" })}</span>
                 </Typography>
-                            
+
                 <input
                     ref={keyRef}
                     type="password"
-                    placeholder="Pairing Key"
+                    placeholder={t('ecdh.pairingKeyPlaceholder')}
                     value={keyInput}
                     onChange={(e) => setkeyInput(e.target.value)}
                     onClick={handleClick}
@@ -128,16 +129,14 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
                 />
 
                 <Typography variant="small" className="text-dust text-xs text-center -mt-2 mb-2">
-                    Only use the key from the most recent long-press. If you have long-pressed
-                    more than once, long-press again and use the newest key it types out.
+                    {t('ecdh.keyHint')}
                 </Typography>
 
                 {status === ConnectionStatus.mismatch && (
                     <div className="w-full bg-secondary/20 border border-secondary rounded-md p-3 mb-2 flex items-start gap-2" role="alert">
                         <ExclamationTriangleIcon className="h-6 w-6 text-secondary shrink-0" />
                         <Typography variant="h6" className="text-secondary text-sm normal-case font-medium text-left">
-                            Key mismatch — this key doesn't belong to the device. Long-press the
-                            device button for 10 seconds and paste the key it types out.
+                            {t('ecdh.mismatch')}
                         </Typography>
                     </div>
                 )}
@@ -146,8 +145,7 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
                     <div className="w-full bg-orange/20 border border-orange rounded-md p-3 mb-2 flex items-start gap-2" role="alert">
                         <ExclamationTriangleIcon className="h-6 w-6 text-orange shrink-0" />
                         <Typography variant="h6" className="text-orange text-sm normal-case font-medium text-left">
-                            The device didn't accept this key. Make sure it is in pairing mode:
-                            hold its button for 10 seconds until the LED starts blinking.
+                            {t('ecdh.rejected')}
                         </Typography>
                     </div>
                 )}
@@ -156,8 +154,7 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
                     <div className="w-full bg-orange/20 border border-orange rounded-md p-3 mb-2 flex items-center gap-2">
                         <ExclamationTriangleIcon className="h-6 w-6 text-orange" />
                         <Typography variant="h6" className="text-orange text-sm">
-                            Caps Lock is enabled - Pairing will still work (the key is corrected
-                            automatically), but turning it off before the device types its key is more reliable.
+                            {t('ecdh.capsLock')}
                         </Typography>
                     </div>
                 )}
@@ -176,29 +173,29 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
                     <Spinner className={`h-7 w-7 mr-2  ${isLoading? "":"hidden"}`} />
 
                     {/* Paste to Device */}
-                    <Typography variant="h6" className={`font-header text-text normal-case font-semibold ${isLoading? "hidden":""}`}>Pair</Typography>
+                    <Typography variant="h6" className={`font-header text-text normal-case font-semibold ${isLoading? "hidden":""}`}>{t('ecdh.pairButton')}</Typography>
                 </Button>
 
 
                 <Typography variant="h6" className={`text-text text-sm text-center my-2`}>
-                        How to Pair your ToothPaste Device:
+                        {t('ecdh.howToTitle')}
                 </Typography>
 
                 <div className="bg-ash rounded-lg p-4 my-2 gap-2 flex flex-col justify-center items-center">
 
 
-                    <Typography variant="h6" className={`text-text text-md text-center mb-2`}> 
-                        1. Click the Pairing Key text input above to highlight it.
+                    <Typography variant="h6" className={`text-text text-md text-center mb-2`}>
+                        {t('ecdh.step1')}
                     </Typography>
 
                     <Typography variant="h6" className={`text-text text-md text-center`}>
-                        2. Hold the Button on your ToothPaste for 10 seconds until the LED starts blinking.
+                        {t('ecdh.step2')}
                     </Typography>
 
                 </div>
 
-                <Typography variant="h6" className={`text-primary text-sm text-center mt-2`}>     
-                    The device will input the pairing key into the text box, wait for it finish and the device will be paired.  
+                <Typography variant="h6" className={`text-primary text-sm text-center mt-2`}>
+                    {t('ecdh.step3')}
                 </Typography>
 
                 {error && (

@@ -5,6 +5,7 @@ import {
     ItalicIcon, LockOpenIcon, CpuChipIcon, LightBulbIcon,
 } from "@heroicons/react/24/outline";
 import { useMemo } from 'react';
+import { useTranslation } from 'react-i18next';
 import { BentoGridItem } from '../../../components/ui/bento-grid';
 import { masonryLayout, useMasonryColumns, useMeasure } from './masonryLayout';
 
@@ -19,41 +20,45 @@ interface FeatureCard {
     body: string;
 }
 
-const cards: FeatureCard[] = [
-    {
-        icon: CogIcon,
-        body: "As a maker and tinkerer, I often find myself needing to quickly paste passwords, commands, or text snippets into devices that aren't connected to the internet.",
-    },
-    {
-        icon: EyeSlashIcon,
-        title: "Or... I'm just lazy",
-        body: "And sometimes I just don't want to login to my password manager on some sketchy makerspace computer.",
-    },
-    {
-        icon: HeartIcon,
-        body: 'And I just needed a reason to solder stuff and write some code. And then I went a bit overboard.',
-    },
-    {
-        icon: RssIcon,
-        body: 'Pairs with the ToothPaste Receiver to send keystrokes securely over BLE.',
-    },
-    {
-        icon: LockClosedIcon,
-        body: 'Encrypts keystrokes using ECDSA and sends them as custom ProtoBuf packets.',
-    },
-    {
-        icon: KeyIcon,
-        body: 'Encrypts local data using the Argon2 key derivation function (the same algorithm used by password managers) and never stores keystrokes.',
-    },
-    {
-        icon: ItalicIcon,
-        body: 'Acts as a USB Keyboard (and mouse) without needing any drivers.',
-    },
-    {
-        icon: LockOpenIcon,
-        body: 'Decrypts packets sent from the WebApp and types them out as keystrokes.',
-    }
-];
+// Card texts are translated, so the array is built inside the component
+// (rebuilding on language change) instead of as a module-level constant.
+function buildCards(t: (key: string) => string): FeatureCard[] {
+    return [
+        {
+            icon: CogIcon,
+            body: t('about.why.card1Body'),
+        },
+        {
+            icon: EyeSlashIcon,
+            title: t('about.why.card2Title'),
+            body: t('about.why.card2Body'),
+        },
+        {
+            icon: HeartIcon,
+            body: t('about.why.card3Body'),
+        },
+        {
+            icon: RssIcon,
+            body: t('about.why.card4Body'),
+        },
+        {
+            icon: LockClosedIcon,
+            body: t('about.why.card5Body'),
+        },
+        {
+            icon: KeyIcon,
+            body: t('about.why.card6Body'),
+        },
+        {
+            icon: ItalicIcon,
+            body: t('about.why.card7Body'),
+        },
+        {
+            icon: LockOpenIcon,
+            body: t('about.why.card8Body'),
+        }
+    ];
+}
 
 // The tile's header, holding its icon, with a radially-faded divider line above the text. It soaks up whatever height
 // a tile has spare (the page doesn't scroll, so rows are viewport-sized), but never shrinks below
@@ -72,6 +77,8 @@ const TILE_BASE_WEIGHT = 120;
 const TILE_GAP = 16;
 
 export default function WhySection({ getSectionOpacity }: SectionProps) {
+    const { t } = useTranslation();
+    const cards = useMemo(() => buildCards(t), [t]);
     const columns = useMasonryColumns();
     const [gridRef, { width, height }] = useMeasure<HTMLDivElement>();
     // Each tile's weight is a rough natural height: a fixed base for the icon header/padding,
@@ -95,7 +102,7 @@ export default function WhySection({ getSectionOpacity }: SectionProps) {
                 pointerEvents: getSectionOpacity(1) > 0.5 ? 'auto' : 'none'
             }}
         >
-            <h2 className="text-center text-xl md:text-xl">Secure passwords are annoying to type and easy to mess up. So I made ToothPaste - here's how it works.</h2>
+            <h2 className="text-center text-xl md:text-xl">{t('about.why.heading')}</h2>
 
             <div ref={gridRef} className="relative flex-1 min-h-0 w-full max-w-6xl mx-auto my-6 md:my-10">
                 {tiles.length > 0 && cards.map((card, i) => {
@@ -114,7 +121,7 @@ export default function WhySection({ getSectionOpacity }: SectionProps) {
                 })}
             </div>
 
-            <p className="text-center text-lg md:text-2xl">Like what you see?</p>
+            <p className="text-center text-lg md:text-2xl">{t('about.why.like')}</p>
         </section>
     );
 }

@@ -1,4 +1,5 @@
 import React from "react";
+import { useTranslation } from "react-i18next";
 import {
     PowerIcon,
     PlayPauseIcon,
@@ -96,6 +97,7 @@ export const KEY_COMPOSER_BUTTONS: KeyComposerButton[] = [
  * In direct mode each tap sends its key immediately instead of adding it to the combination
  */
 export function KeyComposer({ onSendKeyboardShortcut }: { onSendKeyboardShortcut: (keySequence: string[]) => void }) {
+    const { t } = useTranslation();
     const [selectedKeys, setSelectedKeys] = React.useState<string[]>([]);
     const [directMode, setDirectMode] = React.useState(false);
     const [currentSlide, setCurrentSlide] = React.useState(0);
@@ -157,7 +159,7 @@ export function KeyComposer({ onSendKeyboardShortcut }: { onSendKeyboardShortcut
 
     const compositionDisplay = selectedKeys.length > 0
         ? selectedKeys.map(getDisplayLabel).join("+")
-        : "No keys selected";
+        : t('inputs.noKeysSelected');
 
     const handlePointerDown = (e: PointerEvent) => {
         pointerStart.current = {
@@ -289,19 +291,19 @@ export function KeyComposer({ onSendKeyboardShortcut }: { onSendKeyboardShortcut
                     aria-pressed={directMode}
                     className={`h-12 px-4 flex justify-center items-center font-medium border-r border-ink transition-colors ${
                         directMode ? "bg-primary text-white" : "bg-ash text-text hover:bg-white hover:text-ink"
-                    }`}>Direct
+                    }`}>{t('inputs.direct')}
                 </button>
 
                 {directMode ? (
                     <div className="flex-1 flex items-center justify-center px-3 py-2 bg-none text-dust font-mono text-md overflow-x-auto whitespace-nowrap">
-                        Tap a key to send it
+                        {t('inputs.tapKeyToSend')}
                     </div>
                 ) : (
                     <>
                         <button
                             onClick={clearKeys}
                             disabled={selectedKeys.length === 0}
-                            className="h-12 px-4 flex justify-center items-center font-medium bg-ash disabled:opacity-50 disabled:cursor-not-allowed text-text hover:bg-white hover:text-ink transition-colors">Clear
+                            className="h-12 px-4 flex justify-center items-center font-medium bg-ash disabled:opacity-50 disabled:cursor-not-allowed text-text hover:bg-white hover:text-ink transition-colors">{t('inputs.clear')}
                         </button>
 
                         {/* Composition Text */}
@@ -316,7 +318,7 @@ export function KeyComposer({ onSendKeyboardShortcut }: { onSendKeyboardShortcut
                                 selectedKeys.length > 0
                                     ? "bg-primary text-white hover:bg-blue-700 cursor-pointer"
                                     : "bg-ash text-text cursor-not-allowed opacity-50"
-                            }`}>Send
+                            }`}>{t('inputs.send')}
                         </button>
                     </>
                 )}
@@ -331,11 +333,12 @@ interface LeftButtonColumnProps {
 }
 
 export function LeftButtonColumn({ status, sendEncrypted }: LeftButtonColumnProps) {
+    const { t } = useTranslation();
     return (
         <div className="flex flex-col space-y-2">
             <div>
                 <MediaToggleButton
-                    title="Play / Pause media"
+                    title={t('inputs.playPauseMedia')}
                     onClick={() => {
                         keyboardHandler.sendControlCode(0x00cd, sendEncrypted);
                     }}
@@ -346,7 +349,7 @@ export function LeftButtonColumn({ status, sendEncrypted }: LeftButtonColumnProp
             </div>
             <div>
                 <MediaToggleButton
-                    title="Volume Up"
+                    title={t('inputs.volumeUp')}
                     onClick={() => {
                         keyboardHandler.sendControlCode(0x00e9, sendEncrypted);
                     }}
@@ -357,7 +360,7 @@ export function LeftButtonColumn({ status, sendEncrypted }: LeftButtonColumnProp
             </div>
             <div>
                 <MediaToggleButton
-                    title="Volume Down"
+                    title={t('inputs.volumeDown')}
                     onClick={() => {
                         keyboardHandler.sendControlCode(0x00ea, sendEncrypted);
                     }}
@@ -368,7 +371,7 @@ export function LeftButtonColumn({ status, sendEncrypted }: LeftButtonColumnProp
             </div>
             <div>
                 <MediaToggleButton
-                    title="Mute"
+                    title={t('inputs.mute')}
                     onClick={() => {
                         keyboardHandler.sendControlCode(0x00e2, sendEncrypted);
                     }}
@@ -379,7 +382,7 @@ export function LeftButtonColumn({ status, sendEncrypted }: LeftButtonColumnProp
             </div>
             <div>
                 <MediaToggleButton
-                    title="Next"
+                    title={t('inputs.next')}
                     onClick={() => {
                         keyboardHandler.sendControlCode(0x00b5, sendEncrypted);
                     }}
@@ -390,7 +393,7 @@ export function LeftButtonColumn({ status, sendEncrypted }: LeftButtonColumnProp
             </div>
             <div>
                 <MediaToggleButton
-                    title="Previous"
+                    title={t('inputs.previous')}
                     onClick={() => {
                         keyboardHandler.sendControlCode(0x00b6, sendEncrypted);
                     }}
@@ -401,7 +404,7 @@ export function LeftButtonColumn({ status, sendEncrypted }: LeftButtonColumnProp
             </div>
             <div>
                 <MediaToggleButton
-                    title="Press 'Power' button"
+                    title={t('inputs.power')}
                     Icon={PowerIcon}
                     onClick={() => keyboardHandler.sendControlCode(0x0030, sendEncrypted)}
                     expandDirection="right"
@@ -435,6 +438,7 @@ export function RightButtonColumn({
     sendEncrypted,
     sendKeyboardShortcut,
 }: RightButtonColumnProps) {
+    const { t } = useTranslation();
     const [isMenuOpen, setIsMenuOpen] = React.useState(false);
 
     function CaptureMouseButton() {
@@ -442,11 +446,11 @@ export function RightButtonColumn({
 
         return (
             <IconToggleButton
-                title="Enable / Disable mouse capture"
+                title={t('inputs.mouseCaptureToggle')}
                 toggled={captureMouse}
                 onClick={handleToggle}
                 Icon={CursorArrowRaysIcon}
-                hoverText="Enable / Disable mouse capture"
+                hoverText={t('inputs.mouseCaptureToggle')}
                 connectionStatus={status}
             />
         );
@@ -456,11 +460,11 @@ export function RightButtonColumn({
         const handleToggle = () => setCommandPassthrough((prev) => !prev);
         return (
             <IconToggleButton
-                title="Capture Shortcuts"
+                title={t('inputs.captureShortcuts')}
                 toggled={commandPassthrough}
                 onClick={handleToggle}
                 Icon={ArrowUpOnSquareStackIcon}
-                hoverText="Capture Shortcuts (e.g. Ctrl+V)"
+                hoverText={t('inputs.captureShortcutsHover')}
                 connectionStatus={status}
             />
         );
@@ -475,11 +479,11 @@ export function RightButtonColumn({
 
         return (
             <IconToggleButton
-                title="Start / Stop Mouse Jiggling"
+                title={t('inputs.mouseJiggle')}
                 toggled={jiggling}
                 onClick={handleToggle}
                 Icon={CursorArrowRippleIcon}
-                hoverText="Start / Stop Mouse Jiggling"
+                hoverText={t('inputs.mouseJiggle')}
                 connectionStatus={status}
             />
         );
@@ -489,11 +493,11 @@ export function RightButtonColumn({
         return (
             <div className="relative">
                 <IconToggleButton
-                    title="Shortcuts Menu"
+                    title={t('inputs.shortcutsMenu')}
                     toggled={isMenuOpen}
                     onClick={() => setIsMenuOpen((prev) => !prev)}
                     Icon={EllipsisVerticalIcon}
-                    hoverText="Shortcuts"
+                    hoverText={t('inputs.shortcutsHover')}
                     connectionStatus={status}
                 />
                 {isMenuOpen && (

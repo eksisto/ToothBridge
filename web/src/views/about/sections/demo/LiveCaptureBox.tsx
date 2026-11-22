@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 import Keyboard from '../../../../components/Keyboard/Keyboard';
 import KeyboardMouse from '../../../../components/inputComponents/keyboardMouse';
 import { ConnectionStatus } from '../../../../context/BLEContext';
@@ -42,6 +43,7 @@ const noopSendKeyboardShortcut = (_keys: string[]) => {};
 const noopSendMouseReport = (_leftClick: number, _rightClick: number, _scrollDelta?: number) => {};
 
 export default function LiveCaptureBox({ value, onValueChange, onCursorDelta, onRemoteClick, onMediaOverlay }: LiveCaptureBoxProps) {
+    const { t } = useTranslation();
     const {
         inputRef,
         ctrlPressed,
@@ -152,8 +154,8 @@ export default function LiveCaptureBox({ value, onValueChange, onCursorDelta, on
     return (
         <div className="flex-1 flex flex-col gap-2 min-w-0">
             <div className="flex items-center justify-between px-1 flex-shrink-0">
-                <span className="font-body text-sm md:text-base text-text font-medium">Your Computer</span>
-                <span className="font-body text-[10px] md:text-xs text-dust">Live Capture</span>
+                <span className="font-body text-sm md:text-base text-text font-medium">{t('about.demo.yourComputer')}</span>
+                <span className="font-body text-[10px] md:text-xs text-dust">{t('liveCapture.title')}</span>
             </div>
 
             {/* Size container: the capture pad's hint text (material-tailwind h5s, a fixed 24px on

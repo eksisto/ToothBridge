@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import type { ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Button, Typography } from "@material-tailwind/react";
 import ToothPaste from "../../assets/ToothPaste.png";
 import { useBreakpoint } from "../../services/useBreakpoint";
@@ -9,6 +10,8 @@ import {
     CheckCircleIcon
 } from "@heroicons/react/24/outline";
 
+// The tour steps hold translated JSX, so they're built inside the component
+// (rebuilding on language change) instead of as module-level constants.
 interface TourStep {
     title: ReactNode;
     description: ReactNode;
@@ -32,201 +35,203 @@ interface TourStep {
     gradientIntensity?: number;
 }
 
-// Shared step objects across all views
-const WELCOME_STEP: TourStep = {
-    title: (
-        <>
-            <div className="inline-flex items-center gap-1 mb-3">
-                <img src={ToothPaste} alt="ToothPaste" className="h-12 w-12 mr-4" />
-                <Typography type="h3" className="font-header">Welcome To ToothPaste</Typography>
-            </div>
-        </>
-    ),
-    description: (
-        <>
-            <div className="mb-6">
-                {/* "paragraph" isn't in material-tailwind's Typography `type` union (h1-h6|lead|p|small) —
-                    pre-existing usage, kept as-is rather than guessing the intended styling. */}
-                {/* @ts-expect-error */}
-                <Typography type="paragraph" className="font-body text-xl">
-                    A tool to quickly capture and send clipboard data across devices without compromising security.
-                </Typography>
-            </div>
-
-            <div className="flex mb-6 flex-col gap-5 text-lg">
-                <div className="flex gap-3">
-                    <LockClosedIcon className="h-6 w-6 text-primary font-bold" />
-                    <Typography className="text-lg">End-to-end encrypted communication</Typography>
+function buildStepsMap(t: (key: string) => string): Record<string, TourStep[]> {
+    // Shared step objects across all views
+    const WELCOME_STEP: TourStep = {
+        title: (
+            <>
+                <div className="inline-flex items-center gap-1 mb-3">
+                    <img src={ToothPaste} alt="ToothPaste" className="h-12 w-12 mr-4" />
+                    <Typography type="h3" className="font-header">{t('quickStart.welcomeTitle')}</Typography>
                 </div>
-                <div className="flex gap-3">
-                    <WifiIcon className="h-6 w-6 text-primary font-bold" />
-                    <Typography className="text-lg">Real-time keyboard and mouse capture</Typography>
+            </>
+        ),
+        description: (
+            <>
+                <div className="mb-6">
+                    {/* "paragraph" isn't in material-tailwind's Typography `type` union (h1-h6|lead|p|small) —
+                        pre-existing usage, kept as-is rather than guessing the intended styling. */}
+                    {/* @ts-expect-error */}
+                    <Typography type="paragraph" className="font-body text-xl">
+                        {t('quickStart.welcomeDesc')}
+                    </Typography>
                 </div>
-                <div className="flex gap-3">
-                    <CheckCircleIcon className="h-6 w-6 text-primary font-bold" />
-                    <Typography className="text-lg">Easy device pairing and management</Typography>
+
+                <div className="flex mb-6 flex-col gap-5 text-lg">
+                    <div className="flex gap-3">
+                        <LockClosedIcon className="h-6 w-6 text-primary font-bold" />
+                        <Typography className="text-lg">{t('quickStart.featureE2E')}</Typography>
+                    </div>
+                    <div className="flex gap-3">
+                        <WifiIcon className="h-6 w-6 text-primary font-bold" />
+                        <Typography className="text-lg">{t('quickStart.featureCapture')}</Typography>
+                    </div>
+                    <div className="flex gap-3">
+                        <CheckCircleIcon className="h-6 w-6 text-primary font-bold" />
+                        <Typography className="text-lg">{t('quickStart.featurePairing')}</Typography>
+                    </div>
                 </div>
-            </div>
-        </>
-    ),
-    targetSelectorSmall: null,
-    targetSelectorLarge: null,
-    enabledOnMobile: true,
-    enabledOnDesktop: true,
-    // Small screen (< xl)
-    gridColumnSmall: 1,
-    gridRowSmall: 6,
-    columnSpanSmall: 10,
-    rowSpanSmall: 3,
-    // Large screen (>= xl)
-    gridColumn: 4,
-    gridRow: 5,
-    columnSpan: 4,
-    rowSpan: 3,
-    spotlightRadius: 100,
-    spotlightGridColumn: 5,
-    spotlightGridRow: 6,
-    gradientIntensity: 0.8,
-};
+            </>
+        ),
+        targetSelectorSmall: null,
+        targetSelectorLarge: null,
+        enabledOnMobile: true,
+        enabledOnDesktop: true,
+        // Small screen (< xl)
+        gridColumnSmall: 1,
+        gridRowSmall: 6,
+        columnSpanSmall: 10,
+        rowSpanSmall: 3,
+        // Large screen (>= xl)
+        gridColumn: 4,
+        gridRow: 5,
+        columnSpan: 4,
+        rowSpan: 3,
+        spotlightRadius: 100,
+        spotlightGridColumn: 5,
+        spotlightGridRow: 6,
+        gradientIntensity: 0.8,
+    };
 
-const NAV_MENU_STEP: TourStep = {
-    title: 'Navigation Menu',
-    description: 'Toggle the menu to switch between Live Capture, Bulk Send, and other features.',
-    targetSelectorSmall: '#navbar',
-    targetSelectorLarge: '#navbar',
-    enabledOnMobile: true,
-    enabledOnDesktop: true,
-    // Small screen (< xl)
-    gridColumnSmall: 1,
-    gridRowSmall: 2,
-    columnSpanSmall: 10,
-    rowSpanSmall: 1,
-    // Large screen (>= xl)
-    gridColumn: 4,
-    gridRow: 2,
-    columnSpan: 3,
-    rowSpan: 1,
-};
+    const NAV_MENU_STEP: TourStep = {
+        title: t('quickStart.navMenuTitle'),
+        description: t('quickStart.navMenuDesc'),
+        targetSelectorSmall: '#navbar',
+        targetSelectorLarge: '#navbar',
+        enabledOnMobile: true,
+        enabledOnDesktop: true,
+        // Small screen (< xl)
+        gridColumnSmall: 1,
+        gridRowSmall: 2,
+        columnSpanSmall: 10,
+        rowSpanSmall: 1,
+        // Large screen (>= xl)
+        gridColumn: 4,
+        gridRow: 2,
+        columnSpan: 3,
+        rowSpan: 1,
+    };
 
-const CONNECTION_STATUS_STEP: TourStep = {
-    title: (<><Typography type="h4" className="font-header">Connect Button</Typography></>),
-    description: (
-        <>
-            <div className="mb-4">
-                <Typography className="text-xl font-body">Click to connect to a ToothPaste device via BLE.</Typography>
-            </div>
-            <div className="border border-2 border-ash mb-4"></div>
-            <div className="">
-                <Typography className="text-lg font-body mb-2">Different border colors indicate connection status:</Typography>
-                <ul className="list-disc list-inside space-y-1 text-sm">
-                    <Typography className="font-body"><span className="text-primary font-body font-semibold">Green</span> - Connected</Typography>
-                    <Typography className="font-body"><span className="text-orange font-body font-semibold">Orange</span> - Connected, Not Paired</Typography>
-                    <Typography className="font-body"><span className="text-secondary font-body font-semibold">Red</span> - Disconnected</Typography>
-                </ul>
-            </div>
-            <br/>
-            <Typography className="text-lg font-body font-extralight">Once connected, <span className="font-semibold">hold this button </span>to rename the connected device.</Typography>
+    const CONNECTION_STATUS_STEP: TourStep = {
+        title: (<><Typography type="h4" className="font-header">{t('quickStart.connectTitle')}</Typography></>),
+        description: (
+            <>
+                <div className="mb-4">
+                    <Typography className="text-xl font-body">{t('quickStart.connectDesc1')}</Typography>
+                </div>
+                <div className="border border-2 border-ash mb-4"></div>
+                <div className="">
+                    <Typography className="text-lg font-body mb-2">{t('quickStart.connectDescColors')}</Typography>
+                    <ul className="list-disc list-inside space-y-1 text-sm">
+                        <Typography className="font-body"><span className="text-primary font-body font-semibold">{t('quickStart.colorGreen')}</span> - {t('quickStart.statusConnected')}</Typography>
+                        <Typography className="font-body"><span className="text-orange font-body font-semibold">{t('quickStart.colorOrange')}</span> - {t('quickStart.statusConnectedNotPaired')}</Typography>
+                        <Typography className="font-body"><span className="text-secondary font-body font-semibold">{t('quickStart.colorRed')}</span> - {t('quickStart.statusDisconnected')}</Typography>
+                    </ul>
+                </div>
+                <br/>
+                <Typography className="text-lg font-body font-extralight">{t('quickStart.connectDescHoldPrefix')}<span className="font-semibold">{t('quickStart.connectDescHoldBold')}</span>{t('quickStart.connectDescHoldSuffix')}</Typography>
 
-        </>
-    ),
-    targetSelectorSmall: '#navbar-toggle',
-    targetSelectorLarge: '#connection-button',
-    enabledOnMobile: true,
-    enabledOnDesktop: true,
-    // Small screen (< xl)
-    gridColumnSmall: 1,
-    gridRowSmall: 2,
-    columnSpanSmall: 10,
-    rowSpanSmall: 1,
-    // Large screen (>= xl)
-    gridColumn: 8,
-    gridRow: 2,
-    columnSpan: 3,
-    rowSpan: 1,
-};
+            </>
+        ),
+        targetSelectorSmall: '#navbar-toggle',
+        targetSelectorLarge: '#connection-button',
+        enabledOnMobile: true,
+        enabledOnDesktop: true,
+        // Small screen (< xl)
+        gridColumnSmall: 1,
+        gridRowSmall: 2,
+        columnSpanSmall: 10,
+        rowSpanSmall: 1,
+        // Large screen (>= xl)
+        gridColumn: 8,
+        gridRow: 2,
+        columnSpan: 3,
+        rowSpan: 1,
+    };
 
-const stepsMap: Record<string, TourStep[]> = {
-    live: [
-        WELCOME_STEP,
-        { ...NAV_MENU_STEP, spotlightRadius: 400, spotlightGridColumn: 5.5, spotlightGridRow: 1, gradientIntensity: 0.7 },
-        {
-            title: 'Live Capture',
-            description: 'Capture keyboard and mouse input in real-time. Type in the input area to capture commands.',
-            targetSelectorSmall: '#live-capture-input',
-            targetSelectorLarge: '#live-capture-input',
-            enabledOnMobile: true,
-            enabledOnDesktop: true,
-            // Small screen (< xl)
-            gridColumnSmall: 1,
-            gridRowSmall: 6,
-            columnSpanSmall: 10,
-            rowSpanSmall: 1,
-            // Large screen (>= xl)
-            gridColumn: 4,
-            gridRow: 1,
-            columnSpan: 3,
-            rowSpan: 1,
-            spotlightRadius: 1000,
-            spotlightGridColumn: 5.5,
-            spotlightGridRow: 6,
-            gradientIntensity: 0.8,
-        },
-        {
-            title: 'Keyboard Preview',
-            description: 'If you need some more stimulation while you type.',
-            targetSelectorSmall: '#keyboard-container',
-            targetSelectorLarge: '#keyboard-container',
-            enabledOnMobile: false,
-            enabledOnDesktop: true,
-            // Small screen (< xl)
-            gridColumnSmall: 1,
-            gridRowSmall: 7,
-            columnSpanSmall: 10,
-            rowSpanSmall: 1,
-            // Large screen (>= xl)
-            gridColumn: 1,
-            gridRow: 3,
-            columnSpan: 2,
-            rowSpan: 1,
-            spotlightRadius: 500,
-            spotlightGridColumn: 1,
-            spotlightGridRow: 2,
-            gradientIntensity: 0.85,
-        },
-        { ...CONNECTION_STATUS_STEP, spotlightRadius: 300, spotlightGridColumn: 10, spotlightGridRow: 1, gradientIntensity: 0.7 },
-    ],
-    paste: [
-        WELCOME_STEP,
-        { ...NAV_MENU_STEP, spotlightRadius: 800, spotlightGridColumn: 5.5, spotlightGridRow: 1, gradientIntensity: 0.7 },
-        {
-            title: 'Bulk Send',
-            description: 'Send clipboard data directly from your clipboard to your paired device. Paste or type content here to send it securely.',
-            targetSelectorSmall: '#bulk-send-container',
-            targetSelectorLarge: '#bulk-send-container',
-            enabledOnMobile: true,
-            enabledOnDesktop: true,
-            gridColumnSmall: 1,
-            gridRowSmall: 6,
-            columnSpanSmall: 10,
-            rowSpanSmall: 1,
-            // Large screen (>= xl)
-            gridColumn: 5,
-            gridRow: 9,
-            columnSpan: 2,
-            rowSpan: 1,
-            spotlightRadius: 1000,
-            spotlightGridColumn: 5.8,
-            spotlightGridRow: 10,
-            gradientIntensity: 0.8,
-        },
-        { ...CONNECTION_STATUS_STEP, spotlightRadius: 300, spotlightGridColumn: 10, spotlightGridRow: 1, gradientIntensity: 0.7 },
-    ],
-    about: [
-        WELCOME_STEP,
-        { ...NAV_MENU_STEP, spotlightRadius: 120, spotlightGridColumn: 5, spotlightGridRow: 1, gradientIntensity: 0.6 },
-        { ...CONNECTION_STATUS_STEP, spotlightRadius: 150, spotlightGridColumn: 9, spotlightGridRow: 2, gradientIntensity: 0.7 },
-    ],
-};
+    return {
+        live: [
+            WELCOME_STEP,
+            { ...NAV_MENU_STEP, spotlightRadius: 400, spotlightGridColumn: 5.5, spotlightGridRow: 1, gradientIntensity: 0.7 },
+            {
+                title: t('liveCapture.title'),
+                description: t('quickStart.liveCaptureDesc'),
+                targetSelectorSmall: '#live-capture-input',
+                targetSelectorLarge: '#live-capture-input',
+                enabledOnMobile: true,
+                enabledOnDesktop: true,
+                // Small screen (< xl)
+                gridColumnSmall: 1,
+                gridRowSmall: 6,
+                columnSpanSmall: 10,
+                rowSpanSmall: 1,
+                // Large screen (>= xl)
+                gridColumn: 4,
+                gridRow: 1,
+                columnSpan: 3,
+                rowSpan: 1,
+                spotlightRadius: 1000,
+                spotlightGridColumn: 5.5,
+                spotlightGridRow: 6,
+                gradientIntensity: 0.8,
+            },
+            {
+                title: t('quickStart.keyboardPreviewTitle'),
+                description: t('quickStart.keyboardPreviewDesc'),
+                targetSelectorSmall: '#keyboard-container',
+                targetSelectorLarge: '#keyboard-container',
+                enabledOnMobile: false,
+                enabledOnDesktop: true,
+                // Small screen (< xl)
+                gridColumnSmall: 1,
+                gridRowSmall: 7,
+                columnSpanSmall: 10,
+                rowSpanSmall: 1,
+                // Large screen (>= xl)
+                gridColumn: 1,
+                gridRow: 3,
+                columnSpan: 2,
+                rowSpan: 1,
+                spotlightRadius: 500,
+                spotlightGridColumn: 1,
+                spotlightGridRow: 2,
+                gradientIntensity: 0.85,
+            },
+            { ...CONNECTION_STATUS_STEP, spotlightRadius: 300, spotlightGridColumn: 10, spotlightGridRow: 1, gradientIntensity: 0.7 },
+        ],
+        paste: [
+            WELCOME_STEP,
+            { ...NAV_MENU_STEP, spotlightRadius: 800, spotlightGridColumn: 5.5, spotlightGridRow: 1, gradientIntensity: 0.7 },
+            {
+                title: t('quickStart.bulkSendTitle'),
+                description: t('quickStart.bulkSendDesc'),
+                targetSelectorSmall: '#bulk-send-container',
+                targetSelectorLarge: '#bulk-send-container',
+                enabledOnMobile: true,
+                enabledOnDesktop: true,
+                gridColumnSmall: 1,
+                gridRowSmall: 6,
+                columnSpanSmall: 10,
+                rowSpanSmall: 1,
+                // Large screen (>= xl)
+                gridColumn: 5,
+                gridRow: 9,
+                columnSpan: 2,
+                rowSpan: 1,
+                spotlightRadius: 1000,
+                spotlightGridColumn: 5.8,
+                spotlightGridRow: 10,
+                gradientIntensity: 0.8,
+            },
+            { ...CONNECTION_STATUS_STEP, spotlightRadius: 300, spotlightGridColumn: 10, spotlightGridRow: 1, gradientIntensity: 0.7 },
+        ],
+        about: [
+            WELCOME_STEP,
+            { ...NAV_MENU_STEP, spotlightRadius: 120, spotlightGridColumn: 5, spotlightGridRow: 1, gradientIntensity: 0.6 },
+            { ...CONNECTION_STATUS_STEP, spotlightRadius: 150, spotlightGridColumn: 9, spotlightGridRow: 2, gradientIntensity: 0.7 },
+        ],
+    };
+}
 
 function Spotlight({ target, padding = 10 }: { target: Element | null; padding?: number }) {
     if (!target) return null;
@@ -254,10 +259,12 @@ interface QuickStartOverlayProps {
 }
 
 export default function QuickStartOverlay({ onChangeOverlay, activeView = 'live' }: QuickStartOverlayProps) {
+    const { t } = useTranslation();
     const [currentStep, setCurrentStep] = useState(0);
     const [targetElement, setTargetElement] = useState<Element | null>(null);
     const { breakpoints, width } = useBreakpoint();
 
+    const stepsMap = useMemo(() => buildStepsMap(t), [t]);
     const allSteps = stepsMap[activeView] || stepsMap.live;
     const isLargeScreen = width > breakpoints.xl;
 
@@ -419,21 +426,21 @@ export default function QuickStartOverlay({ onChangeOverlay, activeView = 'live'
                             onClick={handleSkip}
                             className="flex-1 min-w-fit h-10 bg-ash border-ash text-text font-header normal-case"
                         >
-                            Skip
+                            {t('quickStart.skip')}
                         </Button>
                         {currentStep > 0 && (
                             <Button
                                 onClick={handlePrevious}
                                 className="flex-1 min-w-fit h-10 bg-orange border-ash text-text font-header normal-case"
                             >
-                                Previous
+                                {t('quickStart.previous')}
                             </Button>
                         )}
                         <Button
                             onClick={handleNext}
                             className="flex-1 min-w-fit h-10 bg-primary text-text font-header normal-case"
                         >
-                            {isLastStep ? 'Done' : 'Next'}
+                            {isLastStep ? t('quickStart.done') : t('quickStart.next')}
                         </Button>
                     </div>
                 </div>
