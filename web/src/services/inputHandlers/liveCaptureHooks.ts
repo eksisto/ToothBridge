@@ -209,6 +209,9 @@ export function useInputController() {
                 return true;
 
             default:
+                // Printable characters belong to the text buffer, not the
+                // keycode path (sendKeyCode accepts one-char strings too)
+                if (e.key.length === 1) return false;
                 return (keyboardHandler.sendKeyCode(e.key, [], sendEncrypted));
         }
     }

@@ -50,7 +50,7 @@
 | `src/context/ECDHContext.tsx` | ECDH P-256 密钥对、公钥压缩/解压、HKDF 派生 AES 密钥、加解密、完整握手 |
 | `src/context/DuckyscriptContext.tsx` | 脚本文件管理，数据来自 DuckyscriptService |
 | `src/services/packetService/` | ToothPacket 构造（`packetFunctions.ts`）、生产者-消费者队列（`PacketQueue.ts`） |
-| `src/services/inputHandlers/` | 键盘鼠标事件转 HID 包（`HIDMap`、`keyboardHandler`、`mouseHandler`）、实时输入 hooks（`liveCaptureHooks.ts`） |
+| `src/services/inputHandlers/` | 键盘鼠标事件转 HID 包（`HIDMap`、`keyboardHandler`、`mouseHandler`）、屏上键盘键位解析（`screenKeyboard.ts`）、实时输入 hooks（`liveCaptureHooks.ts`） |
 | `src/services/localSecurity/` | `EncryptedStorage.ts`（IndexedDB 加密）、`AuthStateManager.ts`（认证状态机） |
 | `src/services/duckyscript/` | Duckyscript 解析器与脚本存储 |
 | `src/components/overlays/` | 配对（ECDHOverlay）、固件更新（UpdateOverlay）、引导（QuickStartOverlay）、认证（AuthenticationOverlay，由 Navbar 挂载） |
@@ -65,6 +65,7 @@
 - IME 组合期间的事件被过滤（compositionStart / compositionEnd），避免自动纠错产生幽灵输入。
 - 实时捕获输入框用 `type="password"`，移动端会弹系统安全键盘，属设计内行为。
 - 发送统一走 `BLEContext.sendEncrypted`：生产者加密入队，消费者 BLE 写出（PacketQueue）。
+- 屏上键盘上的按键可直接点击/触摸输入：`services/inputHandlers/screenKeyboard.ts` 把键位解析为 `KEYBOARD_KEYCODE` 包（可打印字符走 ASCII + 固件 US 布局，特殊键与小键盘符号走 `HIDMap`）。小键盘数字与小数点按顶排字符发送：keypad 区数字的解读取决于主机侧 NumLock 状态，无实体小键盘的主机（手机等）默认 NumLock 关，会把它当导航键。Shift 折进字符本身；Ctrl/Alt/Shift/Meta 点击后锁定，随下一次按键一起发送一次后自动解锁。连接状态不是 `ready` 时按键不发送。
 
 ## 本地加密存储
 

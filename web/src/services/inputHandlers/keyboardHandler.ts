@@ -35,9 +35,14 @@ export const keyboardHandler = {
         const keypressCode = typeof keypress === 'string' ? keypress.charCodeAt(0) : keypress;
         keycode[5] = keypressCode;
 
+        // A bare printable character is valid even without a HIDMap entry:
+        // the firmware maps the ASCII byte through its keyboard layout
+        const isAsciiCharacter =
+            typeof key === 'string' && key.length === 1 && key.charCodeAt(0) <= 0x7f;
+
         // Only send if we have valid data
         const hasModifier = Array.isArray(modifiers) && modifiers.length > 0;
-        if (hasModifier || HIDMap[key]) {
+        if (hasModifier || HIDMap[key] !== undefined || isAsciiCharacter) {
             const keyCodePacket = createKeyCodePacket(keycode);
             sendEncrypted(keyCodePacket);
             return true;

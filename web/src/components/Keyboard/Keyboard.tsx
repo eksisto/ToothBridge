@@ -2,7 +2,14 @@ import { useEffect, useState, useRef } from "react";
 import type { RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@material-tailwind/react";
-import type { ConnectionStatus } from "../../context/BLEContext";
+import { ConnectionStatus } from "../../context/BLEContext";
+import { keyboardHandler } from "../../services/inputHandlers/keyboardHandler";
+import type { SendEncrypted } from "../../services/inputHandlers/mouseHandler";
+import {
+    SCREEN_MODIFIER_BY_EVENT_CODE,
+    screenKeyToKeyPress,
+} from "../../services/inputHandlers/screenKeyboard";
+import type { ScreenModifier } from "../../services/inputHandlers/screenKeyboard";
 
 interface KeyDef {
     eventCode: string;
@@ -127,6 +134,14 @@ const keyLabelMap: Record<string, string> = {};
     });
 });
 
+// History labels for latched modifiers, matching the labels drawn on the keys
+const MODIFIER_LABELS: Record<ScreenModifier, string> = {
+    Control: "CTRL",
+    Shift: "SHIFT",
+    Alt: "ALT",
+    Meta: "WIN",
+};
+
 const MAX_HISTORY_LENGTH = 23;
 const HISTORY_DURATION = 3000;
 const COMBO_COOLDOWN = 200; // minimum ms before logging same combo again
@@ -137,14 +152,84 @@ interface HistoryEntry {
     id: number;
 }
 
+interface ScreenKeyProps {
+    eventCode: string;
+    label: string;
+    width?: string;
+    extraClassName?: string;
+    // Highlighted because the physical key is down or the modifier is latched
+    active: boolean;
+    // Modifier keys latch instead of firing on their own
+    toggle: boolean;
+    latched: boolean;
+    background: string;
+    disabled: boolean;
+    onPress: (eventCode: string) => void;
+}
+
+function ScreenKey({
+    eventCode,
+    label,
+    width = "w-12",
+    extraClassName = "",
+    active,
+    toggle,
+    latched,
+    background,
+    disabled,
+    onPress,
+}: ScreenKeyProps) {
+    const [pressed, setPressed] = useState(false);
+
+    const activate = () => {
+        if (!disabled) onPress(eventCode);
+    };
+
+    return (
+        <button
+            type="button"
+            aria-label={label}
+            aria-pressed={toggle ? latched : undefined}
+            aria-disabled={disabled}
+            onPointerDown={(e) => {
+                if (disabled || e.button !== 0) return;
+                // Cancelling the default keeps focus in the hidden capture
+                // input, so physical typing and mouse capture keep working
+                e.preventDefault();
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                setPressed(true);
+                activate();
+            }}
+            onPointerUp={() => setPressed(false)}
+            onPointerCancel={() => setPressed(false)}
+            onPointerLeave={() => setPressed(false)}
+            onLostPointerCapture={() => setPressed(false)}
+            onClick={(e) => {
+                // Pointer presses fire on pointerdown; this path is only for
+                // keyboard / assistive activation, which has no pointer detail
+                if (e.detail === 0) activate();
+            }}
+            className={`${width} h-12 mx-1 p-0 border-2 border-ash flex items-center justify-center text-lg rounded-lg select-none touch-none ${
+                extraClassName
+            } ${pressed || active ? background : "bg-background"} ${
+                disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer"
+            }`}
+        >
+            {label}
+        </button>
+    );
+}
+
 interface KeyboardProps {
     listenerRef: RefObject<HTMLElement | null>;
     deviceStatus: ConnectionStatus;
     // Whether to show the "Keyboard" button that toggles the on-screen keyboard layout.
     showKeyboardToggle?: boolean;
+    // Optional so the About demo can render the keyboard without a transport
+    sendEncrypted?: SendEncrypted;
 }
 
-const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true }: KeyboardProps) => {
+const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true, sendEncrypted }: KeyboardProps) => {
     const { t } = useTranslation();
     const [activeKeys, setActiveKeys] = useState<Set<string>>(new Set());
     const [history, setHistory] = useState<HistoryEntry[]>([]);
@@ -158,6 +243,74 @@ const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true }: Keyb
     const activeKeysRef = useRef<Set<string>>(new Set());
     const keyPressTimestamps = useRef<Record<string, number>>({});
     const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    // Modifiers clicked on the on-screen keyboard. They stay latched until the
+    // next key is sent (or the modifier is clicked again), because the
+    // protocol sends press+release in one report and cannot hold a key down.
+    const [latchedModifiers, setLatchedModifiers] = useState<Set<ScreenModifier>>(new Set());
+    const latchedModifiersRef = useRef<Set<ScreenModifier>>(new Set());
+    const historyIdRef = useRef(0);
+
+    const canSend = deviceStatus === ConnectionStatus.ready && !!sendEncrypted;
+
+    const pushHistoryEntry = (key: string) => {
+        const id = ++historyIdRef.current;
+        setHistory((prev) => [...prev, { key, id }].slice(-MAX_HISTORY_LENGTH));
+        timeoutsRef.current[id] = setTimeout(() => {
+            setHistory((prev) => prev.filter((entry) => entry.id !== id));
+            delete timeoutsRef.current[id];
+        }, HISTORY_DURATION);
+    };
+
+    const updateLatchedModifiers = (next: Set<ScreenModifier>) => {
+        latchedModifiersRef.current = next;
+        setLatchedModifiers(next);
+    };
+
+    const toggleModifier = (modifier: ScreenModifier) => {
+        const next = new Set(latchedModifiersRef.current);
+        if (next.has(modifier)) next.delete(modifier);
+        else next.add(modifier);
+        updateLatchedModifiers(next);
+    };
+
+    const handleScreenKeyPress = (eventCode: string) => {
+        if (!canSend || !sendEncrypted) return;
+
+        const modifier = SCREEN_MODIFIER_BY_EVENT_CODE[eventCode];
+        if (modifier) {
+            toggleModifier(modifier);
+            return;
+        }
+
+        const modifiers = latchedModifiersRef.current;
+        const keyPress = screenKeyToKeyPress(eventCode, modifiers);
+        if (!keyPress) return;
+
+        keyboardHandler.sendKeyCode(keyPress.key, keyPress.modifiers, sendEncrypted);
+
+        const combo = [
+            ...[...modifiers].map((m) => MODIFIER_LABELS[m]),
+            keyLabelMap[eventCode] ?? eventCode,
+        ]
+            .sort()
+            .join("+");
+        pushHistoryEntry(combo);
+
+        // One modifier applies to exactly one following key, matching the
+        // KeyComposer's behavior and making the latched state easy to escape
+        if (modifiers.size > 0) {
+            updateLatchedModifiers(new Set());
+        }
+    };
+
+    // Drop latched modifiers when the keyboard hides or the link is lost,
+    // otherwise they would silently change the next input
+    useEffect(() => {
+        if (!showKeyboard || deviceStatus !== ConnectionStatus.ready) {
+            updateLatchedModifiers(new Set());
+        }
+    }, [showKeyboard, deviceStatus]);
 
     useEffect(() => {
         switch (deviceStatus) {
@@ -221,10 +374,6 @@ const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true }: Keyb
                 const updated = new Set(prevKeys);
                 updated.add(key);
 
-                if(e.getModifierState("CapsLock")) {
-                    updated.add("CapsLock");
-                }
-
                 activeKeysRef.current = new Set(updated);
                 return updated;
             });
@@ -264,15 +413,7 @@ const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true }: Keyb
                 // If COMBO_COOLDOWN has elapsed, log this as a new combo event
                 if (now - lastLogged >= COMBO_COOLDOWN) {
                     comboTimestamps.current[sortedCombo] = now;
-
-                    const newEntry = { key: sortedCombo, id: now };
-                    setHistory((prev) => [...prev, newEntry].slice(-MAX_HISTORY_LENGTH));
-
-                    const id = newEntry.id;
-                    timeoutsRef.current[id] = setTimeout(() => {
-                        setHistory((prev) => prev.filter((entry) => entry.id !== id));
-                        delete timeoutsRef.current[id];
-                    }, HISTORY_DURATION);
+                    pushHistoryEntry(sortedCombo);
                 }
             }, DEBOUNCE_DURATION);
         };
@@ -300,15 +441,7 @@ const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true }: Keyb
 
                 if (now - (comboTimestamps.current[sortedCombo] || 0) >= COMBO_COOLDOWN) {
                     comboTimestamps.current[sortedCombo] = now;
-
-                    const newEntry = { key: sortedCombo, id: now };
-                    setHistory((prev) => [...prev, newEntry].slice(-MAX_HISTORY_LENGTH));
-
-                    const id = newEntry.id;
-                    timeoutsRef.current[id] = setTimeout(() => {
-                        setHistory((prev) => prev.filter((entry) => entry.id !== id));
-                        delete timeoutsRef.current[id];
-                    }, HISTORY_DURATION);
+                    pushHistoryEntry(sortedCombo);
                 }
             }
 
@@ -316,11 +449,12 @@ const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true }: Keyb
             setActiveKeys((prevKeys) => {
                 const updated = new Set(prevKeys);
 
-                // If the keyUp event is for CapsLock, we need to check if it's still active before removing it
-                if(!(key === "CapsLock" && e.getModifierState("CapsLock"))) {
-                    updated.delete(key);
-                }
-                
+                // CapsLock is not special-cased: mirroring the OS lock state
+                // from key events desyncs (the state at startup is unknown,
+                // and keyup reporting of the lock state is unreliable), so it
+                // highlights while held like every other key
+                updated.delete(key);
+
                 activeKeysRef.current = new Set(updated); // keep ref in sync
                 return updated;
             });
@@ -335,26 +469,33 @@ const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true }: Keyb
         node.addEventListener("keyup", handleKeyUp);
 
 
-        // Clear all keydown events if the window is no longer in focus
-        window.addEventListener("blur", () => {
+        // Clear all held keys and latched modifiers when focus leaves the page
+        const clearInputState = () => {
             activeKeysRef.current = new Set();
             setActiveKeys(new Set());
+            updateLatchedModifiers(new Set());
+        };
+
+        const handleWindowBlur = () => {
+            clearInputState();
             console.log("Window blurred — keys cleared");
-        });
+        };
 
-
-        // Clear all keydown events if the document is no longer in focus
-        document.addEventListener("visibilitychange", () => {
+        const handleVisibilityChange = () => {
             if (document.visibilityState === "hidden") {
-                activeKeysRef.current = new Set();
-                setActiveKeys(new Set());
+                clearInputState();
                 console.log("Tab hidden — keys cleared");
             }
-        });
+        };
+
+        window.addEventListener("blur", handleWindowBlur);
+        document.addEventListener("visibilitychange", handleVisibilityChange);
 
         return () => {
             node.removeEventListener("keydown", handleKeyDown);
             node.removeEventListener("keyup", handleKeyUp);
+            window.removeEventListener("blur", handleWindowBlur);
+            document.removeEventListener("visibilitychange", handleVisibilityChange);
             Object.values(timeoutsRef.current).forEach(clearTimeout);
             if (debounceTimer.current) clearTimeout(debounceTimer.current);
         };
@@ -363,6 +504,32 @@ const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true }: Keyb
 
 
     const isKeyActive = (eventCode: string) => activeKeys.has(eventCode);
+
+    const isModifierLatched = (eventCode: string) => {
+        const modifier = SCREEN_MODIFIER_BY_EVENT_CODE[eventCode];
+        return modifier ? latchedModifiers.has(modifier) : false;
+    };
+
+    const renderKey = (
+        eventCode: string,
+        label: string,
+        width?: string,
+        extraClassName = ""
+    ) => (
+        <ScreenKey
+            key={eventCode}
+            eventCode={eventCode}
+            label={label}
+            width={width}
+            extraClassName={extraClassName}
+            active={isKeyActive(eventCode) || isModifierLatched(eventCode)}
+            toggle={SCREEN_MODIFIER_BY_EVENT_CODE[eventCode] !== undefined}
+            latched={isModifierLatched(eventCode)}
+            background={backgroundColor}
+            disabled={!canSend}
+            onPress={handleScreenKeyPress}
+        />
+    );
 
     return (
         <div id="keyboard-container" className="bg-transparent text-white flex flex-col w-full items-center justify-center">
@@ -374,18 +541,9 @@ const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true }: Keyb
                 <div className="flex flex-col space-y-2">
                     {keys.map((row, rowIndex) => (
                         <div key={rowIndex} className="flex justify-center">
-                            {row.map(({ eventCode, width, label }) => (
-                                <div
-                                    key={eventCode}
-                                    className={`${
-                                        width ?? "w-12"
-                                    } h-12 mx-1 border-2 border-ash flex items-center justify-center text-lg rounded-lg ${
-                                        rowIndex === 0 ? "mb-5" : ""
-                                    } ${isKeyActive(eventCode) ? backgroundColor : "bg-background"}`}
-                                >
-                                    {label}
-                                </div>
-                            ))}
+                            {row.map(({ eventCode, width, label }) =>
+                                renderKey(eventCode, label, width, rowIndex === 0 ? "mb-5" : "")
+                            )}
                         </div>
                     ))}
                 </div>
@@ -394,18 +552,7 @@ const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true }: Keyb
                 <div className="flex flex-col space-y-2 hidden lg:block">
                     {clusterKeys.map((row, rowIndex) => (
                         <div key={rowIndex} className="flex justify-center">
-                            {row.map(({ eventCode, width, label }) => (
-                                <div
-                                    key={eventCode}
-                                    className={`${
-                                        width ?? "w-12"
-                                    } h-12 mx-1 border-2 border-ash flex items-center justify-center text-lg rounded-lg ${
-                                        isKeyActive(eventCode) ? backgroundColor : "bg-background"
-                                    }`}
-                                >
-                                    {label}
-                                </div>
-                            ))}
+                            {row.map(({ eventCode, width, label }) => renderKey(eventCode, label, width))}
                         </div>
                     ))}
                 </div>
@@ -414,18 +561,7 @@ const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true }: Keyb
                 <div className="flex flex-col space-y-2 hidden xl:block">
                     {numpadKeys.map((row, rowIndex) => (
                         <div key={rowIndex} className="flex justify-center">
-                            {row.map(({ eventCode, width, label }) => (
-                                <div
-                                    key={eventCode}
-                                    className={`${
-                                        width ?? "w-12"
-                                    } h-12 mx-1 border-2 border-ash flex items-center justify-center text-lg rounded-lg ${
-                                        isKeyActive(eventCode) ? backgroundColor : "bg-background"
-                                    }`}
-                                >
-                                    {label}
-                                </div>
-                            ))}
+                            {row.map(({ eventCode, width, label }) => renderKey(eventCode, label, width))}
                         </div>
                     ))}
                 </div>
