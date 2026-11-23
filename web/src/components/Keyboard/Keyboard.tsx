@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from "react";
 import type { RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { Button } from "@material-tailwind/react";
+import { CommandLineIcon, ChevronDownIcon, ChevronUpIcon } from "@heroicons/react/24/outline";
 import { ConnectionStatus } from "../../context/BLEContext";
 import { keyboardHandler } from "../../services/inputHandlers/keyboardHandler";
 import type { SendEncrypted } from "../../services/inputHandlers/mouseHandler";
@@ -209,10 +209,10 @@ function ScreenKey({
                 // keyboard / assistive activation, which has no pointer detail
                 if (e.detail === 0) activate();
             }}
-            className={`${width} h-12 mx-1 p-0 border-2 border-ash flex items-center justify-center text-lg rounded-lg select-none touch-none ${
+            className={`${width} h-12 mx-1 p-0 rounded-md border flex items-center justify-center text-[13px] font-medium tracking-wide select-none touch-none transition-colors duration-100 shadow-[inset_0_-2px_0_rgba(0,0,0,0.35)] ${
                 extraClassName
-            } ${pressed || active ? background : "bg-background"} ${
-                disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer"
+            } ${pressed || active ? `${background} border-transparent text-white` : "bg-background hover:border-graphite hover:bg-ash/30"} ${
+                disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"
             }`}
         >
             {label}
@@ -338,14 +338,17 @@ const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true, sendEn
         const handleToggle = () => setShowKeyboard((prev) => !prev);
 
         return (
-            <Button
-                variant="outline"
+            <button
                 onClick={handleToggle}
-                className={`hidden lg:block p-3 border border-dust text-text hover:bg-white hover:text-ink
-                    ${showKeyboard ? "bg-white text-ink" : "bg-ink "}`}
+                aria-expanded={showKeyboard}
+                className={`flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer
+                    ${showKeyboard
+                        ? "border-primary/50 text-primary bg-primary/10"
+                        : "border-ash text-dust hover:text-text hover:bg-ash/60"}`}
             >
-                {t('liveCapture.keyboardToggle')}
-            </Button>
+                {showKeyboard ? t('liveCapture.keyboardHide') : t('liveCapture.keyboardShow')}
+                {showKeyboard ? <ChevronUpIcon className="h-3.5 w-3.5" /> : <ChevronDownIcon className="h-3.5 w-3.5" />}
+            </button>
         );
     }
 
@@ -532,55 +535,66 @@ const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true, sendEn
     );
 
     return (
-        <div id="keyboard-container" className="bg-transparent text-white flex flex-col w-full items-center justify-center">
-            {/* Keyboard Layouts - the spacing below lives here (not a space-y on the parent) so it
-                disappears with the layout; space-y ignores the `hidden` class and would leave a gap. */}
-            <div className={`flex flex-row justify-center space-x-8 mb-6 ${showKeyboard ? "" : "hidden"}`}>
-                
-                {/* TKL keys */}
-                <div className="flex flex-col space-y-2">
-                    {keys.map((row, rowIndex) => (
-                        <div key={rowIndex} className="flex justify-center">
-                            {row.map(({ eventCode, width, label }) =>
-                                renderKey(eventCode, label, width, rowIndex === 0 ? "mb-5" : "")
-                            )}
-                        </div>
-                    ))}
+        <div id="keyboard-container" className="w-full overflow-hidden rounded-xl border border-ash bg-ink text-text">
+            {/* Dock header: identity, key log, and the one toggle. The log shares
+                the rail so a collapsed keyboard is still a working readout. */}
+            <div className="flex h-11 items-center gap-3 border-b border-ash bg-face px-3.5">
+                <CommandLineIcon className="h-4 w-4 shrink-0 text-dust" />
+                <span className="shrink-0 font-display text-[10px] uppercase tracking-[0.2em] text-dust">
+                    {t('liveCapture.keyboardTitle')}
+                </span>
+                <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" title={t('liveCapture.keyboardHint')}>
+                    {history.length === 0 ? (
+                        <span className="truncate font-header text-[11px] text-graphite">
+                            {t('liveCapture.historyEmpty')} · {t('liveCapture.keyboardHint')}
+                        </span>
+                    ) : (
+                        history.map((entry) => (
+                            <div
+                                key={entry.id}
+                                className={`shrink-0 px-2 py-0.5 flex items-center justify-center rounded text-[11px] font-semibold text-white animate-fadeout ${backgroundColor}`}
+                                style={{ animationDuration: `${HISTORY_DURATION}ms` }}
+                            >
+                                {entry.key}
+                            </div>
+                        ))
+                    )}
                 </div>
-
-                {/* Cluster keys */}
-                <div className="flex flex-col space-y-2 hidden lg:block">
-                    {clusterKeys.map((row, rowIndex) => (
-                        <div key={rowIndex} className="flex justify-center">
-                            {row.map(({ eventCode, width, label }) => renderKey(eventCode, label, width))}
-                        </div>
-                    ))}
-                </div>
-
-                {/* Numpad keys */}
-                <div className="flex flex-col space-y-2 hidden xl:block">
-                    {numpadKeys.map((row, rowIndex) => (
-                        <div key={rowIndex} className="flex justify-center">
-                            {row.map(({ eventCode, width, label }) => renderKey(eventCode, label, width))}
-                        </div>
-                    ))}
-                </div>
+                {showKeyboardToggle && <ShowKeyboardButton />}
             </div>
 
-            {/* Command History Container Styling */}
-            <div className="rounded-lg bg-ink px-2 py-2 min-h-12 w-full max-w-full overflow-x-hidden">
-                {/* Command History Container Function */}
-                <div className="flex flex-nowrap space-x-2">
-                    {showKeyboardToggle && <ShowKeyboardButton/>}
-                    {history.map((entry) => (
-                        <div
-                            key={entry.id}
-                            className={`px-2 py-1 flex items-center justify-center text-sm font-bold rounded ${backgroundColor} animate-fadeout`}
-                            style={{ animationDuration: `${HISTORY_DURATION}ms` }}
-                        >
-                            {entry.key}
-                        </div>
-                    ))}
+            {/* Keyboard layouts. The outer spacing lives on this wrapper so it
+                disappears with the layout (space-y on the panel would leave a gap). */}
+            <div className={showKeyboard ? "overflow-x-auto px-3 py-4" : "hidden"}>
+                <div className="flex flex-row justify-center space-x-8 min-w-fit mx-auto">
+                    {/* TKL keys */}
+                    <div className="flex flex-col space-y-2">
+                        {keys.map((row, rowIndex) => (
+                            <div key={rowIndex} className="flex justify-center">
+                                {row.map(({ eventCode, width, label }) =>
+                                    renderKey(eventCode, label, width, rowIndex === 0 ? "mb-5" : "")
+                                )}
+                            </div>
+                        ))}
+                    </div>
+
+                    {/* Cluster keys */}
+                    <div className="flex flex-col space-y-2 hidden lg:block">
+                        {clusterKeys.map((row, rowIndex) => (
+                            <div key={rowIndex} className="flex justify-center">
+                                {row.map(({ eventCode, width, label }) => renderKey(eventCode, label, width))}
+                            </div>
+                        ))}
+                    </div>
+
+                    {/* Numpad keys */}
+                    <div className="flex flex-col space-y-2 hidden xl:block">
+                        {numpadKeys.map((row, rowIndex) => (
+                            <div key={rowIndex} className="flex justify-center">
+                                {row.map(({ eventCode, width, label }) => renderKey(eventCode, label, width))}
+                            </div>
+                        ))}
+                    </div>
                 </div>
             </div>
         </div>

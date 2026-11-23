@@ -13,8 +13,8 @@ export default function DevicePickerOverlay() {
     if (!scanChoices) return null;
 
     return (
-        <div className="fixed inset-0 bg-ash/60 flex flex-col justify-center items-center z-[9999]" onClick={cancelDeviceSelection}>
-            <div className="bg-ink p-5 rounded-lg w-11/12 max-w-md flex flex-col gap-3 shadow-lg" onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 bg-background/80 backdrop-blur-sm flex flex-col justify-center items-center z-[9999] p-4" onClick={cancelDeviceSelection}>
+            <div className="border border-ash bg-ink p-5 rounded-xl w-11/12 max-w-md flex flex-col gap-3 shadow-panel" onClick={(e) => e.stopPropagation()}>
                 <div className="flex items-center gap-2">
                     <SignalIcon className="h-5 w-5" />
                     <Typography variant="h5" className="font-normal text-text">{t('devicePicker.title')}</Typography>

@@ -1,8 +1,15 @@
 import { useState, useRef, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { ESPLoader, Transport } from "esptool-js";
-import { Progress, Typography, Button, Menu } from "@material-tailwind/react";
-import { LinkIcon, ArrowUpCircleIcon } from "@heroicons/react/24/outline";
+import {
+  ArrowUpTrayIcon,
+  CheckCircleIcon,
+  ChevronDownIcon,
+  CpuChipIcon,
+  ExclamationTriangleIcon,
+  LinkIcon,
+  XMarkIcon,
+} from "@heroicons/react/24/outline";
 import { getErrorMessage } from "../../lib/utils";
 
 // Status enum
@@ -35,6 +42,13 @@ interface UpdateOverlayProps {
   onChangeOverlay: (overlay: string | null) => void;
 }
 
+const BUSY_STATUSES: string[] = [
+  UpdateStatus.REQUESTING_PORT,
+  UpdateStatus.SYNCING,
+  UpdateStatus.DOWNLOADING,
+  UpdateStatus.FLASHING,
+];
+
 export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps) {
   const { t } = useTranslation();
   const [connected, setConnected] = useState(false);
@@ -61,6 +75,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
   // Connect to ESP32
   const connect = async () => {
     try {
+      setError(null);
       setStatus(UpdateStatus.REQUESTING_PORT);
       const port = await navigator.serial.requestPort({});
       transportRef.current = new Transport(port, true);
@@ -97,7 +112,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
     try {
       if (!esploaderRef.current) throw new Error("Device not connected");
       if (!selectedBoard) throw new Error("Select a board first");
-      const progressBars: unknown[] = [];
+      setError(null);
 
       setStatus(UpdateStatus.DOWNLOADING);
       const result = await fetch(selectedBoard.url);
@@ -106,10 +121,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
       const arrayBuffer = await result.arrayBuffer();
       const binaryStr = esploaderRef.current.ui8ToBstr(new Uint8Array(arrayBuffer));
 
-
-
       console.log(`Firmware size: ${binaryStr.length} bytes`);
-      //console.log(`Firmware size: ${esploaderRef.current.flashSizeBytes()} bytes`);
 
       setStatus(UpdateStatus.FLASHING);
       setProgress(0);
@@ -146,95 +158,240 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
     setProgress(0);
   };
 
+  const busy = BUSY_STATUSES.includes(status);
+  const complete = status === UpdateStatus.COMPLETE;
+  const isFlashing = status === UpdateStatus.DOWNLOADING || status === UpdateStatus.FLASHING;
+  const statusError = status.startsWith(UpdateStatus.ERROR)
+    ? status.slice(UpdateStatus.ERROR.length + 2)
+    : null;
+  const shownError = error ?? statusError;
+  // esptool reports the chip name in the status string ("Connected to ESP32-S3")
+  const chipName = status.startsWith(`${UpdateStatus.CONNECTED} to `)
+    ? status.slice(`${UpdateStatus.CONNECTED} to `.length)
+    : null;
+
+  const phase = busy
+    ? isFlashing ? t('update.stateBusy') : t('update.stateConnecting')
+    : shownError
+      ? t('update.stateError')
+      : complete
+        ? t('update.stateComplete')
+        : connected
+          ? t('update.stateConnected')
+          : status === UpdateStatus.DISCONNECTED
+            ? t('update.stateDisconnected')
+            : t('update.stateIdle');
+
+  const toneClass = shownError
+    ? "bg-secondary shadow-[0_0_8px_rgba(221,64,88,0.7)]"
+    : complete || connected
+      ? "bg-primary shadow-[0_0_8px_rgba(0,168,120,0.7)]"
+      : busy
+        ? "bg-blueish shadow-[0_0_8px_rgba(111,166,255,0.7)]"
+        : "bg-graphite";
+
+  const canClose = !busy;
+  const primaryDisabled = busy
+    || (!connected && !selectedBoard)
+    || (connected && !complete && !selectedBoard);
+  const primaryLabel = complete
+    ? t('update.done')
+    : connected
+      ? t('update.write')
+      : t('update.connect');
+  const primaryAction = complete ? () => onChangeOverlay(null) : connected ? flashFirmware : connect;
+
+  const steps = [
+    {
+      label: t('update.stepBoard'),
+      done: selectedBoard !== null,
+      current: selectedBoard === null,
+    },
+    {
+      label: t('update.stepConnect'),
+      done: connected,
+      current: selectedBoard !== null && !connected,
+    },
+    {
+      label: t('update.stepWrite'),
+      done: complete,
+      current: connected && !complete,
+    },
+  ];
+
   return (
-    <div className="fixed inset-0 bg-ash/80 flex flex-col justify-center items-center z-[9999] p-4" onClick={() => onChangeOverlay(null)}>
-      <div className="bg-ink p-8 rounded-lg w-full max-w-2xl flex flex-col justify-center items-center shadow-lg relative" onClick={(e) => e.stopPropagation()}>
-        {/* Close Button*/}
-        <button
-          onClick={() => onChangeOverlay(null)}
-          className="absolute top-2.5 right-2.5 bg-transparent text-text border-0 text-2xl cursor-pointer"
-        >
-          ×
-        </button>
-
-        <Typography type="h4" className="text-text font-header normal-case font-semibold mb-4">
-          <span className="text-text">{t('update.title')}</span>
-        </Typography>
-
-        {manifest && (
-          <Typography className="text-dust text-sm -mt-2 mb-4">{t('update.latestFirmware', { tag: manifest.tag })}</Typography>
-        )}
-
-        {/* This material-tailwind version's Progress has no `barProps`/`label` props
-            (present in some other version's docs) — pre-existing usage kept as-is. */}
-        {/* @ts-expect-error */}
-        <Progress value={progress} className="w-full my-2 bg-ash" barProps={{ className: "bg-primary" }} label="">
-          <Progress.Bar />
-        </Progress>
-
-        {/* This material-tailwind version's Menu root has no `className` prop — pre-existing usage kept as-is. */}
-        {/* @ts-expect-error */}
-        <Menu className="bg-ink">
-          <Menu.Trigger as={Button} className="bg-dust border-none">
-            {selectedBoard?.label || t('update.selectBoard')}
-          </Menu.Trigger>
-
-          <Menu.Content className="z-[10000] text-white bg-ink border-dust">
-            {manifest?.boards.map((board) => (
-              <Menu.Item className="text-text" key={board.url} onClick={() => setSelectedBoard(board)}>
-                {board.label}
-              </Menu.Item>
-            ))}
-          </Menu.Content>
-        </Menu>
-
-        {/* This material-tailwind version's Button has no `loading` prop — pre-existing usage kept as-is. */}
-        <Button
-          // ref={keyRef}
-          onClick={connect}
-          // @ts-expect-error
-          loading={false}
-          disabled={false}
-          className={`w-full h-10 my-4 bg-orange text-text hover:bg-primary-ash border-none
-                    focus:bg-primary-focus active:bg-primary-active flex items-center justify-center size-sm disabled:bg-ash
-                    ${connected ? "hidden" : ""}`}>
-
-          <LinkIcon className={`h-7 w-7 mr-2  ${connected ? "hidden" : ""}`} />
-
-          {/* Connect to Serial device */}
-          <Typography type='h5' className={`font-header text-text normal-case font-semibold ${connected ? "hidden" : ""}`}>{t('update.connect')}</Typography>
-        </Button>
-
-
-        <Button
-          // ref={keyRef}
-          onClick={flashFirmware}
-          // @ts-expect-error
-          loading={false}
-          disabled={false}
-          className={`w-full h-10 my-4 bg-primary text-text hover:bg-primary-ash focus:bg-primary-focus 
-                      active:bg-primary-active flex items-center justify-center size-sm disabled:bg-ash
-                      ${!connected || status === UpdateStatus.COMPLETE ? "hidden" : ""}`}>
-
-          <ArrowUpCircleIcon className={`h-7 w-7 mr-2  ${!connected ? "hidden" : ""}`} />
-
-          <Typography className={`text-text normal-case font-semibold`}>{t('update.write')}</Typography>
-        </Button>
-
-        <Typography className={`my-4 text-dust text-sm text-center ${connected ? "hidden" : ""}`}>
-          {t('update.pairingInstructions')}
-        </Typography>
-
-        <Typography className={`my-4 text-dust text-sm text-center ${status === UpdateStatus.COMPLETE ? "" : "hidden"}`}>
-          {t('update.success')}
-        </Typography>
-
-
-        {error && (
-          <div style={{ marginTop: 20, color: 'red' }}>
-            {error}
+    <div
+      className="fixed inset-0 bg-background/85 backdrop-blur-sm flex flex-col justify-center items-center z-[9999] p-4"
+      onClick={() => { if (canClose) onChangeOverlay(null); }}
+    >
+      <div
+        className="w-full max-w-2xl overflow-hidden rounded-xl border border-ash bg-ink shadow-panel"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="flex h-14 items-center justify-between gap-4 border-b border-ash bg-face px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <CpuChipIcon className="h-5 w-5 shrink-0 text-dust" />
+            <span className="truncate font-display text-lg font-semibold text-text">{t('update.title')}</span>
           </div>
-        )}
+          <div className="flex shrink-0 items-center gap-2">
+            {manifest && (
+              <span className="rounded-full border border-ash bg-well px-2.5 py-1 font-header text-[11px] text-dust">
+                {t('update.firmwareTag', { tag: manifest.tag })}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => onChangeOverlay(null)}
+              disabled={!canClose}
+              aria-label={t('common.close')}
+              className="flex h-8 w-8 items-center justify-center rounded-md border border-transparent text-dust transition-colors hover:border-ash hover:bg-ash/40 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+            >
+              <XMarkIcon className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="flex flex-col gap-4 p-5 md:p-6">
+          {/* Three real steps: pick the board, connect over USB, write */}
+          <div className="grid grid-cols-3 gap-px overflow-hidden rounded-lg border border-ash bg-ash">
+            {steps.map((step, i) => (
+              <div
+                key={step.label}
+                aria-current={step.current ? "step" : undefined}
+                className={`flex items-center gap-2 bg-ink px-3 py-2 ${
+                  step.current ? "text-text" : step.done ? "text-dust" : "text-graphite"
+                }`}
+              >
+                <span className={`font-display text-[10px] ${step.done ? "text-primary" : "text-graphite"}`}>
+                  0{i + 1}
+                </span>
+                <span className="truncate font-header text-xs">{step.label}</span>
+                {step.done ? (
+                  <CheckCircleIcon className="ml-auto h-3.5 w-3.5 shrink-0 text-primary" />
+                ) : step.current ? (
+                  <span className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-primary animate-statusBreathe" />
+                ) : null}
+              </div>
+            ))}
+          </div>
+
+          {/* Board picker */}
+          <label className="block">
+            <span className="font-display text-[10px] uppercase tracking-[0.16em] text-dust">
+              {t('update.boardLabel')}
+            </span>
+            <div className="relative mt-1.5">
+              <select
+                value={selectedBoard?.url ?? ""}
+                onChange={(e) => {
+                  const board = manifest?.boards.find((b) => b.url === e.target.value) ?? null;
+                  setSelectedBoard(board);
+                }}
+                disabled={busy || !manifest}
+                className="h-10 w-full appearance-none rounded-md border border-ash bg-well px-3 pr-9 font-header text-sm text-text outline-none transition-colors focus:border-primary/60 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+              >
+                <option value="" disabled>
+                  {manifest ? t('update.selectBoard') : t('update.loadingManifest')}
+                </option>
+                {manifest?.boards.map((board) => (
+                  <option key={board.url} value={board.url}>
+                    {board.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDownIcon className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-dust" />
+            </div>
+          </label>
+
+          {/* Status readout */}
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-ash bg-well/50 px-3.5 py-2.5">
+            <span className="flex min-w-0 items-center gap-2">
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${toneClass} ${busy ? "animate-statusBreathe" : ""}`} />
+              <span className="truncate font-header text-xs text-text/90">{phase}</span>
+            </span>
+            {chipName && <span className="shrink-0 font-header text-[11px] text-dust">{chipName}</span>}
+          </div>
+
+          {(busy || complete) && (
+            <div>
+              <div className="mb-1.5 flex items-center justify-between font-header text-[11px] text-dust">
+                <span>{t('update.progress')}</span>
+                <span>{progress}%</span>
+              </div>
+              <div className="h-1 overflow-hidden rounded-full bg-ash">
+                <div
+                  className="h-full rounded-full bg-primary transition-[width] duration-200"
+                  style={{ width: `${progress}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {!connected && !shownError && (
+            <div className="rounded-lg border border-ash bg-well/60 p-3.5">
+              <div className="mb-1 flex items-center gap-2 font-display text-[10px] uppercase tracking-[0.16em] text-dust">
+                <CpuChipIcon className="h-3.5 w-3.5" />
+                {t('update.enterBootMode')}
+              </div>
+              <p className="text-xs leading-relaxed text-dust">{t('update.pairingInstructions')}</p>
+            </div>
+          )}
+
+          {shownError && (
+            <div className="flex items-start gap-2.5 rounded-lg border border-secondary/50 bg-secondary/10 px-3.5 py-3 text-secondary">
+              <ExclamationTriangleIcon className="mt-px h-4 w-4 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold">{t('update.errorTitle')}</div>
+                <div className="mt-0.5 break-words font-header text-[11px] leading-relaxed text-secondary/90">
+                  {shownError}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {complete && (
+            <div className="flex items-start gap-2.5 rounded-lg border border-primary/40 bg-primary/10 px-3.5 py-3 text-primary">
+              <CheckCircleIcon className="mt-px h-4 w-4 shrink-0" />
+              <span className="text-xs leading-relaxed">{t('update.success')}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-between gap-3 border-t border-ash bg-face px-5 py-3">
+          <span className="min-w-0 truncate font-header text-[11px] text-dust">
+            {selectedBoard ? selectedBoard.label : t('update.noBoardSelected')}
+          </span>
+          <div className="flex shrink-0 items-center gap-2">
+            {connected && !complete && (
+              <button
+                type="button"
+                onClick={() => void disconnect()}
+                disabled={busy}
+                className="rounded-md border border-ash px-3 py-2 text-xs font-medium text-text transition-colors hover:bg-ash/60 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+              >
+                {t('update.disconnect')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void primaryAction()}
+              disabled={primaryDisabled}
+              className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-primary/85 disabled:cursor-not-allowed disabled:bg-ash disabled:text-dust cursor-pointer"
+            >
+              {complete ? (
+                <CheckCircleIcon className="h-4 w-4" />
+              ) : connected ? (
+                <ArrowUpTrayIcon className="h-4 w-4" />
+              ) : (
+                <LinkIcon className="h-4 w-4" />
+              )}
+              {primaryLabel}
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

@@ -2,16 +2,13 @@ import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Typography } from "@material-tailwind/react";
 import { ArrowDownIcon } from "@heroicons/react/24/outline";
+import { FaGithub } from 'react-icons/fa';
 import TypingAnimation from '../../../components/shared/TypingAnimation';
+import SectionHeader from './SectionHeader';
 import DesktopBox from './demo/DesktopBox';
 import LiveCaptureBox from './demo/LiveCaptureBox';
 import { OVERLAY_DURATION_MS } from './demo/MediaOverlay';
 import type { MediaOverlayState } from './demo/MediaOverlay';
-
-interface SectionProps {
-    currentSlide: number;
-    getSectionOpacity: (index: number) => number;
-}
 
 interface Point {
     x: number;
@@ -32,7 +29,7 @@ const DEMO_GAP = 'clamp(1.5rem, 2.5cqw, 2.5rem)';
 const DEMO_LABEL_ROW = '2.25rem';
 const DEMO_BOX_WIDTH = `min((100cqw - ${DEMO_GAP}) / 2, (100cqh - ${DEMO_LABEL_ROW}) * 1.6)`;
 
-export default function HeroSection({ currentSlide, getSectionOpacity }: SectionProps) {
+export default function HeroSection() {
     const { t } = useTranslation();
     // Shared notepad text - the live capture box (the real LiveCapture UI) owns it, the
     // paired device box just mirrors it.
@@ -51,8 +48,8 @@ export default function HeroSection({ currentSlide, getSectionOpacity }: Section
     // Media key HUD - the live capture box just reports what was pressed, it's shown on the paired device.
     const [mediaOverlay, setMediaOverlay] = useState<MediaOverlayState | null>(null);
     // Bumped on every press so the paired box can remount the HUD (via key=) even when it's
-    // already showing - otherwise the fadeout animation just keeps playing from wherever
-    // it was instead of popping back to full opacity.
+    // already showing - otherwise the fadeout animation just keeps playing from wherever it
+    // was instead of popping back to full opacity.
     const [mediaOverlayKey, setMediaOverlayKey] = useState(0);
     const mediaOverlayTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -129,49 +126,76 @@ export default function HeroSection({ currentSlide, getSectionOpacity }: Section
     }
 
     return (
-        <section
-            className="absolute inset-0 flex flex-col px-4 sm:px-6 xl:px-12 py-4 sm:py-6 xl:pt-2 z-50"
-            style={{
-                opacity: getSectionOpacity(0),
-                transition: 'opacity 0.3s ease-in-out',
-                pointerEvents: getSectionOpacity(0) > 0.5 ? 'auto' : 'none'
-            }}
-        >
-            {/* Desktop */}
-            <div className="hidden xl:flex flex-col flex-1 min-h-0">
-                {/* Header tightens up on short viewports so the demo keeps most of the height */}
-                <div className="flex flex-row items-center justify-center gap-8 2xl:gap-12 flex-shrink-0 mt-4 [@media(max-height:760px)]:mt-1">
-                    <div className="flex-shrink-0">
-                        <Typography className="font-header text-5xl [@media(max-height:760px)]:text-4xl font-bold text-primary mb-1 [@media(max-height:760px)]:mb-0">ToothPaste</Typography>
-                        <Typography style={{ fontFamily: '"Libre Barcode 39 Extended", system-ui' }} className="text-lg leading-snug [@media(max-height:760px)]:hidden">ToothPaste</Typography>
-                        <Typography className="font-body text-2xl [@media(max-height:760px)]:text-xl font-light italic leading-snug">
-                            <span className="text-secondary">{t('about.hero.taglinePlugin')}</span> <span className="text-orange">{t('about.hero.taglinePair')}</span> <span className="text-primary">{t('about.hero.taglinePaste')}</span>
-                        </Typography>
-                    </div>
-
-                    <div className="flex flex-col gap-1.5 [@media(max-height:760px)]:gap-0.5 min-w-0">
-                        <Typography type="h6" className="font-body text-white leading-snug">
-                            {t('about.hero.because')}
-                        </Typography>
-                        <TypingAnimation
-                            texts={[
-                                'MySecurePassword123(づ￣ 3￣)づ',
-                                'Long Street, Longer Avenue, Ugh City, State, Country - ABC 123',
-                                '↑ ↑ ↓ ↓ ← → ← → B A Start'
-                            ]}
-                            typingSpeed={10}
-                            pauseTime={1000}
-                            repeat={true}
-                            className="font-body font-light text-xl [@media(max-height:760px)]:text-lg text-dust block my-0"
-                        />
-                        <Typography type="h6" className="font-body text-white leading-snug">
-                            {t('about.hero.andRush')}
-                        </Typography>
-                    </div>
+        <section className="pt-12 md:pt-20">
+            {/* Title area */}
+            <div className="flex flex-col xl:flex-row xl:items-start xl:justify-between gap-8 2xl:gap-16 mx-auto w-full max-w-6xl">
+                <div className="flex-shrink-0">
+                    <span className="mb-3 flex items-center gap-2 font-display text-[10px] font-semibold uppercase tracking-[0.22em] text-dust">
+                        <span className="h-1 w-1 rounded-[1px] bg-primary" aria-hidden="true" />
+                        {t('about.hero.eyebrow')}
+                    </span>
+                    <Typography className="font-display text-5xl font-semibold leading-none tracking-tight sm:text-6xl">
+                        <span className="text-text">Tooth</span><span className="text-primary">Brush</span>
+                    </Typography>
+                    <Typography className="font-body text-xl sm:text-2xl font-light italic leading-snug mt-3">
+                        <span className="text-secondary">{t('about.hero.taglineInstall')}</span> <span className="text-orange">{t('about.hero.taglinePair')}</span> <span className="text-primary">{t('about.hero.taglineType')}</span>
+                    </Typography>
                 </div>
 
+                <div className="flex flex-col gap-1.5 max-w-xl">
+                    <Typography type="h5" className="font-body text-white leading-relaxed mb-0">
+                        {t('about.hero.line1')}
+                    </Typography>
+                    <Typography type="h5" className="font-body text-white leading-relaxed">
+                        {t('about.hero.line2')}
+                    </Typography>
+                    <TypingAnimation
+                        texts={[
+                            'Hello, world!',
+                            'MySecurePassword123(づ￣ 3￣)づ',
+                            '↑ ↑ ↓ ↓ ← → ← → B A Start'
+                        ]}
+                        typingSpeed={10}
+                        pauseTime={1000}
+                        repeat={true}
+                        className="font-body font-light text-xl text-dust block my-0"
+                    />
+                    
+                    {/* CTA row */}
+                    <div className="flex flex-wrap items-center gap-3 mt-5">
+                        <a
+                            href="https://github.com/eksisto/ToothPaste"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="flex items-center gap-2.5 bg-primary hover:bg-primary/85 text-white font-header font-medium px-5 py-2.5 rounded-lg transition-colors"
+                        >
+                            <FaGithub className="h-5 w-5" />
+                            GitHub
+                        </a>
+                        {/* The demo only renders on xl+; the anchor would go nowhere smaller */}
+                        <a
+                            href="#about-demo"
+                            className="hidden xl:flex items-center gap-2 border border-ash hover:border-graphite hover:bg-ash/40 text-text font-header font-medium px-5 py-2.5 rounded-lg transition-colors"
+                        >
+                            {t('about.hero.cta')}
+                            <ArrowDownIcon className="h-4 w-4" />
+                        </a>
+                    </div>
+                </div>
+            </div>
+
+            {/* Interactive demo - the real capture UI driving a simulated paired device.
+                Needs xl+ (KeyboardMouse inside is desktop-only). Runs wider than the text
+                sections so both screens stay readable. */}
+            <div id="about-demo" className="hidden xl:block mt-14 scroll-mt-4 mx-auto w-full max-w-[1600px]">
+                <SectionHeader
+                    eyebrow={t('about.demo.eyebrow')}
+                    aside={
+                        <span className="font-body text-sm text-dust">{t('about.demo.hint')}</span>
+                    }
+                />
                 {/* Size container - the boxes measure themselves against this area via cqw/cqh */}
-                <div className="flex-1 min-h-0 mt-4 [@media(max-height:760px)]:mt-2 [container-type:size]">
+                <div className="h-[64vh] min-h-[480px] [container-type:size]">
                     <div className="h-full flex flex-row items-center justify-center" style={{ gap: DEMO_GAP }}>
                         <div className="flex" style={{ width: DEMO_BOX_WIDTH }}>
                             <LiveCaptureBox
@@ -198,52 +222,6 @@ export default function HeroSection({ currentSlide, getSectionOpacity }: Section
                             />
                         </div>
                     </div>
-                </div>
-
-                <div className="flex items-center justify-center gap-2 text-white mt-4 [@media(max-height:760px)]:mt-2 flex-shrink-0">
-                    <ArrowDownIcon className="h-5 w-5 animate-bounce" />
-                    {/* "medium" isn't in material-tailwind's Typography `type` union (h1-h6|lead|p|small) —
-                        pre-existing usage, kept as-is rather than guessing the intended styling. */}
-                    {/* @ts-expect-error */}
-                    <Typography type="medium">{t('about.hero.scroll')}</Typography>
-                </div>
-            </div>
-
-            {/* Mobile - the live capture demo needs xl+ (KeyboardMouse itself is desktop-only), so just show the hero copy */}
-            {/* Spacing is viewport-relative (not fixed rem) so short phones / landscape don't overflow */}
-            <div className="w-full xl:hidden flex flex-col flex-1 justify-center min-h-0">
-                <div className="max-w-2xl">
-                    <div className="mb-[12vh]">
-                        <Typography className="font-header text-5xl sm:text-6xl font-bold text-primary">ToothPaste</Typography>
-                        <Typography style={{ fontFamily: '"Libre Barcode 39 Extended", system-ui' }} className="text-xl sm:text-2xl leading-relaxed">ToothPaste</Typography>
-                        <Typography className="font-body text-xl sm:text-2xl font-light italic leading-relaxed">
-                            <span className="text-secondary">{t('about.hero.taglinePlugin')}</span> <span className="text-orange">{t('about.hero.taglinePair')}</span> <span className="text-primary">{t('about.hero.taglinePaste')}</span>
-                        </Typography>
-                    </div>
-                    <div className="flex flex-col gap-2 sm:gap-4">
-                        <Typography type="h5" className="font-body text-white leading-relaxed mb-0">
-                            {t('about.hero.because')}
-                        </Typography>
-                        <TypingAnimation
-                            texts={[
-                                'MySecurePassword123!@#',
-                                'Long Street, Longer Avenue, Ugh City, State, Country - 123 123',
-                                'Or just casual government secrets.....'
-                            ]}
-                            typingSpeed={10}
-                            pauseTime={1000}
-                            repeat={true}
-                            className="font-body font-light text-xl sm:text-2xl text-dust block my-0 break-words"
-                        />
-                        <Typography type="h5" className="font-body text-white leading-relaxed">
-                            {t('about.hero.andRush')}
-                        </Typography>
-                    </div>
-                </div>
-                <div className="flex items-center gap-2 text-white mt-[8vh]">
-                    <ArrowDownIcon className="h-5 w-5 animate-bounce" />
-                    {/* @ts-expect-error */}
-                    <Typography type="medium">{t('about.hero.scroll')}</Typography>
                 </div>
             </div>
         </section>

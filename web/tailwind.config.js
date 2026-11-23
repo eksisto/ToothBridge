@@ -14,12 +14,20 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
-        header: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
-        body: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
+        sans: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
+        header: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
+        body: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
+        // Latin display face for the wordmark, page titles and readouts. CJK
+        // glyphs fall through to the system face, which keeps Chinese titles
+        // readable instead of shipping a multi-megabyte CJK webfont.
+        display: ['"Chakra Petch"', '"JetBrains Mono"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
       },
       colors: {
         ...appColors,
+      },
+      boxShadow: {
+        // Soft panel elevation for cards and floating chips
+        panel: '0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px rgba(0, 0, 0, 0.35)',
       },
       keyframes: {
         fadeout: {
@@ -31,10 +39,24 @@ export default {
           '0%': { transform: 'translate(-50%, -50%) scale(0.4)', opacity: '0.9' },
           '100%': { transform: 'translate(-50%, -50%) scale(2)', opacity: '0' },
         },
+        // One packet travelling the link rail (capture console header). The
+        // rail is the product's signature: YOU -> AES-256-GCM -> DEVICE.
+        linkPulse: {
+          '0%': { left: '0%', opacity: '0' },
+          '12%': { opacity: '1' },
+          '88%': { opacity: '1' },
+          '100%': { left: '100%', opacity: '0' },
+        },
+        statusBreathe: {
+          '0%, 100%': { opacity: '1' },
+          '50%': { opacity: '0.45' },
+        },
       },
       animation: {
         fadeout: 'fadeout linear forwards',
         clickPing: 'clickPing 450ms ease-out forwards',
+        linkPulse: 'linkPulse 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite',
+        statusBreathe: 'statusBreathe 1.6s ease-in-out infinite',
       },
     },
   },

@@ -1,9 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowUpTrayIcon, DocumentIcon, FolderOpenIcon, TrashIcon, XMarkIcon } from "@heroicons/react/24/outline";
+import {
+    ArrowUpTrayIcon,
+    CheckCircleIcon,
+    DocumentIcon,
+    ExclamationTriangleIcon,
+    FolderOpenIcon,
+    LinkIcon,
+    TrashIcon,
+    XMarkIcon,
+} from "@heroicons/react/24/outline";
 import { useBLEContext, ConnectionStatus } from "../context/BLEContext";
 import type { FileCaps, FilePhase } from "../context/BLEContext";
 import { getErrorMessage } from "../lib/utils";
+import PageHeader from "../components/shared/PageHeader";
+import { StatusDot, useLinkLabel } from "../components/shared/console";
+import { requestConnect } from "../lib/appEvents";
 
 function formatBytes(bytes: number): string {
     if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -16,9 +28,20 @@ function phaseLabel(phase: FilePhase, t: (key: string) => string): string {
     return phase === "storing" ? t("files.storing") : t("files.sending");
 }
 
+function ReadoutCell({ label, value, detail }: { label: string; value: string; detail?: string }) {
+    return (
+        <div className="bg-ink p-3.5">
+            <div className="font-display text-[10px] uppercase tracking-[0.16em] text-dust">{label}</div>
+            <div className="mt-1.5 font-display text-base font-semibold text-text">{value}</div>
+            {detail && <div className="mt-0.5 font-header text-[10px] text-dust/80">{detail}</div>}
+        </div>
+    );
+}
+
 export default function Files() {
     const { t } = useTranslation();
     const { status, fileCaps, requestFileCaps, sendFile, clearUploads } = useBLEContext()!;
+    const linkLabel = useLinkLabel(status);
 
     const [files, setFiles] = useState<File[]>([]);
     const [busy, setBusy] = useState(false);
@@ -121,61 +144,78 @@ export default function Files() {
     const canSend = !busy && files.length > 0 && fileCaps !== null
         && fileCaps.maxFile > 0 && fileCaps.maxChunk > 0;
 
+    const totalSelected = files.reduce((sum, file) => sum + file.size, 0);
+
     return (
         <div className="flex flex-col flex-1 w-full p-4 md:p-6 bg-transparent text-text z-10 overflow-auto">
-            <div className="max-w-4xl w-full mx-auto flex flex-col gap-4">
-                <div>
-                    <h1 className="font-header text-2xl md:text-3xl font-bold">{t("files.title")}</h1>
-                    <p className="text-sm md:text-base opacity-70 mt-1">{t("files.subtitle")}</p>
-                </div>
+            <div className="max-w-5xl w-full mx-auto flex flex-col gap-4">
+
+                <PageHeader
+                    title={t("files.title")}
+                    description={t("files.subtitle")}
+                    aside={
+                        status === ConnectionStatus.ready ? (
+                            <span className="inline-flex items-center gap-2 rounded-full border border-ash bg-face px-3 py-1.5 font-header text-[11px] text-dust">
+                                <StatusDot status={status} pulse />
+                                {linkLabel}
+                            </span>
+                        ) : undefined
+                    }
+                />
 
                 {notReady && (
-                    <div className="border border-ash rounded p-4 text-sm opacity-80">
-                        {t("files.notReady")}
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-ash bg-ink px-4 py-3">
+                        <span className="text-sm text-dust">{t("files.notReady")}</span>
+                        <button
+                            type="button"
+                            onClick={requestConnect}
+                            className="inline-flex items-center gap-2 rounded-md border border-ash px-3 py-1.5 text-xs font-medium text-text transition-colors hover:bg-ash/60 cursor-pointer"
+                        >
+                            <LinkIcon className="h-4 w-4" />
+                            {t("files.connectAction")}
+                        </button>
                     </div>
                 )}
 
                 {unsupported && (
-                    <div className="border border-ash rounded p-4 text-sm opacity-80 flex items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-ash bg-ink px-4 py-3 text-sm text-dust">
                         <span>{t("files.unsupported")}</span>
-                        <button className="px-3 py-1 rounded border border-text hover:bg-ash" onClick={() => void requestFileCaps()}>
+                        <button className="rounded-md border border-ash px-3 py-1.5 text-xs hover:bg-ash/60 transition-colors cursor-pointer" onClick={() => void requestFileCaps()}>
                             {t("files.refresh")}
                         </button>
                     </div>
                 )}
 
                 {noTransfer && (
-                    <div className="border border-ash rounded p-4 text-sm opacity-80">{t("files.noStorage")}</div>
+                    <div className="rounded-lg border border-ash bg-ink px-4 py-3 text-sm text-dust">{t("files.noStorage")}</div>
+                )}
+
+                {linkTooSmall && (
+                    <div className="rounded-lg border border-orange/40 bg-orange/10 px-4 py-3 text-sm text-orange">{t("files.linkTooSmall")}</div>
                 )}
 
                 {fileCaps && (
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
-                        <div className="border border-ash rounded p-3">
-                            <div className="opacity-60 text-xs">{t("files.capacity")}</div>
-                            <div className="font-header font-semibold mt-1">
-                                {formatBytes(fileCaps.freeBytes)} / {formatBytes(fileCaps.totalBytes)}
-                            </div>
-                        </div>
-                        <div className="border border-ash rounded p-3">
-                            <div className="opacity-60 text-xs">{t("files.maxFile")}</div>
-                            <div className="font-header font-semibold mt-1">{formatBytes(fileCaps.maxFile)}</div>
-                        </div>
-                        <div className="border border-ash rounded p-3">
-                            <div className="opacity-60 text-xs">{t("files.link")}</div>
-                            <div className="font-header font-semibold mt-1">
-                                MTU {fileCaps.mtu} · {fileCaps.phy === 2 ? "2M" : fileCaps.phy === 1 ? "1M" : "?"}
-                            </div>
-                        </div>
-                        <div className="border border-ash rounded p-3">
-                            <div className="opacity-60 text-xs">{t("files.chunk")}</div>
-                            <div className="font-header font-semibold mt-1">{fileCaps.maxChunk} B</div>
-                        </div>
+                    <div className="grid grid-cols-2 overflow-hidden rounded-xl border border-ash md:grid-cols-4 gap-px bg-ash">
+                        <ReadoutCell
+                            label={t("files.capacity")}
+                            value={`${formatBytes(fileCaps.freeBytes)} / ${formatBytes(fileCaps.totalBytes)}`}
+                            detail={t("files.capacityFree")}
+                        />
+                        <ReadoutCell label={t("files.maxFile")} value={formatBytes(fileCaps.maxFile)} />
+                        <ReadoutCell
+                            label={t("files.link")}
+                            value={`MTU ${fileCaps.mtu}`}
+                            detail={fileCaps.phy === 2 ? "PHY 2M" : fileCaps.phy === 1 ? "PHY 1M" : "PHY ?"}
+                        />
+                        <ReadoutCell label={t("files.chunk")} value={`${fileCaps.maxChunk} B`} />
                     </div>
                 )}
 
                 <div
-                    className={`rounded border-2 border-dashed p-6 md:p-10 flex flex-col items-center justify-center text-center transition-colors ${
-                        dragOver ? "border-text bg-ash/40" : "border-ash"
+                    className={`flex min-h-[220px] flex-col items-center justify-center rounded-xl border border-dashed px-6 py-10 text-center transition-colors outline-none ${
+                        dragOver
+                            ? "border-primary/70 bg-primary/5"
+                            : "border-graphite/60 bg-ink/60 hover:border-graphite hover:bg-ink"
                     } ${busy ? "opacity-60 pointer-events-none" : "cursor-pointer"}`}
                     onClick={chooseFiles}
                     onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
@@ -186,14 +226,24 @@ export default function Files() {
                         if (e.dataTransfer.files) addFiles(e.dataTransfer.files);
                     }}
                 >
-                    <FolderOpenIcon className="h-10 w-10 mb-3 opacity-70" />
-                    <div className="font-header font-semibold">{t("files.drop")}</div>
-                    <div className="text-sm opacity-60 mt-1">{t("files.dropHint")}</div>
-                    <div className="flex gap-2 mt-4">
-                        <button className="px-4 py-2 rounded border border-text hover:bg-ash" onClick={(e) => { e.stopPropagation(); chooseFiles(); }}>
+                    <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-lg border border-ash bg-face text-dust">
+                        <FolderOpenIcon className="h-6 w-6" />
+                    </span>
+                    <div className="font-display text-base font-semibold text-text">{t("files.drop")}</div>
+                    <div className="mt-1 text-xs text-dust">{t("files.dropHint")}</div>
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
+                        <button
+                            type="button"
+                            className="inline-flex items-center gap-2 rounded-md border border-ash bg-ink px-3 py-2 text-xs font-medium text-text transition-colors hover:bg-ash/60 cursor-pointer"
+                            onClick={(e) => { e.stopPropagation(); chooseFiles(); }}
+                        >
+                            <FolderOpenIcon className="h-4 w-4" />
                             {t("files.choose")}
                         </button>
-                        <span className="px-4 py-2 text-sm opacity-60">Ctrl/⌘+V {t("files.pasteHint")}</span>
+                        <span className="inline-flex items-center gap-2 font-header text-[11px] text-dust">
+                            <kbd className="rounded border border-ash bg-well px-1.5 py-0.5 text-[10px] text-text">Ctrl/⌘+V</kbd>
+                            {t("files.pasteHint")}
+                        </span>
                     </div>
                     <input
                         ref={inputRef}
@@ -208,38 +258,45 @@ export default function Files() {
                 </div>
 
                 {files.length > 0 && (
-                    <div className="border border-ash rounded">
-                        <div className="px-3 py-2 border-b border-ash text-sm opacity-70">
-                            {t("files.selected", { count: files.length })}
+                    <div className="overflow-hidden rounded-xl border border-ash bg-ink">
+                        <div className="flex h-10 items-center justify-between border-b border-ash bg-face px-3.5">
+                            <span className="font-display text-[10px] uppercase tracking-[0.2em] text-dust">
+                                {t("files.selected", { count: files.length })}
+                            </span>
+                            <span className="font-header text-[11px] text-dust">{formatBytes(totalSelected)}</span>
                         </div>
-                        <ul className="divide-y divide-ash">
+                        <ul className="divide-y divide-ash/70">
                             {files.map((file, index) => (
-                                <li key={`${file.name}-${file.size}-${file.lastModified}`} className="px-3 py-2 flex items-center gap-3">
-                                    <DocumentIcon className="h-5 w-5 opacity-60 shrink-0" />
+                                <li key={`${file.name}-${file.size}-${file.lastModified}`} className="flex items-center gap-3 px-3.5 py-2.5">
+                                    <span className="w-5 shrink-0 font-display text-[11px] text-graphite">
+                                        {String(index + 1).padStart(2, "0")}
+                                    </span>
+                                    <DocumentIcon className="h-4 w-4 text-dust shrink-0" />
                                     <div className="min-w-0 flex-1">
-                                        <div className="truncate text-sm">{file.name}</div>
-                                        <div className="text-xs opacity-60">{formatBytes(file.size)}</div>
+                                        <div className="truncate text-sm text-text">{file.name}</div>
+                                        <div className="font-header text-[11px] text-dust">{formatBytes(file.size)}</div>
                                     </div>
                                     {current?.index === index && (
                                         <div className="w-24 md:w-40 shrink-0">
-                                            <div className="h-1.5 bg-ash rounded overflow-hidden">
+                                            <div className="h-1 bg-ash rounded-full overflow-hidden">
                                                 <div
-                                                    className="h-full bg-text transition-all"
+                                                    className="h-full bg-primary transition-all"
                                                     style={{ width: `${current.total ? Math.round((current.sent / current.total) * 100) : 0}%` }}
                                                 />
                                             </div>
-                                            <div className="text-[10px] opacity-60 mt-1 text-right">
+                                            <div className="mt-1 text-right font-header text-[10px] text-dust">
                                                 {phaseLabel(current.phase, t)}
                                             </div>
                                         </div>
                                     )}
                                     <button
                                         disabled={busy}
-                                        className="p-1 rounded hover:bg-ash disabled:opacity-40"
+                                        className="p-1 rounded-md text-dust hover:text-text hover:bg-ash/60 disabled:opacity-40 transition-colors cursor-pointer"
                                         title={t("files.remove")}
+                                        aria-label={`${t("files.remove")} ${file.name}`}
                                         onClick={() => setFiles(prev => prev.filter((_, i) => i !== index))}
                                     >
-                                        <XMarkIcon className="h-5 w-5" />
+                                        <XMarkIcon className="h-4 w-4" />
                                     </button>
                                 </li>
                             ))}
@@ -247,27 +304,41 @@ export default function Files() {
                     </div>
                 )}
 
-                {error && <div className="border border-red-500/60 text-red-400 rounded p-3 text-sm whitespace-pre-wrap">{error}</div>}
-                {message && <div className="border border-green-500/60 text-green-400 rounded p-3 text-sm whitespace-pre-wrap">{message}</div>}
+                {(error || message) && (
+                    <div className={`flex items-start gap-2.5 rounded-lg border px-4 py-3 text-sm ${
+                        error
+                            ? "border-secondary/50 bg-secondary/10 text-secondary"
+                            : "border-primary/40 bg-primary/10 text-primary"
+                    }`}>
+                        {error
+                            ? <ExclamationTriangleIcon className="mt-px h-4 w-4 shrink-0" />
+                            : <CheckCircleIcon className="mt-px h-4 w-4 shrink-0" />}
+                        <span className="whitespace-pre-wrap">{error ?? message}</span>
+                    </div>
+                )}
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-3 border-t border-ash pt-4">
                     <button
+                        type="button"
                         disabled={!canSend}
-                        className="flex items-center gap-2 px-4 py-2 rounded border border-text hover:bg-ash disabled:opacity-40 disabled:hover:bg-transparent"
+                        className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-primary/85 disabled:cursor-not-allowed disabled:bg-ash disabled:text-dust cursor-pointer"
                         onClick={() => void sendAll()}
                     >
-                        <ArrowUpTrayIcon className="h-5 w-5" />
+                        <ArrowUpTrayIcon className="h-4 w-4" />
                         {busy ? t("files.working") : t("files.send")}
                     </button>
                     <button
+                        type="button"
                         disabled={busy || status !== ConnectionStatus.ready}
-                        className="flex items-center gap-2 px-4 py-2 rounded border border-ash hover:bg-ash disabled:opacity-40 disabled:hover:bg-transparent"
+                        className="inline-flex items-center gap-2 rounded-md border border-ash px-4 py-2 text-sm font-medium text-text transition-colors hover:bg-ash/60 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent cursor-pointer"
                         onClick={() => void clear()}
                     >
-                        <TrashIcon className="h-5 w-5" />
+                        <TrashIcon className="h-4 w-4" />
                         {t("files.clear")}
                     </button>
-                    <span className="text-xs opacity-60">{t("files.note")}</span>
+                    <span className="ml-auto max-w-sm text-right font-header text-[11px] leading-relaxed text-dust/80">
+                        {t("files.note")}
+                    </span>
                 </div>
             </div>
         </div>

@@ -101,8 +101,8 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
     }, [device, onChangeOverlay]);
 
     return (
-        <div className="fixed inset-0 bg-ash/60 flex flex-col justify-center items-center z-[9999]" onClick={() => onChangeOverlay(null)}>
-            <div className="bg-ink p-5 rounded-lg w-11/12 max-w-lg flex flex-col justify-center items-center shadow-lg relative" onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 bg-background/80 backdrop-blur-sm flex flex-col justify-center items-center z-[9999] p-4" onClick={() => onChangeOverlay(null)}>
+            <div className="border border-ash bg-ink p-5 md:p-6 rounded-xl w-11/12 max-w-lg flex flex-col justify-center items-center shadow-panel relative" onClick={(e) => e.stopPropagation()}>
                 {/* Close Button*/}
                 <button
                     onClick={() => onChangeOverlay(null)}
@@ -199,7 +199,7 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
                 </Typography>
 
                 {error && (
-                    <div className="mt-5 text-red-500">
+                    <div className="mt-5 text-secondary">
                         {error}
                     </div>
                 )}

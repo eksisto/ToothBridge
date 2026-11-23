@@ -28,17 +28,33 @@
         }
     },
     "bulkSend": {
+        "title": "Bulk Send",
+        "subtitle": "Type a whole block of text into the target host in one pass — passwords, commands, scripts.",
         "textTab": "Text",
         "duckyscriptTab": "Duckyscript",
         "placeholder": "Type or paste text here...",
-        "shortcutHint": "Press Ctrl+Alt+Enter to send the text, or click the button below.",
+        "shortcutHint": "Press Ctrl+Alt+Enter to send, or use the button on the right.",
         "pasteToDevice": "Paste to Device",
+        "buffer": "Text buffer",
+        "counts": "{{chars}} chars · {{lines}} lines",
+        "clear": "Clear",
+        "notConnected": "No device connected — sending unlocks once the link is ready.",
         "storageLocked": "Storage is Locked",
         "storageLockedHint": "Unlock in the Authentication tab to access duckyscripts",
         "duckyWip": "The DuckyScript module is a work-in-progress. Features might not be fully functional.",
         "selectedScript": "Selected Script: {{name}}",
         "scriptStats": "Lines: {{lines}} | Est. Time: {{time}}ms",
         "executeScript": "Execute Script"
+    },
+    "link": {
+        "ready": "Link ready",
+        "offline": "No link",
+        "verifying": "Verifying",
+        "mismatch": "Key mismatch",
+        "unpaired": "Not paired",
+        "scanning": "Scanning",
+        "noDevice": "No device",
+        "encryptedHint": "Input is AES-256-GCM encrypted before it leaves over BLE"
     },
     "liveCapture": {
         "title": "Live Capture",
@@ -50,10 +66,22 @@
         "tapToFocus": "Tap to focus keyboard",
         "waitingPasswordManager": "Waiting for Password Manager...",
         "capturing": "Capturing inputs...",
-        "keyboardToggle": "Keyboard"
+        "captureTarget": "Keys go to {{name}}",
+        "offlineTitle": "No device connected",
+        "fixLink": "Follow the banner above to finish pairing or verification, then type here.",
+        "offlineBody": "Bring up the encrypted link first and this window becomes a wireless keyboard: every key you press here appears on the target host.",
+        "offlineStep1": "Click Connect and pick your ToothPaste",
+        "offlineStep2": "On first use, paste the pairing key the device types out",
+        "offlineStep3": "Once the link is ready, come back and type",
+        "connectAction": "Connect device",
+        "keyboardTitle": "On-screen keyboard",
+        "keyboardShow": "Show",
+        "keyboardHide": "Hide",
+        "keyboardHint": "Tap a modifier to latch it for one combo",
+        "historyEmpty": "Key log"
     },
     "auth": {
-        "welcome": "Welcome to ToothPaste",
+        "welcome": "Welcome to ToothBrush",
         "chooseSecurity": "Choose how to secure your device.",
         "setPasswordPrompt": "Set a password to encrypt your stored data:",
         "createPassword": "Create Password",
@@ -61,7 +89,7 @@
         "orWithoutPassword": "Or continue without a password:",
         "usePasswordless": "Use Passwordless Mode",
         "passwordlessNote": "Passwordless mode is faster, but doesn't encrypt data on this device. Your data is still End-to-End encrypted when communicating with ToothPaste.",
-        "unlockTitle": "Unlock ToothPaste",
+        "unlockTitle": "Unlock ToothBrush",
         "enterPassword": "Your data is encrypted with a password. Enter it to continue.",
         "passwordLabel": "Password",
         "unlock": "Unlock",
@@ -72,7 +100,7 @@
         "resetEverything": "It's gone forever, Reset Everything.",
         "passwordlessDesc": "Using passwordless mode to access your device.",
         "corruptedTitle": "Browser Data Corrupted",
-        "corruptedBody": "Your device data appears to be corrupted. This is likely due to browser storage being partially cleared. You'll need to set up ToothPaste again.",
+        "corruptedBody": "Your device data appears to be corrupted. This is likely due to browser storage being partially cleared. You'll need to set up ToothBrush again.",
         "corruptedNote": "This will forget all paired devices and saved data.",
         "noteLabel": "Note:",
         "resetFresh": "Reset and Start Fresh"
@@ -96,13 +124,31 @@
         "step3": "The device will input the pairing key into the text box, wait for it finish and the device will be paired."
     },
     "update": {
-        "title": "Update Your ToothPaste",
-        "latestFirmware": "Latest firmware: {{tag}}",
-        "selectBoard": "Select Board",
-        "connect": "Connect",
-        "write": "Write",
-        "pairingInstructions": "Hold down the button on your ToothPaste while plugging it in to a USB port to enter pairing mode. Then click \"Pair\" and find the device in the list.",
-        "success": "Your ToothPaste has been updated successfully! Unplug and replug it to get started."
+        "title": "Update firmware",
+        "firmwareTag": "Firmware {{tag}}",
+        "selectBoard": "Select board",
+        "boardLabel": "Board",
+        "loadingManifest": "Loading firmware list…",
+        "connect": "Connect device",
+        "write": "Flash firmware",
+        "disconnect": "Disconnect",
+        "done": "Done",
+        "stepBoard": "Board",
+        "stepConnect": "Connect",
+        "stepWrite": "Flash",
+        "stateIdle": "Ready",
+        "stateConnecting": "Connecting…",
+        "stateConnected": "Connected",
+        "stateBusy": "Flashing…",
+        "stateComplete": "Flash complete",
+        "stateDisconnected": "Disconnected",
+        "stateError": "Failed",
+        "progress": "Write progress",
+        "enterBootMode": "Enter flash mode",
+        "noBoardSelected": "No board selected",
+        "errorTitle": "Update failed",
+        "pairingInstructions": "Hold the BOOT button on your ToothPaste while plugging it into a USB port to enter flash mode. Then click Connect device and pick it from the list.",
+        "success": "Firmware written. Unplug and replug your ToothPaste to start using it."
     },
     "editor": {
         "editScript": "Edit Script",
@@ -123,12 +169,12 @@
         "newScript": "New Script",
         "importTxt": "Import From .txt File",
         "listStats": "{{lines}} lines • {{status}} • {{time}}ms",
-        "errorsShort": "❌ Errors",
-        "validShort": "✓ Valid",
+        "errorsShort": "Errors",
+        "validShort": "Valid",
         "noScripts": "No scripts yet. Create a new one or import a file."
     },
     "inputs": {
-        "clickToStart": "Click here to start sending keystrokes in real time (kinda...)",
+        "clickToStart": "Click here to start sending keystrokes",
         "noKeysSelected": "No keys selected",
         "direct": "Direct",
         "tapKeyToSend": "Tap a key to send it",
@@ -155,8 +201,9 @@
         "shortcutsHover": "Shortcuts",
         "statusMouseCapture": "Mouse capture is enabled, hold CTRL to pause tracking (hint: use this like 'lifting your finger off a touchpad')",
         "statusPassthroughOn": "Keyboard shortcuts will be sent to the remote device",
-        "statusPassthroughOff": "Keyboard shortcuts will be used by this device",
+        "statusPassthroughOff": "Keyboard shortcuts stay on this computer",
         "statusMouseJiggle": "Mouse is jiggling to prevent sleep",
+        "touchpadOffline": "Connect a device to drive its cursor",
         "dragToMove": "Drag to move cursor",
         "enableCaptureToUse": "Enable Mouse Capture To Use Touchpad",
         "tapToClick": "Tap to Click",
@@ -166,7 +213,7 @@
         "enablePassthroughHint": "Enable Command Passthrough to use shortcuts"
     },
     "quickStart": {
-        "welcomeTitle": "Welcome To ToothPaste",
+        "welcomeTitle": "Welcome To ToothBrush",
         "welcomeDesc": "A tool to quickly capture and send clipboard data across devices without compromising security.",
         "featureE2E": "End-to-end encrypted communication",
         "featureCapture": "Real-time keyboard and mouse capture",
@@ -179,9 +226,11 @@
         "colorGreen": "Green",
         "colorOrange": "Orange",
         "colorRed": "Red",
-        "statusConnected": "Connected",
+        "colorGray": "Gray",
+        "statusMismatch": "Key mismatch",
+        "statusConnected": "Link ready",
         "statusConnectedNotPaired": "Connected, Not Paired",
-        "statusDisconnected": "Disconnected",
+        "statusDisconnected": "No link",
         "connectDescHoldPrefix": "Once connected, ",
         "connectDescHoldBold": "hold this button ",
         "connectDescHoldSuffix": "to rename the connected device.",
@@ -197,39 +246,51 @@
     },
     "about": {
         "hero": {
-            "taglinePlugin": "Plug In.",
+            "eyebrow": "Desktop client for ToothPaste",
+            "taglineInstall": "Install.",
             "taglinePair": "Pair.",
-            "taglinePaste": "Paste.",
-            "because": "Because sometimes you just want to type",
-            "andRush": "and you're in a rush.......",
-            "scroll": "Scroll to explore",
+            "taglineType": "Type.",
+            "line1": "Not every machine can run a password manager,",
+            "line2": "but every machine accepts a keyboard.",
             "pairedDevice": "Paired Device",
-            "receiving": "receiving"
+            "receiving": "receiving",
+            "cta": "See it in action"
         },
         "why": {
-            "heading": "Secure passwords are annoying to type and easy to mess up. So I made ToothPaste - here's how it works.",
-            "like": "Like what you see?",
-            "card1Body": "As a maker and tinkerer, I often find myself needing to quickly paste passwords, commands, or text snippets into devices that aren't connected to the internet.",
-            "card2Title": "Or... I'm just lazy",
-            "card2Body": "And sometimes I just don't want to login to my password manager on some sketchy makerspace computer.",
-            "card3Body": "And I just needed a reason to solder stuff and write some code. And then I went a bit overboard.",
-            "card4Body": "Pairs with the ToothPaste Receiver to send keystrokes securely over BLE.",
-            "card5Body": "Encrypts keystrokes using ECDSA and sends them as custom ProtoBuf packets.",
-            "card6Body": "Encrypts local data using the Argon2 key derivation function (the same algorithm used by password managers) and never stores keystrokes.",
-            "card7Body": "Acts as a USB Keyboard (and mouse) without needing any drivers.",
-            "card8Body": "Decrypts packets sent from the WebApp and types them out as keystrokes."
+            "heading": "Why a desktop client?",
+            "card1Title": "Native, not a browser tab",
+            "card1Body": "ToothBrush is a Tauri 2 desktop app. No Chromium requirement, no Web BLE support lottery. The link runs through Rust.",
+            "card2Body": "Pairs with your ToothPaste receiver and sends keystrokes securely over BLE.",
+            "card3Body": "ECDH pairing, then AES-256-encrypted protobuf packets. On the ATECC build, keys never leave the crypto chip.",
+            "card4Body": "Secrets live in your OS keyring, and the local script library is encrypted at rest with Argon2.",
+            "card5Body": "Optional system-wide capture: keep typing into the target without focusing the app window (X11).",
+            "card6Body": "Send files to the ToothPaste disk over the encrypted link. The target just sees a USB drive.",
+            "card7Body": "Flash new firmware in-app over Web Serial, on the same ESP32-S3 boards.",
+            "card8Body": "On the target, it's a plain USB keyboard and mouse. No drivers, no installs, no trace.",
+            "card9Body": "A Duckyscript editor is built in: write, store and run payloads from the encrypted local library.",
+            "eyebrow": "The client"
+        },
+        "lineage": {
+            "title": "Built on ToothPaste",
+            "originalMeta": "by Brisk4t · firmware, hardware, protocol",
+            "forkMeta": "this fork · Tauri 2 desktop client",
+            "forkLabel": "fork",
+            "attribution": "ToothBrush builds on ToothPaste, the hardware-backed BLE clipboard created by Brisk4t. The ESP32-S3 firmware, the hardware design and the encrypted protocol all come from the original project; this fork contributes the native desktop client. The original web app still lives at toothpasteapp.com.",
+            "toothbrushRepo": "ToothBrush on GitHub",
+            "upstreamRepo": "ToothPaste (original)",
+            "website": "toothpasteapp.com",
+            "license": "Licensed AGPL-3.0, like the original.",
+            "issues": "Issues and ideas are welcome on GitHub.",
+            "eyebrow": "Lineage"
         },
         "demo": {
             "yourComputer": "Your Computer",
             "closeNotepad": "Close Notepad",
             "startTyping": "Start typing...",
             "notepad": "Notepad",
-            "start": "Start"
-        },
-        "cta": {
-            "learnMore": "Want to learn more?",
-            "availableOnGitHub": "ToothPaste is available on GitHub for anyone to try for themselves.",
-            "stillRolling": "I'm still slowly rolling it out so issues and feature requests are welcome but might take time to address. If you're interested in collaborating, contributing, or just want to chat about the project feel free to reach out!"
+            "start": "Start",
+            "eyebrow": "Interactive demo",
+            "hint": "Type and move the mouse in the left box, and the paired device follows."
         }
     },
     "files": {
@@ -242,6 +303,7 @@
         "send": "Send to device",
         "working": "Working…",
         "clear": "Clear uploaded files",
+        "capacityFree": "Free / total",
         "capacity": "Device capacity",
         "maxFile": "Max file",
         "link": "BLE link",
@@ -249,8 +311,10 @@
         "selected": "{{count}} file(s) selected",
         "remove": "Remove",
         "notReady": "Connect and verify a ToothPaste device first.",
+        "connectAction": "Connect device",
         "unsupported": "File transfer needs firmware 0.11.0 or newer.",
         "refresh": "Refresh",
+        "linkTooSmall": "The BLE link's MTU is too small to carry file chunks.",
         "noStorage": "The device has no PSRAM staging buffer or free space.",
         "sending": "Sending…",
         "storing": "Writing to the target disk…",
@@ -264,6 +328,6 @@
         "sendFailed": "Send failed: {{message}}"
     },
     "common": {
-        "cancel": "Cancel"
+        "close": "Close"
     }
 }

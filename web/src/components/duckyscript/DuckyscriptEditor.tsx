@@ -323,8 +323,8 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
 
             {/* Error Display */}
             {error && (
-                <div className="bg-red-500/20 border border-red-500 rounded p-3">
-                    <Typography type="small" className="text-red-500">
+                <div className="bg-ink border border-secondary/60 rounded p-3">
+                    <Typography type="small" className="text-secondary">
                         {error}
                     </Typography>
                 </div>

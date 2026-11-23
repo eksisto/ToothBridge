@@ -1,6 +1,23 @@
+/* Self-hosted JetBrains Mono: the desktop client ships offline, so no CDN.
+   CJK glyphs fall back to the system font. */
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+@import "@fontsource/jetbrains-mono/700.css";
+
+/* Display face for Latin titles/readouts only (latin subset, two weights). */
+@import "@fontsource/chakra-petch/latin-500.css";
+@import "@fontsource/chakra-petch/latin-600.css";
+@import "@fontsource/chakra-petch/latin-700.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* The whole app is a dark instrument; declaring it also fixes native form
+   controls (textareas, selects) and scrollbars in both WebView and browser. */
+:root {
+  color-scheme: dark;
+}
 
 /* Prevent pull-to-refresh and overscroll reload */
 html, body {
@@ -8,8 +25,47 @@ html, body {
   overscroll-behavior: none;
 }
 
-/* Spotlight card - a mouse-following radial highlight (reactbits.dev/components/spotlight-card) */
-.card-spotlight {
+@layer base {
+  ::selection {
+    background: rgba(0, 168, 120, 0.30);
+    color: #ffffff;
+  }
+
+  /* Thin, quiet scrollbars that match the panel chrome */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #242c36 transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: #242c36;
+    border-radius: 4px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  /* Keyboard navigation: a visible ring on interactive elements.
+     Mouse clicks keep their own styling and don't flash a ring. */
+  :focus-visible {
+    outline: 2px solid #00a878;
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Spotlight card - a mouse-following radial highlight (reactbits.dev/components/spotlight-card) */.card-spotlight {
   position: relative;
   isolation: isolate;
   overflow: hidden;
@@ -39,4 +95,3 @@ html, body {
   position: relative;
   z-index: 1;
 }
-

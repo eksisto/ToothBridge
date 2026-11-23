@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import Keyboard from '../../../../components/Keyboard/Keyboard';
 import KeyboardMouse from '../../../../components/inputComponents/keyboardMouse';
 import { ConnectionStatus } from '../../../../context/BLEContext';
 import { EncryptedData_PacketType } from '../../../../services/packetService/toothpacket/toothpacket_pb.js';
@@ -159,47 +158,47 @@ export default function LiveCaptureBox({ value, onValueChange, onCursorDelta, on
                 <span className="font-body text-[10px] md:text-xs text-dust">{t('liveCapture.title')}</span>
             </div>
 
-            {/* Size container: the capture pad's hint text (material-tailwind h5s, a fixed 24px on
-                large viewports) is resized off this box's width via cqw, so it scales with the demo
-                instead of overflowing it. Scoped here so the real LiveCapture page is unaffected. */}
+            {/* Size container: the capture pad's hint texts (.capture-hint in KeyboardMouse)
+                are resized off this box's width via cqw, so they scale with the demo instead
+                of overflowing it. Scoped here so the real LiveCapture page is unaffected. */}
             <div
-                className="relative w-full aspect-[16/10] rounded-lg [container-type:inline-size] [&_h5]:!text-[length:clamp(10px,1.9cqw,20px)] [&_h5]:!leading-snug border-2 border-ash bg-background overflow-hidden"
+                className="relative w-full aspect-[16/10] rounded-lg [container-type:inline-size] [&_.capture-hint]:!text-[length:clamp(11px,1.8cqw,18px)] [&_.capture-hint]:!leading-snug border-2 border-ash bg-background overflow-hidden"
             >
-                <div className="absolute inset-0 flex flex-col">
+                <div className="absolute inset-0 flex flex-col p-4 min-h-0">
                     <MockNavbar />
 
-                    <div className="flex-1 flex flex-col p-4 min-h-0">
-                        <Keyboard listenerRef={inputRef} deviceStatus={SIMULATED_STATUS} showKeyboardToggle={false} />
-
-                        <KeyboardMouse
-                            inputRef={inputRef}
-                            handleKeyDown={handleKeyDown}
-                            handleKeyUp={handleKeyUp}
-                            handlePaste={handlePaste}
-                            handleOnBeforeInput={handleOnBeforeInput}
-                            handleCompositionStart={handleCompositionStart}
-                            handleCompositionEnd={handleCompositionEnd}
-                            handleOnChange={handleOnChange}
-                            captureMouse={captureMouse}
-                            setCaptureMouse={setCaptureMouse}
-                            commandPassthrough={commandPassthrough}
-                            setCommandPassthrough={setCommandPassthrough}
-                            jiggling={jiggling}
-                            setJiggling={setJiggling}
-                            isFocused={isFocused}
-                            setIsFocused={setIsFocused}
-                            status={SIMULATED_STATUS}
-                            sendEncrypted={mockSendEncrypted}
-                            onMouseDown={onMouseDown}
-                            onMouseUp={onMouseUp}
-                            onPointerCancel={onPointerCancel}
-                            onPointerMove={onPointerMove}
-                            onWheel={onWheel}
-                            ctrlPressed={ctrlPressed}
-                            sendKeyboardShortcut={noopSendKeyboardShortcut}
-                            sendMouseReport={noopSendMouseReport}
-                        />
-                    </div>
+                    <KeyboardMouse
+                        inputRef={inputRef}
+                        handleKeyDown={handleKeyDown}
+                        handleKeyUp={handleKeyUp}
+                        handlePaste={handlePaste}
+                        handleOnBeforeInput={handleOnBeforeInput}
+                        handleCompositionStart={handleCompositionStart}
+                        handleCompositionEnd={handleCompositionEnd}
+                        handleOnChange={handleOnChange}
+                        captureMouse={captureMouse}
+                        setCaptureMouse={setCaptureMouse}
+                        commandPassthrough={commandPassthrough}
+                        setCommandPassthrough={setCommandPassthrough}
+                        jiggling={jiggling}
+                        setJiggling={setJiggling}
+                        isFocused={isFocused}
+                        setIsFocused={setIsFocused}
+                        status={SIMULATED_STATUS}
+                        deviceName="ToothPaste V2"
+                        minHeightClassName="min-h-0"
+                        showStatusReadout={false}
+                        compactTools
+                        sendEncrypted={mockSendEncrypted}
+                        onMouseDown={onMouseDown}
+                        onMouseUp={onMouseUp}
+                        onPointerCancel={onPointerCancel}
+                        onPointerMove={onPointerMove}
+                        onWheel={onWheel}
+                        ctrlPressed={ctrlPressed}
+                        sendKeyboardShortcut={noopSendKeyboardShortcut}
+                        sendMouseReport={noopSendMouseReport}
+                    />
                 </div>
             </div>
         </div>

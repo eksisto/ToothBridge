@@ -151,8 +151,8 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
     }
 
     return (
-        <div className="fixed inset-0 bg-ash/60 flex flex-col justify-center items-center z-[9999]" onClick={onClose}>
-            <div className="bg-ink p-5 rounded-lg w-11/12 max-w-lg flex flex-col justify-center items-center shadow-lg relative" onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 bg-background/80 backdrop-blur-sm flex flex-col justify-center items-center z-[9999] p-4" onClick={onClose}>
+            <div className="border border-ash bg-ink p-5 md:p-6 rounded-xl w-11/12 max-w-lg flex flex-col justify-center items-center shadow-panel relative" onClick={(e) => e.stopPropagation()}>
                 {/* Close Button - only show if not corrupted */}
                 {authState !== AuthState.CORRUPTED && (
                     <button
@@ -217,7 +217,7 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                             </Typography>
                         </Button>
 
-                        <Typography type="h6" className="text-gray-500 text-xs font-normal text-center mt-4">
+                        <Typography type="h6" className="text-dust text-xs font-normal text-center mt-4">
                             {t('auth.passwordlessNote')}
                         </Typography>
                     </>
@@ -283,7 +283,7 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                         <div className="w-full flex gap-3">
                             <Button
                                 onClick={() => setShowForgotPasswordConfirm(false)}
-                                className='flex-1 min-h-10 bg-gray-600 border-none flex flex-wrap items-center justify-center p-2'
+                                className='flex-1 min-h-10 bg-ash border-none flex flex-wrap items-center justify-center p-2'
                             >
                                 <Typography type="h6" className="text-text font-header font-semibold">
                                     {t('auth.consultOracle')}
@@ -350,7 +350,7 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                             {t('auth.corruptedBody')}
                         </Typography>
 
-                        <Typography type="h6" className="text-gray-400 text-xs text-center mb-6 italic">
+                        <Typography type="h6" className="text-dust text-xs text-center mb-6 italic">
                             <span className="text-orange">{t('auth.noteLabel')}</span> {t('auth.corruptedNote')}
                         </Typography>
 
@@ -370,7 +370,7 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
 
                 {/* ERROR MESSAGE */}
                 {error && (
-                    <div className="mt-4 p-3 bg-red-500/20 border border-red-500 rounded-md text-red-500 w-full text-center">
+                    <div className="mt-4 p-3 bg-ash/40 border border-secondary/60 rounded-md text-secondary w-full text-center">
                         <Typography type="h6" className="text-sm">
                             {error}
                         </Typography>

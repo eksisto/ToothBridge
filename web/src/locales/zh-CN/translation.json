@@ -28,17 +28,33 @@
         }
     },
     "bulkSend": {
+        "title": "批量发送",
+        "subtitle": "整段文本一次性键入目标主机，适合密码、命令行和脚本。",
         "textTab": "文本",
         "duckyscriptTab": "Duckyscript",
         "placeholder": "输入或粘贴文本…",
-        "shortcutHint": "按 Ctrl+Alt+Enter 即可发送文本，也可以点击下方按钮。",
+        "shortcutHint": "按 Ctrl+Alt+Enter 即可发送文本，也可以点击右侧按钮。",
         "pasteToDevice": "粘贴到设备",
+        "buffer": "文本缓冲",
+        "counts": "{{chars}} 字符 · {{lines}} 行",
+        "clear": "清空",
+        "notConnected": "尚未连接设备，链路就绪后才能发送。",
         "storageLocked": "存储已锁定",
         "storageLockedHint": "请先完成身份验证，解锁后才能访问 Duckyscript 脚本。",
         "duckyWip": "DuckyScript 模块仍在开发中，部分功能可能不完整。",
         "selectedScript": "已选脚本：{{name}}",
         "scriptStats": "行数：{{lines}} | 预计耗时：{{time}}ms",
         "executeScript": "执行脚本"
+    },
+    "link": {
+        "ready": "链路就绪",
+        "offline": "未连接",
+        "verifying": "验证中",
+        "mismatch": "密钥不匹配",
+        "unpaired": "未配对",
+        "scanning": "扫描中",
+        "noDevice": "无设备",
+        "encryptedHint": "输入经 AES-256-GCM 加密后通过 BLE 发送"
     },
     "liveCapture": {
         "title": "实时捕获",
@@ -50,10 +66,22 @@
         "tapToFocus": "点击以聚焦键盘",
         "waitingPasswordManager": "等待密码管理器…",
         "capturing": "正在捕获输入…",
-        "keyboardToggle": "键盘"
+        "captureTarget": "按键将发往 {{name}}",
+        "offlineTitle": "目标设备未连接",
+        "fixLink": "按顶部提示完成配对或验证后即可开始输入。",
+        "offlineBody": "先建立加密链路，桌面就会变成一副无线键盘：在这里按下的每一个键，都会在目标主机上出现。",
+        "offlineStep1": "点击「连接设备」，选择你的 ToothPaste",
+        "offlineStep2": "首次使用需粘贴设备输出的配对密钥",
+        "offlineStep3": "链路就绪后回到这里直接打字",
+        "connectAction": "连接设备",
+        "keyboardTitle": "屏幕键盘",
+        "keyboardShow": "展开",
+        "keyboardHide": "收起",
+        "keyboardHint": "修饰键可锁定一次组合",
+        "historyEmpty": "按键记录"
     },
     "auth": {
-        "welcome": "欢迎使用 ToothPaste",
+        "welcome": "欢迎使用 ToothBrush",
         "chooseSecurity": "选择如何保护你的设备。",
         "setPasswordPrompt": "设置一个密码来加密存储的数据：",
         "createPassword": "创建密码",
@@ -61,7 +89,7 @@
         "orWithoutPassword": "或者不设密码，直接继续：",
         "usePasswordless": "使用免密模式",
         "passwordlessNote": "免密模式更快，但不会加密本设备上的数据；与 ToothPaste 通信时，数据仍会进行端到端加密。",
-        "unlockTitle": "解锁 ToothPaste",
+        "unlockTitle": "解锁 ToothBrush",
         "enterPassword": "你的数据受密码保护，输入密码即可继续。",
         "passwordLabel": "密码",
         "unlock": "解锁",
@@ -72,7 +100,7 @@
         "resetEverything": "全部重置，一去不返。",
         "passwordlessDesc": "当前正以免密模式访问设备。",
         "corruptedTitle": "浏览器数据已损坏",
-        "corruptedBody": "设备数据似乎已损坏，可能是浏览器的存储被部分清空导致的。你需要重新设置 ToothPaste。",
+        "corruptedBody": "设备数据似乎已损坏，可能是浏览器的存储被部分清空导致的。你需要重新设置 ToothBrush。",
         "corruptedNote": "重置将清除所有已配对的设备和已保存的数据。",
         "noteLabel": "注意：",
         "resetFresh": "重置并重新开始"
@@ -96,13 +124,31 @@
         "step3": "设备会把配对密钥自动输入到文本框里，等它输完，配对就完成了。"
     },
     "update": {
-        "title": "更新你的 ToothPaste",
-        "latestFirmware": "最新固件：{{tag}}",
-        "selectBoard": "选择开发板",
-        "connect": "连接",
-        "write": "写入",
-        "pairingInstructions": "按住 ToothPaste 上的按钮不放，同时将它插入 USB 口，即可进入配对模式。然后点击“配对”，在列表中找到设备。",
-        "success": "ToothPaste 更新成功！拔下再重新插上，即可开始使用。"
+        "title": "更新固件",
+        "firmwareTag": "固件 {{tag}}",
+        "selectBoard": "选择板型",
+        "boardLabel": "目标板型",
+        "loadingManifest": "正在获取固件列表…",
+        "connect": "连接设备",
+        "write": "写入固件",
+        "disconnect": "断开",
+        "done": "完成",
+        "stepBoard": "选择板型",
+        "stepConnect": "连接",
+        "stepWrite": "写入",
+        "stateIdle": "就绪",
+        "stateConnecting": "正在连接…",
+        "stateConnected": "已连接",
+        "stateBusy": "正在写入…",
+        "stateComplete": "写入完成",
+        "stateDisconnected": "未连接",
+        "stateError": "失败",
+        "progress": "写入进度",
+        "enterBootMode": "进入刷写模式",
+        "noBoardSelected": "尚未选择板型",
+        "errorTitle": "更新失败",
+        "pairingInstructions": "按住 ToothPaste 上的 BOOT 按钮不放，同时将它插入 USB 口，即可进入刷写模式。然后点击「连接设备」，在弹出的列表中选择它。",
+        "success": "固件写入完成。拔下 ToothPaste 再重新插上，即可开始使用。"
     },
     "editor": {
         "editScript": "编辑脚本",
@@ -122,12 +168,12 @@
         "newScript": "新建脚本",
         "importTxt": "从 .txt 文件导入",
         "listStats": "{{lines}} 行 • {{status}} • {{time}}ms",
-        "errorsShort": "❌ 错误",
-        "validShort": "✓ 有效",
+        "errorsShort": "错误",
+        "validShort": "有效",
         "noScripts": "还没有脚本。新建一个，或从文件导入。"
     },
     "inputs": {
-        "clickToStart": "点击这里开始实时发送按键",
+        "clickToStart": "点击此处开始实时发送按键",
         "noKeysSelected": "未选择按键",
         "direct": "直接发送",
         "tapKeyToSend": "点击按键即可发送",
@@ -156,6 +202,7 @@
         "statusPassthroughOn": "键盘快捷键将发送到远程设备",
         "statusPassthroughOff": "键盘快捷键只在本机生效",
         "statusMouseJiggle": "鼠标正在抖动以防休眠",
+        "touchpadOffline": "连接设备后即可遥控光标",
         "dragToMove": "拖动即可移动光标",
         "enableCaptureToUse": "开启鼠标捕获后才能使用触摸板",
         "tapToClick": "轻点即点击",
@@ -165,7 +212,7 @@
         "enablePassthroughHint": "开启“捕获快捷键”后才能使用快捷键组合"
     },
     "quickStart": {
-        "welcomeTitle": "欢迎使用 ToothPaste",
+        "welcomeTitle": "欢迎使用 ToothBrush",
         "welcomeDesc": "跨设备快速捕获并发送剪贴板内容，安全性不打折。",
         "featureE2E": "端到端加密通信",
         "featureCapture": "实时捕获键盘与鼠标输入",
@@ -178,9 +225,11 @@
         "colorGreen": "绿色",
         "colorOrange": "橙色",
         "colorRed": "红色",
-        "statusConnected": "已连接",
+        "colorGray": "灰色",
+        "statusMismatch": "密钥不匹配",
+        "statusConnected": "链路就绪",
         "statusConnectedNotPaired": "已连接，未配对",
-        "statusDisconnected": "已断开",
+        "statusDisconnected": "未连接",
         "connectDescHoldPrefix": "连接成功后，",
         "connectDescHoldBold": "长按此按钮",
         "connectDescHoldSuffix": "即可重命名该设备。",
@@ -196,39 +245,51 @@
     },
     "about": {
         "hero": {
-            "taglinePlugin": "插入",
+            "eyebrow": "ToothPaste 桌面客户端",
+            "taglineInstall": "安装",
             "taglinePair": "配对",
-            "taglinePaste": "粘贴",
-            "because": "因为有时候，你只是想打个字",
-            "andRush": "偏偏你又赶时间……",
-            "scroll": "滚动查看",
+            "taglineType": "输入",
+            "line1": "不是每台机器都装得了密码管理器，",
+            "line2": "但每台机器都认键盘。",
             "pairedDevice": "已配对设备",
-            "receiving": "正在接收"
+            "receiving": "正在接收",
+            "cta": "看看它怎么工作"
         },
         "why": {
-            "heading": "输入安全密码又麻烦又容易出错，所以我做了 ToothPaste——下面说说它的工作原理。",
-            "like": "觉得不错？",
-            "card1Body": "我是个爱折腾的开发者，经常需要把密码、命令或文本片段快速粘到没联网的设备上。",
-            "card2Title": "又或者……我只是懒",
-            "card2Body": "有时候我就是不想在那些来路不明的创客空间电脑上登录自己的密码管理器。",
-            "card3Body": "我只是想找个理由焊点东西、写点代码，结果一不小心就玩过头了。",
-            "card4Body": "与 ToothPaste 接收器配对，通过 BLE 安全发送按键。",
-            "card5Body": "使用 ECDSA 加密按键，并以自定义 ProtoBuf 数据包发送。",
-            "card6Body": "使用 Argon2 密钥派生函数（与密码管理器相同的算法）加密本地数据，且从不存储按键内容。",
-            "card7Body": "无需驱动，即可当作 USB 键盘（和鼠标）使用。",
-            "card8Body": "解密 Web 应用发来的数据包，然后像敲键盘一样输入。"
+            "heading": "为什么需要一个桌面客户端？",
+            "card1Title": "原生应用，不是浏览器标签页",
+            "card1Body": "ToothBrush 是 Tauri 2 桌面程序，不挑 Chromium 内核，也不赌 Web BLE 的支持运气，蓝牙链路直接跑在 Rust 里。",
+            "card2Body": "与 ToothPaste 接收器配对，通过 BLE 安全发送按键。",
+            "card3Body": "ECDH 配对后，以 AES-256 加密的 protobuf 封包传输；ATECC 版本上，密钥永不离开加密芯片。",
+            "card4Body": "密钥保存在操作系统钥匙串中，本地脚本库用 Argon2 加密落盘。",
+            "card5Body": "可选的全局键鼠捕获：无需聚焦窗口，直接把输入发往目标机（X11）。",
+            "card6Body": "经加密链路把文件发送到 ToothPaste 磁盘，目标机上看到的只是一块普通 U 盘。",
+            "card7Body": "应用内即可通过 Web Serial 刷写固件，支持同样的 ESP32-S3 板卡。",
+            "card8Body": "在目标机上，它就是一副普通的 USB 键盘和鼠标：无需驱动、无需安装、不留痕迹。",
+            "card9Body": "内置 Duckyscript 编辑器：在本地加密库中编写、保存并运行脚本。",
+            "eyebrow": "客户端"
+        },
+        "lineage": {
+            "title": "构建在 ToothPaste 之上",
+            "originalMeta": "Brisk4t 出品 · 固件 / 硬件 / 协议",
+            "forkMeta": "本 fork · Tauri 2 桌面客户端",
+            "forkLabel": "fork",
+            "attribution": "ToothBrush 构建在 Brisk4t 创建的 ToothPaste 之上，一个以硬件为信任根的 BLE 加密剪贴板。ESP32-S3 固件、硬件设计与加密协议均来自原项目，本仓库的贡献是原生桌面客户端。原版网页应用仍在 toothpasteapp.com 运行。",
+            "toothbrushRepo": "GitHub 上的 ToothBrush",
+            "upstreamRepo": "ToothPaste（原项目）",
+            "website": "toothpasteapp.com",
+            "license": "遵循 AGPL-3.0，与原项目一致。",
+            "issues": "欢迎在 GitHub 提交 issue 与想法。",
+            "eyebrow": "传承"
         },
         "demo": {
             "yourComputer": "你的电脑",
             "closeNotepad": "关闭记事本",
             "startTyping": "开始打字…",
             "notepad": "记事本",
-            "start": "开始"
-        },
-        "cta": {
-            "learnMore": "想了解更多？",
-            "availableOnGitHub": "ToothPaste 已在 GitHub 上发布，任何人都可以亲自试用。",
-            "stillRolling": "项目还在慢慢打磨中，issue 和功能建议都欢迎，不过可能要等一阵才会处理。无论是想合作、贡献代码，还是单纯想聊聊这个项目，都欢迎随时找我！"
+            "start": "开始",
+            "eyebrow": "交互演示",
+            "hint": "在左侧框里打字、移动鼠标，已配对设备会跟着动。"
         }
     },
     "files": {
@@ -241,6 +302,7 @@
         "send": "发送到设备",
         "working": "处理中…",
         "clear": "清空已上传文件",
+        "capacityFree": "剩余 / 总容量",
         "capacity": "设备容量",
         "maxFile": "单文件上限",
         "link": "BLE 链路",
@@ -248,8 +310,10 @@
         "selected": "已选择 {{count}} 个文件",
         "remove": "移除",
         "notReady": "请先连接并验证 ToothPaste 设备。",
+        "connectAction": "连接设备",
         "unsupported": "文件传输需要 0.11.0 或更新固件。",
         "refresh": "重试",
+        "linkTooSmall": "当前 BLE 链路的 MTU 太小，无法承载文件分片。",
         "noStorage": "设备没有 PSRAM 缓冲区或剩余空间不足。",
         "sending": "发送中…",
         "storing": "正在写入目标机磁盘…",
@@ -263,6 +327,6 @@
         "sendFailed": "发送失败：{{message}}"
     },
     "common": {
-        "cancel": "取消"
+        "close": "关闭"
     }
 }

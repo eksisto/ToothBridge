@@ -5,7 +5,8 @@ import { Typography } from "@material-tailwind/react";
 import { ClickButtonGroup } from "../shared/buttons";
 import type { ClickButtonConfig } from "../shared/buttons";
 import { KeyComposer } from "./sharedComponents";
-import { ArrowUpOnSquareStackIcon, CursorArrowRaysIcon } from "@heroicons/react/24/outline";
+import { ArrowUpOnSquareStackIcon, CursorArrowRaysIcon, SignalSlashIcon } from "@heroicons/react/24/outline";
+import { ConnectionStatus } from "../../context/BLEContext";
 
 interface TouchpadProps {
     captureMouse: boolean;
@@ -18,6 +19,8 @@ interface TouchpadProps {
     onSendScroll?: (delta: number) => void;
     leftButtonColumn?: ReactNode;
     rightButtonColumn?: ReactNode;
+    status?: ConnectionStatus;
+    deviceName?: string | null;
 }
 
 export default function Touchpad({
@@ -31,8 +34,11 @@ export default function Touchpad({
     onSendScroll,
     leftButtonColumn,
     rightButtonColumn,
+    status = ConnectionStatus.ready,
+    deviceName,
 }: TouchpadProps) {
     const { t } = useTranslation();
+    const ready = status === ConnectionStatus.ready;
     // Multi-touch tracking for scroll
     const lastTwoFingerDistanceRef = useRef<number | null>(null);
     const touchSurfaceRef = useRef<HTMLDivElement | null>(null);
@@ -138,26 +144,42 @@ export default function Touchpad({
                 {rightButtonColumn}
             </div>
 
-            <div className="flex items-center justify-center opacity-70 pointer-events-none select-none text-text p-4 absolute left-0 right-0 top-1/2 -translate-y-1/2 w-full z-10 text-center gap-1">
-                <CursorArrowRaysIcon className="h-10 w-10 opacity-70 text-text" />
-                <Typography
-                    type="h6"
-                    className="font-light"
-                    aria-hidden="true"
-                >
-                    {captureMouse ? t('inputs.dragToMove') : t('inputs.enableCaptureToUse')}
-                </Typography>
+            <div className="pointer-events-none absolute left-0 right-0 top-1/2 z-10 flex w-full -translate-y-1/2 flex-col items-center justify-center gap-2 px-16 text-center select-none">
+                {ready ? (
+                    <>
+                        <span className={`flex h-12 w-12 items-center justify-center rounded-full border ${
+                            captureMouse ? "border-primary/50 bg-primary/10 text-primary" : "border-ash bg-well text-dust"
+                        }`}>
+                            <CursorArrowRaysIcon className="h-5 w-5" />
+                        </span>
+                        <span className="text-sm font-light text-text/85">
+                            {captureMouse ? t('inputs.dragToMove') : t('inputs.enableCaptureToUse')}
+                        </span>
+                        {captureMouse && (
+                            <span className="font-header text-[11px] text-dust" aria-hidden="true">
+                                {t('inputs.tapToClick')}
+                            </span>
+                        )}
+                        {deviceName && (
+                            <span className="mt-1 font-header text-[10px] uppercase tracking-[0.16em] text-dust/70">
+                                {deviceName}
+                            </span>
+                        )}
+                    </>
+                ) : (
+                    <>
+                        <span className="flex h-12 w-12 items-center justify-center rounded-full border border-ash bg-well text-dust">
+                            <SignalSlashIcon className="h-5 w-5" />
+                        </span>
+                        <span className="font-display text-base font-medium text-text">
+                            {t('liveCapture.offlineTitle')}
+                        </span>
+                        <span className="max-w-[240px] font-header text-[11px] leading-relaxed text-dust">
+                            {t('inputs.touchpadOffline')}
+                        </span>
+                    </>
+                )}
             </div>
-
-            {captureMouse && (
-                <Typography
-                    type="h6"
-                    className="flex items-center justify-center mt-2 opacity-70 pointer-events-none select-none text-text whitespace-pre-wrap font-light absolute left-0 right-0 top-1/2 translate-y-3 w-full z-10 text-center"
-                    aria-hidden="true"
-                >
-                    {t('inputs.tapToClick')}
-                </Typography>
-            )}
 
             {/* Mobile touch surface */}
             <div

@@ -49,11 +49,11 @@ export function KeyboardShortcutButton({ label, keySequence, wasSwipe, onSendKey
         setTimeout(() => setIsPressed(false), 100);
     };
 
-    return (
-        <button
-            className={`min-h-14 flex justify-center items-center flex-1 min-w-0 transition-colors cursor-pointer select-none overflow-hidden ${
-                isPressed ? "bg-white text-ink" : "bg-background text-text"
-            }`}
+        return (
+            <button
+                className={`min-h-14 flex justify-center items-center flex-1 min-w-0 transition-colors cursor-pointer select-none overflow-hidden ${
+                    isPressed ? "bg-primary text-white" : "bg-background text-text hover:bg-ash/50"
+                }`}
             onTouchStart={handleTouchStart}
             onTouchMove={handleTouchMove}
             onTouchEnd={handlePress}
@@ -212,7 +212,7 @@ export function ClickButtonGroup({ buttons, onButtonPress, onButtonRelease }: Cl
 
     const getButtonClass = (buttonId: string | number, rounded: string) => {
         const isPressed = pressedButton === buttonId;
-        const bgColor = isPressed ? "bg-white text-ink" : "bg-ink text-text";
+        const bgColor = isPressed ? "bg-primary text-white" : "bg-ink text-text";
         return `h-16 flex justify-center items-center flex-1 transition-colors cursor-pointer select-none ${bgColor} ${rounded}`;
     };
 
@@ -254,6 +254,9 @@ interface IconToggleButtonProps {
     className?: string;
     expandDirection?: "left" | "right";
     connectionStatus?: number;
+    // "sm" is for the scaled-down About demo panel, where 40px buttons crowd
+    // the mock screen; the real capture surface keeps "md".
+    size?: "md" | "sm";
 }
 
 /**
@@ -268,7 +271,8 @@ export function IconToggleButton({
     hoverText = "", // Text to show on hover
     className = "", // Additional classes
     expandDirection = "left", // Direction to expand on hover: "left" or "right"
-    connectionStatus = 0 // 1 = ready (verified), anything else blocks input
+    connectionStatus = 0, // 1 = ready (verified), anything else blocks input
+    size = "md",
 }: IconToggleButtonProps) {
     const [isHovered, setIsHovered] = React.useState(false);
     const [isClicked, setIsClicked] = React.useState(false);
@@ -284,7 +288,6 @@ export function IconToggleButton({
     const inputEnabled = connectionStatus === 1;
 
     const getButtonStyle = () => {
-        const bgColor = "bg-ink";
         const clickBgColor = inputEnabled ? "bg-primary" : "bg-secondary";
         const positionClass = expandDirection === "right" ? "left-0" : "right-0";
         const flexOrder = expandDirection === "right" ? "" : "flex-row-reverse";
@@ -294,25 +297,25 @@ export function IconToggleButton({
         }
 
         if (isHovered) {
-            return `absolute ${positionClass} top-0 w-auto px-3 bg-white text-ink ${flexOrder}`;
+            return `absolute ${positionClass} top-0 w-auto px-3 bg-ash text-text ${flexOrder}`;
         }
 
-        return `w-10 ${toggled ? "bg-white text-ink" : `${bgColor} text-text`}`;
+        return `${size === "sm" ? "w-9" : "w-10"} ${toggled ? "bg-primary/15 text-primary border-primary/50" : "bg-ink text-text"}`;
     };
 
     return (
-        <div className={`relative w-10 h-10`}>
+        <div className={`relative ${size === "sm" ? "w-9 h-9" : "w-10 h-10"}`}>
             <div
                 title={title}
                 onClick={inputEnabled ? handleClick : undefined}
                 onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={() => setIsHovered(true)}
                 onMouseLeave={() => setIsHovered(false)}
-                className={`border border-ash h-10 flex justify-center items-center p-2 rounded-lg transition-all ${
+                className={`border border-ash ${size === "sm" ? "h-9 p-1.5" : "h-10 p-2"} flex justify-center items-center rounded-lg transition-all ${
                     inputEnabled ? "cursor-pointer" : "cursor-not-allowed"
                 } select-none ${getButtonStyle()} ${className}`}
             >
-                {Icon && <Icon className="h-5 w-5" />}
+                {Icon && <Icon className={size === "sm" ? "h-4 w-4" : "h-5 w-5"} />}
                 {(isHovered || isClicked) && hoverText && (
                     <span className="font-header mx-2 whitespace-nowrap text-sm font-medium">
                         {hoverText}

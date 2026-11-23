@@ -248,7 +248,7 @@ export function KeyComposer({ onSendKeyboardShortcut }: { onSendKeyboardShortcut
                                         className={`min-h-14 flex justify-center items-center flex-1 min-w-0 transition-colors cursor-pointer select-none overflow-hidden ${
                                             selectedKeys.includes(button.key)
                                                 ? "bg-primary text-white"
-                                                : `bg-none text-text hover:bg-white hover:text-ink ${directMode ? "active:bg-primary active:text-white" : ""}`
+                                                : `bg-none text-text hover:bg-ash/50 ${directMode ? "active:bg-primary active:text-white" : ""}`
                                         }`}
                                     >
                                         <span className="text-sm font-medium text-center px-1 line-clamp-1">{button.label}</span>
@@ -294,8 +294,8 @@ export function KeyComposer({ onSendKeyboardShortcut }: { onSendKeyboardShortcut
                 <button
                     onClick={toggleDirectMode}
                     aria-pressed={directMode}
-                    className={`h-12 px-4 flex justify-center items-center font-medium border-r border-ink transition-colors ${
-                        directMode ? "bg-primary text-white" : "bg-ash text-text hover:bg-white hover:text-ink"
+                    className={`h-12 px-4 flex justify-center items-center font-medium border-r border-background/60 transition-colors ${
+                        directMode ? "bg-primary text-white" : "bg-ash text-text hover:bg-graphite"
                     }`}>{t('inputs.direct')}
                 </button>
 
@@ -308,11 +308,11 @@ export function KeyComposer({ onSendKeyboardShortcut }: { onSendKeyboardShortcut
                         <button
                             onClick={clearKeys}
                             disabled={selectedKeys.length === 0}
-                            className="h-12 px-4 flex justify-center items-center font-medium bg-ash disabled:opacity-50 disabled:cursor-not-allowed text-text hover:bg-white hover:text-ink transition-colors">{t('inputs.clear')}
+                            className="h-12 px-4 flex justify-center items-center font-medium bg-ash disabled:opacity-50 disabled:cursor-not-allowed text-text hover:bg-graphite transition-colors">{t('inputs.clear')}
                         </button>
 
                         {/* Composition Text */}
-                        <div className="flex-1 flex items-center justify-center px-3 py-2 bg-none text-text font-mono text-md overflow-x-auto whitespace-nowrap">
+                        <div className="flex-1 flex items-center justify-center px-3 py-2 bg-none text-dust font-mono text-md overflow-x-auto whitespace-nowrap">
                             {compositionDisplay}
                         </div>
 
@@ -321,7 +321,7 @@ export function KeyComposer({ onSendKeyboardShortcut }: { onSendKeyboardShortcut
                             disabled={selectedKeys.length === 0}
                             className={`h-12 px-5 flex justify-center items-center font-medium transition-colors ${
                                 selectedKeys.length > 0
-                                    ? "bg-primary text-white hover:bg-blue-700 cursor-pointer"
+                                    ? "bg-primary text-white hover:bg-primary/85 cursor-pointer"
                                     : "bg-ash text-text cursor-not-allowed opacity-50"
                             }`}>{t('inputs.send')}
                         </button>
@@ -354,7 +354,7 @@ function ArrowKeyButton({ title, enabled, onPress, Icon }: ArrowKeyButtonProps) 
             onClick={enabled ? onPress : undefined}
             className={`w-10 h-10 flex items-center justify-center rounded-lg border border-ash bg-ink text-text select-none transition-colors ${
                 enabled
-                    ? "cursor-pointer hover:bg-white hover:text-ink active:bg-primary active:text-white"
+                    ? "cursor-pointer hover:border-graphite hover:bg-ash/40 active:bg-primary active:text-white active:border-transparent"
                     : "cursor-not-allowed opacity-50"
             }`}
         >
@@ -423,7 +423,7 @@ function MediaPresetButton({ title, enabled, onPress, Icon, className = "w-10" }
             aria-disabled={!enabled}
             onClick={enabled ? handleClick : undefined}
             className={`h-10 flex items-center justify-center rounded-lg border border-ash select-none transition-colors ${
-                pressed ? "bg-primary text-white" : "bg-ink text-text hover:bg-white hover:text-ink"
+                pressed ? "bg-primary text-white border-transparent" : "bg-ink text-text hover:border-graphite hover:bg-ash/40"
             } ${enabled ? "cursor-pointer" : "cursor-not-allowed opacity-50"} ${className}`}
         >
             <Icon className="h-5 w-5" />
@@ -434,6 +434,7 @@ function MediaPresetButton({ title, enabled, onPress, Icon, className = "w-10" }
 interface MediaPresetMenuProps {
     status: ConnectionStatus;
     sendEncrypted: SendEncrypted;
+    compact?: boolean;
 }
 
 /**
@@ -441,7 +442,7 @@ interface MediaPresetMenuProps {
  * permanent column. The panel stays open for repeated taps (e.g. volume) and
  * dismisses on an outside pointer down.
  */
-export function MediaPresetMenu({ status, sendEncrypted }: MediaPresetMenuProps) {
+export function MediaPresetMenu({ status, sendEncrypted, compact = false }: MediaPresetMenuProps) {
     const { t } = useTranslation();
     const [isOpen, setIsOpen] = React.useState(false);
     const menuRef = React.useRef<HTMLDivElement | null>(null);
@@ -469,10 +470,11 @@ export function MediaPresetMenu({ status, sendEncrypted }: MediaPresetMenuProps)
                 Icon={MusicalNoteIcon}
                 hoverText={t('inputs.mediaControls')}
                 connectionStatus={status}
+                size={compact ? "sm" : "md"}
             />
-            {isOpen && (
-                <div className="absolute right-12 top-0 z-50 rounded-lg border-2 border-ash bg-ink p-2">
-                    <div className="grid grid-cols-[repeat(3,2.5rem)] gap-1">
+                {isOpen && (
+                    <div className="absolute right-12 top-0 z-50 rounded-lg border border-ash bg-ink shadow-panel p-2">
+                        <div className="grid grid-cols-[repeat(3,2.5rem)] gap-1">
                         {MEDIA_PRESETS.map(({ titleKey, code, Icon }) => (
                             <MediaPresetButton
                                 key={code}
@@ -506,6 +508,7 @@ interface RightButtonColumnProps {
     status: ConnectionStatus;
     sendEncrypted: SendEncrypted;
     sendKeyboardShortcut: (keySequence: string[]) => void;
+    compact?: boolean;
 }
 
 export function RightButtonColumn({
@@ -518,6 +521,7 @@ export function RightButtonColumn({
     status,
     sendEncrypted,
     sendKeyboardShortcut,
+    compact = false,
 }: RightButtonColumnProps) {
     const { t } = useTranslation();
     const [isMenuOpen, setIsMenuOpen] = React.useState(false);
@@ -533,6 +537,7 @@ export function RightButtonColumn({
                 Icon={CursorArrowRaysIcon}
                 hoverText={t('inputs.mouseCaptureToggle')}
                 connectionStatus={status}
+                size={compact ? "sm" : "md"}
             />
         );
     }
@@ -547,6 +552,7 @@ export function RightButtonColumn({
                 Icon={ArrowUpOnSquareStackIcon}
                 hoverText={t('inputs.captureShortcutsHover')}
                 connectionStatus={status}
+                size={compact ? "sm" : "md"}
             />
         );
     }
@@ -566,6 +572,7 @@ export function RightButtonColumn({
                 Icon={CursorArrowRippleIcon}
                 hoverText={t('inputs.mouseJiggle')}
                 connectionStatus={status}
+                size={compact ? "sm" : "md"}
             />
         );
     }
@@ -580,11 +587,12 @@ export function RightButtonColumn({
                     Icon={EllipsisVerticalIcon}
                     hoverText={t('inputs.shortcutsHover')}
                     connectionStatus={status}
+                    size={compact ? "sm" : "md"}
                 />
                 {isMenuOpen && (
                     <div
-                        className="absolute right-0 top-12 rounded-lg z-50 w-48 max-h-80 overflow-y-auto p-2 border-2 border-ash"
-                        style={{ scrollbarColor: "#555 transparent" }}
+                        className="absolute right-0 top-12 rounded-lg z-50 w-48 max-h-80 overflow-y-auto p-2 border border-ash bg-ink shadow-panel"
+                        style={{ scrollbarColor: "#3a434e transparent" }}
                     >
                         <div className="flex flex-col gap-2">
                             {SHORTCUTS_MENU.map((shortcut, idx) => (
@@ -594,7 +602,7 @@ export function RightButtonColumn({
                                         sendKeyboardShortcut(shortcut.keys);
                                         setIsMenuOpen(false);
                                     }}
-                                    className="w-full font-header px-4 py-2 text-left text-sm font-medium bg-ink text-text rounded-lg border border-ash hover:bg-white hover:text-ink transition-colors"
+                                    className="w-full font-header px-4 py-2 text-left text-sm font-medium bg-transparent text-text rounded-lg border border-transparent hover:border-ash hover:bg-ash/50 transition-colors"
                                 >
                                     {shortcut.label}
                                 </button>
@@ -607,7 +615,7 @@ export function RightButtonColumn({
     }
 
     return (
-        <div className="flex flex-col space-y-2">
+        <div className={`flex flex-col ${compact ? "space-y-1" : "space-y-2"}`}>
             <div>
                 <CaptureMouseButton />
             </div>
@@ -618,7 +626,7 @@ export function RightButtonColumn({
                 <MouseJiggleButton />
             </div>
             <div>
-                <MediaPresetMenu status={status} sendEncrypted={sendEncrypted} />
+                <MediaPresetMenu status={status} sendEncrypted={sendEncrypted} compact={compact} />
             </div>
             <div>
                 <ShortcutsMenuButton />

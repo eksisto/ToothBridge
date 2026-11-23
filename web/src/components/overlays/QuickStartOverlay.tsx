@@ -125,7 +125,8 @@ function buildStepsMap(t: (key: string) => string): Record<string, TourStep[]> {
                     <ul className="list-disc list-inside space-y-1 text-sm">
                         <Typography className="font-body"><span className="text-primary font-body font-semibold">{t('quickStart.colorGreen')}</span> - {t('quickStart.statusConnected')}</Typography>
                         <Typography className="font-body"><span className="text-orange font-body font-semibold">{t('quickStart.colorOrange')}</span> - {t('quickStart.statusConnectedNotPaired')}</Typography>
-                        <Typography className="font-body"><span className="text-secondary font-body font-semibold">{t('quickStart.colorRed')}</span> - {t('quickStart.statusDisconnected')}</Typography>
+                        <Typography className="font-body"><span className="text-secondary font-body font-semibold">{t('quickStart.colorRed')}</span> - {t('quickStart.statusMismatch')}</Typography>
+                        <Typography className="font-body"><span className="text-dust font-body font-semibold">{t('quickStart.colorGray')}</span> - {t('quickStart.statusDisconnected')}</Typography>
                     </ul>
                 </div>
                 <br/>
@@ -404,15 +405,15 @@ export default function QuickStartOverlay({ onChangeOverlay, activeView = 'live'
                 {/* Tooltip Card */}
                 <div
                     key={currentStep}
-                    className="bg-ink p-5 rounded-lg shadow-lg pointer-events-auto flex flex-col overflow-visible"
+                    className="border border-ash bg-ink p-5 rounded-xl shadow-panel pointer-events-auto flex flex-col overflow-visible"
                     style={{...gridStyles, height: 'auto'}}
                     onClick={(e) => e.stopPropagation()}
                 >
-                    <div className="flex justify-between items-start mb-3">
-                        <Typography type="h5" className="font-header text-text">
+                    <div className="flex justify-between items-start mb-3 gap-2">
+                        <Typography type="h5" className="min-w-0 flex-1 font-header text-text">
                             {step.title}
                         </Typography>
-                        <span className="text-xs font-header text-primary ml-2">
+                        <span className="shrink-0 whitespace-nowrap text-xs font-header text-primary">
                             {currentStep + 1} / {steps.length}
                         </span>
                     </div>

@@ -74,8 +74,8 @@ function App() {
               {renderView()}
                           <GridBackground
                 filledSquares={[]}
-                squareSize={25}
-                borderColor="rgba(255, 255, 255, 0.1)"
+                squareSize={32}
+                borderColor="rgba(231, 237, 244, 0.045)"
                 borderWidth={1}
                 className="z-0"
               />

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, useContext } from "react";
 import type { MouseEvent, PointerEvent, WheelEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-import { Typography } from "@material-tailwind/react";
 import { CommandLineIcon } from "@heroicons/react/24/outline";
 import { BLEContext, ConnectionStatus } from "../context/BLEContext";
 import Keyboard from "../components/Keyboard/Keyboard";
@@ -44,7 +43,7 @@ export default function LiveCapture() {
     const mobileInputRef = useRef<HTMLInputElement | null>(null); // Ref for mobile input
 
     // Contexts
-    const { status, sendEncrypted } = useContext(BLEContext)!;
+    const { status, sendEncrypted, device } = useContext(BLEContext)!;
 
     // Mouse Vars
     const mouseStartPos = useRef<Point | null>(null);
@@ -248,53 +247,50 @@ export default function LiveCapture() {
     const globalCapture = useGlobalCapture(sendEncrypted);
 
     return (
-        <div className="flex flex-col flex-1 w-full p-0 md:p-4 bg-transparent text-text z-10">
-            <div className="hidden xl:block">
-                <Keyboard listenerRef={inputRef} deviceStatus={status} sendEncrypted={sendEncrypted}></Keyboard>
-            </div>
-
+        <div className="flex flex-col flex-1 w-full gap-3 p-3 md:p-4 bg-transparent text-text z-10 min-h-0 overflow-y-auto">
             {globalCapture.mode !== null && (
-                <div className="flex items-center gap-3 mb-2 px-3 py-2 rounded-lg border border-ash bg-ink text-sm">
+                <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-lg border border-ash bg-face px-3 py-2 text-xs">
+                    <span className="font-display text-[10px] uppercase tracking-[0.2em] text-dust">
+                        SYSTEM
+                    </span>
                     <button
                         onClick={() => (globalCapture.active ? globalCapture.stop() : globalCapture.start())}
                         disabled={globalCapture.mode !== "x11" || status !== ConnectionStatus.ready}
-                        className={`px-3 py-1 rounded-md border cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                            globalCapture.active ? "border-primary text-primary" : "border-secondary text-text"
+                        className={`px-2.5 py-1 rounded-md border text-xs font-medium cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                            globalCapture.active
+                                ? "border-primary/60 text-primary bg-primary/10"
+                                : "border-ash text-text hover:bg-ash/60"
                         }`}
                     >
                         {globalCapture.active ? t('liveCapture.stopGlobalCapture') : t('liveCapture.startGlobalCapture')}
                     </button>
-                    <span className="opacity-70">
+                    <span className="text-dust">
                         {globalCapture.mode === "x11"
                             ? globalCapture.active
                                 ? t('liveCapture.globalActive')
                                 : t('liveCapture.globalInactive')
                             : t('liveCapture.globalUnsupported')}
                     </span>
-                    {globalCapture.error && <span className="text-error">{globalCapture.error}</span>}
+                    {globalCapture.error && <span className="text-secondary">{globalCapture.error}</span>}
                 </div>
             )}
 
             {/* Mobile Input Area - Visible only on small screens */}
-            <div className="xl:hidden flex flex-row mt-4 mb-1 rounded-lg transition-all border border-ash min-h-12 bg-ink focus-within:bg-background relative group opacity-50">
-                <Typography
-                    type="h5"
-                    className="flex items-center justify-center opacity-70 pointer-events-none select-none text-white p-4 whitespace-pre-wrap font-light absolute inset-0 z-0 group-focus-within:hidden"
+            <div className="xl:hidden shrink-0 flex flex-row rounded-lg transition-all border border-ash min-h-[52px] bg-ink focus-within:border-primary/40 focus-within:bg-background relative group">
+                <div
+                    className="flex items-center justify-center gap-3 pointer-events-none select-none text-text/80 p-4 whitespace-pre-wrap font-light absolute inset-0 z-0 group-focus-within:hidden transition-colors"
                     aria-hidden="true"
                 >
-                    <div className="flex items-center gap-2">
-                        {t('liveCapture.tapToFocus')}
-                        <CommandLineIcon className="h-6 w-6 text-white opacity-50" />
-                    </div>
-                </Typography>
+                    {t('liveCapture.tapToFocus')}
+                    <CommandLineIcon className="h-5 w-5 opacity-50" />
+                </div>
 
-                <Typography
-                    type="h5"
-                    className="hidden group-focus-within:flex opacity-70 items-center justify-center pointer-events-none select-none text-white p-4 whitespace-pre-wrap font-light absolute inset-0 z-0"
+                <div
+                    className="hidden group-focus-within:flex items-center justify-center pointer-events-none select-none text-primary/80 p-4 whitespace-pre-wrap font-light absolute inset-0 z-0"
                     aria-hidden="true"
                 >
                     {isAutofillFocused ? t('liveCapture.waitingPasswordManager') : t('liveCapture.capturing')}
-                </Typography>
+                </div>
 
                 <div className="flex-1 flex flex-col justify-center items-center">
                     {/* Mobile input for keyboard capture */}
@@ -357,7 +353,7 @@ export default function LiveCapture() {
                 </div> */}
             </div>
 
-            {/* Desktop Layout - Hidden on small screens */}
+            {/* Desktop capture console - the primary surface */}
             <KeyboardMouse
                 inputRef={inputRef}
                 handleKeyDown={handleKeyDown}
@@ -376,6 +372,7 @@ export default function LiveCapture() {
                 isFocused={isFocused}
                 setIsFocused={setIsFocused}
                 status={status}
+                deviceName={device?.name}
                 sendEncrypted={sendEncrypted}
                 onMouseDown={onMouseDown}
                 onMouseUp={onMouseUp}
@@ -387,6 +384,11 @@ export default function LiveCapture() {
                 sendMouseReport={sendMouseReport}
             />
 
+            {/* On-screen keyboard dock, below the capture console */}
+            <div className="hidden xl:block shrink-0">
+                <Keyboard listenerRef={inputRef} deviceStatus={status} sendEncrypted={sendEncrypted}></Keyboard>
+            </div>
+
             {/* Mobile Touchpad Layout - Visible only on small screens */}
             <Touchpad
                 captureMouse={captureMouse}
@@ -397,6 +399,8 @@ export default function LiveCapture() {
                 onSendMouseClick={sendMouseReport}
                 onSendKeyboardShortcut={sendKeyboardShortcut}
                 onSendScroll={onTouchScroll}
+                status={status}
+                deviceName={device?.name}
                 leftButtonColumn={<ArrowKeyPad status={status} sendEncrypted={sendEncrypted} />}
                 rightButtonColumn={<RightButtonColumn
                     captureMouse={captureMouse}
