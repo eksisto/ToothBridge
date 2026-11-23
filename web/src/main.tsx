@@ -5,10 +5,14 @@ import './i18n';
 import App from './App';
 import { ErrorBoundary } from "react-error-boundary";
 import type { FallbackProps } from "react-error-boundary";
+import { installExternalLinkHandler } from "./lib/externalLinks";
 
 function ErrorFallback({ error }: FallbackProps) {
   return <div>Oops: {error.message}</div>;
 }
+
+// Desktop links must leave the WebView; browser builds keep native behavior
+installExternalLinkHandler();
 
 
 // Desktop: mirror console output to the Rust process stdout for diagnostics
