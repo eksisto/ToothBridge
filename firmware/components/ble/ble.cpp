@@ -1,6 +1,7 @@
 #include "ble.h"
 #include "NeoPixelRMT.h"
 #include "StateManager.h"
+#include "mscSpike.h"
 #include "esp_log.h"
 
 #include "host/ble_att.h"
@@ -65,6 +66,10 @@ void DeviceServerCallbacks::onDisconnect(BLEServer* bluServer)
   if (bluServer->getConnectedCount() <= 1) {
     bleConnId = 0;
     decryptFailedNotified = false; // re-arm the per-connection DECRYPT_FAILED throttle
+    // A client that disconnects mid-transfer can never finish it; drop the
+    // staging state so the next connection is not stuck on "already active".
+    mscSpikeAbortActive();
+    fileTransferReset();
     if (manualDisconnect) {
       manualDisconnect = false;
       stateManager->setState(NOT_CONNECTED);

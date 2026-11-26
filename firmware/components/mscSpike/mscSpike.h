@@ -41,6 +41,10 @@ bool mscSpikeEndTransfer(uint32_t id, char* err, size_t errlen);
 
 void mscSpikeAbortTransfer(uint32_t id);
 
+// Abort whatever transfer is active, no id needed. Used on BLE disconnect:
+// the sending client is gone, so a half-received transfer can never complete.
+void mscSpikeAbortActive();
+
 // Delete all files in UPLOADS/ (the spike test files at the root stay).
 // Returns 0 on success, 1 on failure.
 uint8_t mscSpikeClearUploads(char* err, size_t errlen);

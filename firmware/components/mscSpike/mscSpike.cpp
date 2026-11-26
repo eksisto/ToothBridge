@@ -828,6 +828,18 @@ void mscSpikeAbortTransfer(uint32_t id)
   ESP_LOGW(TAG, "transfer id=%lu aborted", (unsigned long)id);
 }
 
+// Runs on the NimBLE host task while the packet task may be mid-chunk, so
+// only the state variables are reset here: mbedtls_sha256_free() from this
+// task could race with a concurrent sha256_update(). The context holds no
+// heap and is re-initialized by the next BeginTransfer, so skipping the
+// free is safe.
+void mscSpikeAbortActive()
+{
+  if (!s_xfer_active) return;
+  ESP_LOGW(TAG, "transfer id=%lu aborted on disconnect", (unsigned long)s_xfer_id);
+  resetTransfer();
+}
+
 uint8_t mscSpikeClearUploads(char* err, size_t errlen)
 {
   detachUsbForWrite();
@@ -1047,6 +1059,8 @@ bool mscSpikeEndTransfer(uint32_t, char* err, size_t errlen)
 }
 
 void mscSpikeAbortTransfer(uint32_t) {}
+
+void mscSpikeAbortActive() {}
 
 uint8_t mscSpikeClearUploads(char* err, size_t errlen)
 {

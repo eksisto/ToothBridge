@@ -18,6 +18,14 @@ static const char* TAG = "BLE_TASK";
 static uint32_t s_fileAckCount = 0;
 static uint32_t s_fileExpected = 0;
 
+// Drop the ACK pacing state. Called on BLE disconnect so the next connection
+// does not inherit this one's chunk cadence.
+void fileTransferReset()
+{
+  s_fileAckCount = 0;
+  s_fileExpected = 0;
+}
+
 static void put32le(uint8_t* p, uint32_t v)
 {
   p[0] = (uint8_t)(v & 0xff);
