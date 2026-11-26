@@ -3,8 +3,9 @@
 文件传输的目标：在 ToothBrush 里拖入/粘贴/选择文件，经现有 AES-GCM BLE 通道传到
 ToothPaste，落到只读 MSC 卷的 `UPLOADS/` 目录，目标机打开磁盘即可取用。
 
-> 状态：**已跑通 256 KB 端到端**（2026-11-22，SuperMini + Linux，目标文件 SHA-256 一致）。
-> 吞吐计时和 1 MB/图片测试仍待补；详见下方「实测记录」。
+> 状态：**断线复位、取消、256 KB / 1 MB 端到端已在 0.11.1 上板验收通过**（2026-11-26，
+> SuperMini + Linux，P0 修复后 6/6 项 PASS，吞吐 14.2 KiB/s）。
+> 小文件 / 图片 / 粘贴 / 清空 / 超限 / MTU 256 / App 本体计时仍待补；详见下方「实测记录」。
 
 ## 组成
 
@@ -62,6 +63,32 @@ ESP32-S3
   配对槽中），因此本轮没有重跑文件传输。MTU 517 下 `maxChunk` 仍是 420 B，
   该路径未改；需要用 Tauri 或重新配对的探针复测。
 - MTU 256 回退已编译并刷入板子，但仍需要能协商 256 的中心设备实测。
+
+### 断线复位与取消验收（2026-11-26，固件 0.11.1）
+
+0.11.1 修复：BLE 断开时固件主动复位传输状态（`onDisconnect` →
+`mscSpikeAbortActive()` + ACK 计数清零），App 侧 Files 视图在发送阶段提供
+取消按钮（`FILE_ABORT`）。旧固件（≤0.11.0）传输中断开 BLE 后，
+下一次 FILE_BEGIN 会被 "transfer already active" 拒绝，只能重启板子。
+
+上板测试以 ToothBrush 桌面端自己的身份运行（密钥运行时从 OS 钥匙串读取，
+bleak 客户端），SuperMini + Debian 13，MTU 517 / 2M PHY / 420 B 分片：
+
+| 项 | 结果 |
+|---|---|
+| 固件版本 | PASS：FILE_CAPS 链路确认 fw=0.11.1 |
+| P0 断线复位 | PASS：BEGIN + 4 分片后强制断开 → 重连 → 新 BEGIN 被接受 |
+| 取消 | PASS：FILE_ABORT 回 code=0x10 "aborted"；随后新 BEGIN 立即被接受 |
+| 256 KB 全流程 | PASS：发送 18.05 s，总 22.73 s，目标机文件 SHA-256 一致 |
+| 1 MB 全流程 | PASS：发送 72.09 s（**14.2 KiB/s**），总 88.06 s（含 USB 重枚举），SHA-256 一致 |
+| 卷健康 | PASS：多次传输/取消/重枚举后 `verify_msc.sh` 全项通过（RO=1、只读挂载、写被拒） |
+| 暂存语义 | PASS：中断/取消的文件未出现在 UPLOADS/（只留完整传输的两个测试文件） |
+
+吞吐说明：14.2 KiB/s 是 bleak 探针路径（每批 8 片等 ACK、逐片串行写）。
+ToothBrush 桌面端（Tauri + btleplug，WRITE_WINDOW=1 同样串行）的分段计时
+仍待用 App 本体补测一次 1 MB；当前两种路径结构相同，预期同一量级。
+远低于 MTU 517 / 2M PHY 的链路上限，主要受每片一次 GATT 写 + 每 8 片一次
+ACK 往返限制，后续调优方向是加大在途窗口（`WRITE_WINDOW`）与 ACK 间隔。
 
 ## 容量与缓冲区
 
@@ -137,14 +164,14 @@ npm run dev     # 或 npm run build
 | MTU 256 回退 | 用能协商 256 的中心设备 | PENDING（`maxChunk = mtu - 96` 已编译并刷入，name/mime 截断已生效，待 256 中心） |
 | 小文件 | 64 KB PNG/BIN | PENDING |
 | 中文件 | 256 KB | PASS：目标文件 SHA-256 一致 |
-| 大文件 | 1 MB | PENDING |
+| 大文件 | 1 MB | PASS：发送 72.09 s（14.2 KiB/s），总 88.06 s，SHA-256 一致（2026-11-26） |
 | 图片 | BMP/PNG/JPEG | PENDING（拖入/粘贴路径） |
 | 粘贴 | 剪贴板图片 | PENDING |
 | 清空 | 清空按钮 | PENDING |
-| 中断 | 传输中取消/断开 | PENDING |
+| 中断 | 传输中取消/断开 | PASS（0.11.1 上板实测：断线后新 BEGIN 被接受、FILE_ABORT 回 aborted，2026-11-26） |
 | USB | 传输后 | PASS：4 接口 + HID 恢复 |
 | 超限 | 文件 > maxFile | PENDING |
-| 吞吐 | 记录 App 分段计时 | PENDING（已加计时，待 1 MB） |
+| 吞吐 | 记录 App 分段计时 | 探针路径 PASS：14.2 KiB/s（0.11.1，1 MB/256 KB 同速率）；App 本体计时待补 |
 
 建议用 Linux `sha256sum`、Windows `Get-FileHash` 对比目标机 `UPLOADS/` 文件与源文件。
 
