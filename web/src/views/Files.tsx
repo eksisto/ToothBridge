@@ -40,7 +40,7 @@ function ReadoutCell({ label, value, detail }: { label: string; value: string; d
 
 export default function Files() {
     const { t } = useTranslation();
-    const { status, fileCaps, requestFileCaps, sendFile, clearUploads } = useBLEContext()!;
+    const { status, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads } = useBLEContext()!;
     const linkLabel = useLinkLabel(status);
 
     const [files, setFiles] = useState<File[]>([]);
@@ -327,6 +327,16 @@ export default function Files() {
                         <ArrowUpTrayIcon className="h-4 w-4" />
                         {busy ? t("files.working") : t("files.send")}
                     </button>
+                    {busy && current?.phase === "sending" && (
+                        <button
+                            type="button"
+                            className="inline-flex items-center gap-2 rounded-md border border-ash px-4 py-2 text-sm font-medium text-text transition-colors hover:bg-ash/60 cursor-pointer"
+                            onClick={cancelFileTransfer}
+                        >
+                            <XMarkIcon className="h-4 w-4" />
+                            {t("files.cancel")}
+                        </button>
+                    )}
                     <button
                         type="button"
                         disabled={busy || status !== ConnectionStatus.ready}

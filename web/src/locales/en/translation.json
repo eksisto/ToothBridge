@@ -302,6 +302,7 @@
         "pasteHint": "to paste",
         "send": "Send to device",
         "working": "Working…",
+        "cancel": "Cancel transfer",
         "clear": "Clear uploaded files",
         "capacityFree": "Free / total",
         "capacity": "Device capacity",

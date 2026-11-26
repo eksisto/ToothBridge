@@ -140,6 +140,8 @@ export interface BLEContextValue {
     fileCaps: FileCaps | null;
     requestFileCaps: () => Promise<FileCaps | null>;
     sendFile: (file: File, caps: FileCaps, onProgress?: (p: FileProgress) => void) => Promise<void>;
+    // Abort the in-flight transfer, if any. No-op when nothing is sending.
+    cancelFileTransfer: () => void;
     clearUploads: () => Promise<boolean>;
     // True while a file is being sent/stored; the navbar disables input views
     // so the firmware's keyboard task is not active across the USB re-enum.
@@ -518,6 +520,17 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         }
     }, [status, sendFilePayload, createEncryptedPackets, requestFileCaps]);
 
+    // Abort the in-flight transfer. The firmware drops its staging state and
+    // answers with FILE_ERROR "aborted", which rejects sendFile's waiters;
+    // if the link is already gone, onDisconnected rejects them instead.
+    const cancelFileTransfer = useCallback((): void => {
+        const id = fileXferIdRef.current;
+        if (id === 0) return;
+        void sendFilePayload(createFileAbortPacket(id)).catch((error) => {
+            console.error("Failed to send abort packet", error);
+        });
+    }, [sendFilePayload]);
+
     // Cancel any in-flight VERIFY exchange (timer + stored nonce)
     const clearVerifyTimer = () => {
         if (verifyTimerRef.current) {
@@ -840,12 +853,13 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         fileCaps,
         requestFileCaps,
         sendFile,
+        cancelFileTransfer,
         clearUploads,
         fileTransferActive,
         scanChoices,
         selectDevice,
         cancelDeviceSelection,
-    }), [device, transport, status, connectToDevice, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, clearUploads, fileTransferActive, scanChoices]);
+    }), [device, transport, status, connectToDevice, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, fileTransferActive, scanChoices]);
 
     return (
         <BLEContext.Provider value={contextValue}>

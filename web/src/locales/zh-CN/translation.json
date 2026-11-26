@@ -301,6 +301,7 @@
         "pasteHint": "粘贴",
         "send": "发送到设备",
         "working": "处理中…",
+        "cancel": "取消传输",
         "clear": "清空已上传文件",
         "capacityFree": "剩余 / 总容量",
         "capacity": "设备容量",
