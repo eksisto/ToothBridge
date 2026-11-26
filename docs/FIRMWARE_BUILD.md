@@ -1,0 +1,194 @@
+# 手工编译固件指南
+
+固件在 `firmware/`，是 ESP-IDF 工程。变体系统与 Kconfig 选项见 [FIRMWARE.md](FIRMWARE.md)，串口调试见 [SERIAL_DEBUG.md](SERIAL_DEBUG.md)。
+
+> 2026-11-22 在 ESP32-S3 SuperMini（4 MB flash + 2 MB quad PSRAM，见 [ESP32-S3-SuperMini.md](ESP32-S3-SuperMini.md)）上按本文步骤编译成功，2026-11-25 完整走了一遍烧录流程。当时用的 ESP-IDF 版本是 5.5.4。
+
+## 编译方式是怎么回事
+
+构建用 ESP-IDF，Arduino 以组件形式参与编译（`firmware/main/idf_component.yml` 声明了 `espressif/arduino-esp32`）。仓库不保存完整的 `sdkconfig`，配置由一组 `sdkconfig.defaults.*` 文件表达。
+
+编译一个变体，就是把基线文件和该变体的 defaults 文件按顺序传给 `idf.py`。文件用分号连接。后面的文件覆盖前面的同名选项。
+
+SuperMini 用的链是这三段：
+
+| 顺序 | 文件 | 提供的差异 |
+|---|---|---|
+| 1 | `sdkconfig.defaults` | 基线：目标芯片 esp32s3、NimBLE 蓝牙、CPU 240 MHz、octal PSRAM |
+| 2 | `sdkconfig.defaults.4mb_mbedtls_led48` | 4 MB flash（QIO、80 MHz）、软件加密、WS2812 接 GPIO 48 |
+| 3 | `sdkconfig.defaults.4mb_mbedtls_led48_msc` | quad PSRAM、USB MSC 存储分区、分区表 `partitions_4mb_storage.csv`、BLE MTU 517 |
+
+第 3 段是 SuperMini 专属差异。SuperMini 的 PSRAM 是 2 MB quad，不是基线假设的 octal，所以必须覆盖。`IGNORE_NOTFOUND` 也被关掉了：PSRAM 缺失时直接启动失败，不静默降级。
+
+整条链编出的固件：1.5 MB 应用分区 + 2.4 MB FAT 存储分区（来源 `firmware/partitions_4mb_storage.csv`）。
+
+## 准备环境
+
+1. 安装 ESP-IDF 5.5 或更高（官方安装指南：https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/get-started/ ）。装在哪个目录都行。
+2. 每个新终端先激活环境。激活脚本要知道两个位置：IDF 源码（`IDF_PATH`）和工具链（`IDF_TOOLS_PATH`，默认 `~/.espressif`）。
+
+   Linux/macOS 默认安装的激活方式：
+
+   ```bash
+   . $HOME/esp/esp-idf/export.sh
+   ```
+
+   路径按实际安装位置替换。Windows 安装器用户从开始菜单打开 "ESP-IDF CMD"，环境已自动激活。
+
+   实测机器把工具链挪到了 IDF 同级的 `.espressif`（home 分区空间小），并留了激活脚本，2026-11-22 与 2026-11-25 的构建烧录都用的它：
+
+   ```bash
+   . /media/linus/本地磁盘/esp/env.sh   # 内容即 export IDF_TOOLS_PATH + export IDF_PATH + export.sh
+   ```
+
+3. 确认版本：
+
+   ```bash
+   idf.py --version
+   ```
+
+   输出应为 `ESP-IDF v5.5.x`。低于 5.5 时，`sdkconfig.defaults` 的选项可能不兼容（来源 `docs/FIRMWARE.md` 环境要求一节）。
+
+   常见报错：`ESP-IDF Python virtual environment ".../python_env/idf5.5_py3.X_env" not found`。激活脚本按当前系统 Python 版本拼环境目录名，系统 Python 升级后旧目录名对不上。在 `IDF_TOOLS_PATH` 指向的目录里重新运行 ESP-IDF 的 `install.sh` 重建环境即可。
+
+4. 克隆仓库后拉子模块：
+
+   ```bash
+   git submodule update --init --recursive
+   ```
+
+   `firmware/components/esp-cryptoauthlib` 是 git 子模块（声明在根目录 `.gitmodules`），普通 clone 不带下来。用 `idf.py add-dependency "espressif/esp-cryptoauthlib"` 从组件仓库补拉也能编过，但子模块锁定的是特定 git 提交，组件仓库给的是发布版本，两者不对应。
+
+不需要装 protoc 和 nanopb。固件侧 protobuf 代码已提交在 `firmware/components/toothPacket/`。只有改 `shared/toothpacket.proto` 时才重新生成，见 [FIRMWARE.md](FIRMWARE.md)。
+
+首次构建需要联网。组件管理器按 `firmware/dependencies.lock` 下载 32 个依赖（含 arduino-esp32 3.3.6、esp_tinyusb），存到 `firmware/managed_components/`。该目录不入库。
+
+## 编译 SuperMini 固件
+
+在 `firmware/` 目录执行：
+
+```bash
+idf.py -B build_supermini \
+  -D SDKCONFIG=sdkconfig_supermini \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.4mb_mbedtls_led48;sdkconfig.defaults.4mb_mbedtls_led48_msc" \
+  build
+```
+
+三个参数的作用：
+
+| 参数 | 作用 |
+|---|---|
+| `-B build_supermini` | 产物放独立目录。`firmware/build*/` 都被 gitignore，不同变体互不覆盖 |
+| `-D SDKCONFIG=sdkconfig_supermini` | 生成的完整配置写到这个独立文件。不传的话 idf.py 会改写仓库已提交的 `firmware/sdkconfig` |
+| `-D SDKCONFIG_DEFAULTS=…` | 上一节的三段 defaults 链 |
+
+首次编译要编完整个 IDF 和 Arduino 组件，耗时几分钟到十几分钟，取决于机器。构建成功后产物在 `build_supermini/`：
+
+- `ToothPaste.bin`：应用固件
+- `bootloader/bootloader.bin`、`partition_table/partition-table.bin`：烧录时 idf.py 一并写入
+
+日志里的 `NOTICE: Processing 32 dependencies` 是组件管理器在核对依赖版本，不是错误。
+
+## 烧录
+
+固件正常运行时，原生 USB 被 HID 键盘和 MSC U 盘占用，没有串口接口。`idf.py` 无法让芯片自动复位进下载模式，所以烧录分三步：先按键进下载模式，再烧录，最后复位运行。
+
+### 第 1 步：让芯片进入下载模式
+
+按住 BOOT 键不放，短按一下 RESET 键，然后松开 BOOT。板子全程不用拔线。
+
+进入成功的标志：芯片以 ROM bootloader 枚举出调试单元和串口。
+
+| 系统 | 下载模式串口 | 怎么确认 |
+|---|---|---|
+| Linux | `/dev/ttyACM*` | `ls /dev/ttyACM*`；当前用户需在 `dialout` 组 |
+| Windows | `COMx` | 设备管理器 → 端口列表 |
+| macOS | `/dev/cu.usbmodem*` | `ls /dev/cu.usbmodem*` |
+
+Linux 上还可以看 `lsusb`：下载模式出现 `Espressif USB JTAG/serial debug unit`（芯片固化的身份）。固件正常运行时它不是这个样子，见「烧完怎么确认」。
+
+若端口始终不出现：先插 USB 再按住 BOOT 短按 RESET 重试（来源 [ESP32-S3-SuperMini.md](ESP32-S3-SuperMini.md)「刷机救砖」一节）。
+
+### 第 2 步：烧录
+
+仍在 `firmware/` 目录执行：
+
+```bash
+idf.py -B build_supermini -p /dev/ttyACM0 flash   # 端口按实际情况替换
+```
+
+`-D` 参数已缓存在构建目录的 CMakeCache 里，后续 flash 可以省略。删掉构建目录后重新构建时，要重新带上完整命令。
+
+烧录约半分钟。esptool 写入三块内容并逐块校验：bootloader（0x0）、分区表（0x8000）、应用（0x10000）。应用约 0.78 MB，应用分区容量 1.5 MB。
+
+不想掐按键时机的话，先挂一个等端口的循环，再去做按键动作：
+
+```bash
+while [ -z "$port" ]; do port=$(ls /dev/ttyACM* 2>/dev/null | head -1); sleep 1; done
+idf.py -B build_supermini -p "$port" flash
+```
+
+### 第 3 步：复位运行
+
+烧录结束的自动复位可能仍停在下载模式（2026-11-25 实测发生过：设备停在 `Espressif USB JTAG/serial debug unit`，不跑固件）。松开 BOOT 后按一下 RESET 键，固件才真正运行。
+
+运行成功的标志见下一节。
+
+### 不用 idf.py 时
+
+`build_supermini/flasher_args.json` 记录了烧录布局：bootloader 在 0x0，分区表在 0x8000，应用在 0x10000（与 `partitions_4mb_storage.csv` 一致）。芯片已在下载模式时，在 `build_supermini/` 目录执行等价的 esptool 命令：
+
+```bash
+esptool --chip esp32s3 -p <端口> -b 460800 \
+  --before default_reset --after hard_reset \
+  write_flash --flash_mode dio --flash_freq 80m --flash_size 4MB \
+  0x0 bootloader/bootloader.bin \
+  0x8000 partition_table/partition-table.bin \
+  0x10000 ToothPaste.bin
+```
+
+## 烧完怎么确认
+
+日志不走原生 USB。要看串口日志，需接 USB 转串口适配器到 UART0（GPIO43/44，115200 8N1），接法和验证步骤见 [SERIAL_DEBUG.md](SERIAL_DEBUG.md)。
+
+最快的确认方式是看板载 RGB LED（GPIO 48）：
+
+| 颜色 | 含义 |
+|---|---|
+| 橙 | 正常启动，广播中等待连接 |
+| 红常亮约 3 秒 | 处理出错，之后自动回到橙 |
+
+完整状态表见 [FIRMWARE.md](FIRMWARE.md)。不想看灯的话，用命令确认（Linux，2026-11-25 实测命令）：
+
+```bash
+lsusb | grep -i cafe
+# 应出现 Brisk4t ToothPaste Receiver。cafe:0001 是固件自定义的 USB 身份，
+# 来自 TinyUSB 描述符，与板卡硬件无关，换固件就可能变。
+ls /dev/hidraw*      # 应出现若干 hidraw 设备（HID 键盘功能）
+grep TOOTHPASTE /proc/mounts   # U 盘应挂载，选项含 ro（固件以只读方式暴露 MSC 卷）
+```
+
+首次开机时，mscSpike 组件会把 storage 分区格式化为 FAT（来源 `partitions_4mb_storage.csv` 头部注释），之后插到电脑上才会出现这个 U 盘。
+
+## 编其他变体
+
+把命令里的 defaults 链和两个文件名换成对应变体即可，`-B` 目录名也换新。可选变体表见 [FIRMWARE.md](FIRMWARE.md)。例如 8 MB flash + octal PSRAM 的板卡（DevKitC 等开发板）：
+
+```bash
+idf.py -B build_8mb \
+  -D SDKCONFIG=sdkconfig_8mb \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.8mb_mbedtls" \
+  build
+```
+
+这条链针对 octal PSRAM。SuperMini 不要用，PSRAM 模式不匹配（上文「编译方式是怎么回事」一节）。
+
+## 常见问题
+
+**生成的 `sdkconfig_supermini` 会不会进 git？** 不会。根 `.gitignore` 排除了 `firmware/sdkconfig_*` 和 `firmware/build*/`。要改配置，改 `sdkconfig.defaults.*` 文件后重新构建，不要提交生成的完整配置。
+
+**换板子了怎么办？** 先核对 flash 容量和 PSRAM 模式。SuperMini 是 4 MB flash + 2 MB quad PSRAM。对不上时选别的变体链，见上一节。
+
+**想删掉重来？** 删 `build_supermini/` 和 `sdkconfig_supermini` 都安全，它们都是生成物。重新构建时带全 `-D` 参数。
+
+**`idf.py monitor` 没有输出，还刷出 `waiting for download`？** 正常，别用 monitor 判断固件死活。实测（2026-11-25，ESP32-S3）：烧录后芯片本来就在 ROM 下载模式；esp-idf-monitor 连接时会主动复位目标（源码 `send_reset` 参数，默认开启），串口随之打出 `rst:0x15 (USB_UART_CHIP_RESET)` 和 `waiting for download`。经 USB 线触发的复位并不会让芯片跑进应用——它停在下载模式，直到物理按 RESET 或重新上电。另外固件日志走 UART0（GPIO43/44，115200），原生 USB 上没有控制台，monitor 里永远看不到应用日志。判断固件状态用「烧完怎么确认」一节的命令。

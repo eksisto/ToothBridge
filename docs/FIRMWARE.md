@@ -29,6 +29,8 @@ idf.py -B build_4mb flash monitor
 
 完整生成的 `sdkconfig` / `sdkconfig_4mb` 不入库（见根目录 `.gitignore`）。改配置请改 `sdkconfig.defaults.*`，不要提交生成的完整配置。
 
+SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)。
+
 ## Kconfig 自定义选项
 
 定义在 `main/Kconfig.projbuild`：
