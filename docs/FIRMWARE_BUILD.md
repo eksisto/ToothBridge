@@ -130,7 +130,12 @@ idf.py -B build_supermini -p "$port" flash
 
 ### 第 3 步：复位运行
 
-烧录结束的自动复位可能仍停在下载模式（2026-11-25 实测发生过：设备停在 `Espressif USB JTAG/serial debug unit`，不跑固件）。松开 BOOT 后按一下 RESET 键，固件才真正运行。
+烧录结束的自动复位可能仍停在下载模式（2026-11-25 实测发生过：设备停在 `Espressif USB JTAG/serial debug unit`，不跑固件）。此时软件手段全部无效—：`esptool run --after hard_reset` 复位后芯片又弹回下载模式，`--after no_reset` 的 stub 跳转也不行（经 USB 线的 RTS/DTR 复位只会把芯片重新拉进下载模式）。只有物理操作能退出：
+
+- 按一下 RESET 键；
+- 或者把板子 USB 拔掉重插（不用摸板子上的键，同样有效）。
+
+烧录纪律的完整版见 `.agents/skills/esp32-flashing/SKILL.md`。
 
 运行成功的标志见下一节。
 
