@@ -10,7 +10,7 @@
 #include "SecureSession.h"
 #include "toothpacket.pb.h"
 
-#define FIRMWARE_VERSION            "0.12.0"
+#define FIRMWARE_VERSION            "0.13.0"
 #define BLE_DEVICE_DEFAULT_NAME     "Toothpaste"
 #define SERVICE_UUID                "19b10000-e8f2-537e-4f6c-d104768a1214"
 #define TX_TO_TOOTHPASTE_CHARACTERISTIC "6856e119-2c7b-455a-bf42-cf7ddd2c5907"
@@ -21,10 +21,17 @@
 // docs/PROTOCOL.md, "Capability bitfield"; keep this in sync with the TS
 // packetService/handshake.ts constants.
 #define TOOTHPASTE_CAP_HANDSHAKE_FRAGMENT   (1u << 0)   // HANDSHAKE_PACKET transport
-#define TOOTHPASTE_CAP_HANDSHAKE_V2         (1u << 1)   // reserved for batch 2
-#define TOOTHPASTE_CAP_SUITE_HYBRID_MLKEM768 (1u << 8)  // reserved for batch 2 (suite 1)
-// Batch 1 implements the transport only, so only that bit is advertised.
+#define TOOTHPASTE_CAP_HANDSHAKE_V2         (1u << 1)   // hybrid ML-KEM-768 handshake
+#define TOOTHPASTE_CAP_SUITE_HYBRID_MLKEM768 (1u << 8)  // suite 1 support
+// v2 needs the static ECDH secret in RAM, which only software-crypto builds
+// have; ATECC builds keep it in TempKey and advertise the transport bit only.
+#ifdef USE_SOFTWARE_CRYPTO
+#define TOOTHPASTE_CAPS (TOOTHPASTE_CAP_HANDSHAKE_FRAGMENT | \
+                         TOOTHPASTE_CAP_HANDSHAKE_V2 | \
+                         TOOTHPASTE_CAP_SUITE_HYBRID_MLKEM768)
+#else
 #define TOOTHPASTE_CAPS (TOOTHPASTE_CAP_HANDSHAKE_FRAGMENT)
+#endif
 
 // Max serialized DataPacket at ATT MTU 517: ~503 bytes. Keep headroom.
 #define BLE_MAX_RAW_PACKET 600
@@ -75,11 +82,14 @@ private:
 
 void bleSetup(SecureSession* session);
 void packetTask(void* params);
-void generateSharedSecret(toothpaste_DataPacket* packet, SecureSession* session);
-void authenticateClient(toothpaste_DataPacket* packet, SecureSession* session);
+bool generateSharedSecret(toothpaste_DataPacket* packet, SecureSession* session);
+bool authenticateClient(toothpaste_DataPacket* packet, SecureSession* session);
 void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session);
 void notifyResponsePacket(toothpaste_ResponsePacket_ResponseType responseType, const uint8_t* challengeData, size_t challengeDataLen);
 void notifyFileResponse(toothpaste_ResponsePacket_ResponseType responseType, const uint8_t* fileData, size_t fileDataLen);
+// One encrypted HandshakePacket fragment on the response characteristic
+// (iv || ciphertext || tag, all produced by the caller).
+void notifyHandshakeFragment(const uint8_t* iv, const uint8_t* ciphertext, size_t ciphertextLen, const uint8_t* tag);
 void fileTransferReset();
 
 // Handshake fragment reassembly (PQC_PLAN.md batch 1). Init before the packet

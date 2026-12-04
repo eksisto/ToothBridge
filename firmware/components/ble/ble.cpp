@@ -1,4 +1,5 @@
 #include "ble.h"
+#include "ble_v2.h"
 #include "NeoPixelRMT.h"
 #include "StateManager.h"
 #include "mscSpike.h"
@@ -34,7 +35,9 @@ static void createPacketTask(SecureSession* sec) {
   xTaskCreatePinnedToCore(
     packetTask,
     "PacketWorker",
-    16384, // file END runs FatFS on this task (FIL/DIR sector buffers)
+    // ML-KEM keygen/decaps need several KiB of stack on top of the FatFS
+    // file-END path; 16 KiB overflowed during v2 decapsulation on hardware.
+    32768,
     sec, // persistent task shares 1 ECDH session
     1,
     nullptr,
@@ -56,6 +59,7 @@ void DeviceServerCallbacks::onConnect(BLEServer* bluServer)
              ble_att_mtu(bleConnId), phyRc);
     // A fresh connection starts with no in-flight handshake and no throttles
     handshakeTransportReset();
+    toothpaste::v2Reset();
     decryptFailedNotified = false;
     unsupportedSuiteNotified = false;
     stateManager->setState(UNPAIRED);
@@ -78,6 +82,7 @@ void DeviceServerCallbacks::onDisconnect(BLEServer* bluServer)
     // Drop any half-reassembled handshake so its buffer is released now and
     // the next connection cannot inherit fragments from this one.
     handshakeTransportReset();
+    toothpaste::v2Reset();
     // A client that disconnects mid-transfer can never finish it; drop the
     // staging state so the next connection is not stuck on "already active".
     mscSpikeAbortActive();

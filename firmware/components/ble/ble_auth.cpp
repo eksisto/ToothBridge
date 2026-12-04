@@ -3,8 +3,9 @@
 
 static const char* TAG = "BLE_AUTH";
 
-// Derive a new ECDH shared secret and session AES key from a pairing AUTH packet
-void generateSharedSecret(toothpaste_DataPacket* packet, SecureSession* session)
+// Derive a new ECDH shared secret and session AES key from a pairing AUTH packet.
+// Returns true when CHALLENGE was sent and the session is ready for data.
+bool generateSharedSecret(toothpaste_DataPacket* packet, SecureSession* session)
 {
   uint8_t peerKeyArray[65];
   size_t peerKeyLen = 0;
@@ -27,27 +28,30 @@ void generateSharedSecret(toothpaste_DataPacket* packet, SecureSession* session)
   if (ret != 0) {
     ESP_LOGE(TAG, "Base64 decode failed, err %d", ret);
     stateManager->setState(ERROR);
-    return;
+    return false;
   }
   ESP_LOGD(TAG, "Base64 decoded, peer public key, length: %d", peerKeyLen);
 
-  if (!session->computeSharedSecret(peerKeyArray, peerKeyLen, base64Input)) {
-    ESP_LOGI(TAG, "Shared secret computed, AES key derived");
-    memcpy(clientPubKey, base64Input, copyLen + 1);
-    clientPubKeyLen = copyLen;
-    notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_CHALLENGE, session->sessionSalt, sizeof(session->sessionSalt));
-  }
-  else {
+  if (session->computeSharedSecret(peerKeyArray, peerKeyLen, base64Input) != 0) {
     ESP_LOGE(TAG, "Shared secret computation failed");
     stateManager->setState(ERROR);
+    return false;
   }
+
+  ESP_LOGI(TAG, "Shared secret computed, AES key derived");
+  memcpy(clientPubKey, base64Input, copyLen + 1);
+  clientPubKeyLen = copyLen;
+  notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_CHALLENGE,
+                       session->sessionSalt, sizeof(session->sessionSalt));
 
   stateManager->setState(READY);
   ESP_LOGI(TAG, "Pairing mode disabled");
+  return true;
 }
 
-// Check whether a reconnecting client is enrolled; compute the session key if so
-void authenticateClient(toothpaste_DataPacket* packet, SecureSession* session)
+// Check whether a reconnecting client is enrolled; compute the session key if so.
+// Returns true when CHALLENGE was sent and the session is ready for data.
+bool authenticateClient(toothpaste_DataPacket* packet, SecureSession* session)
 {
   ESP_LOGD(TAG, "Entered authenticateClient");
 
@@ -65,7 +69,7 @@ void authenticateClient(toothpaste_DataPacket* packet, SecureSession* session)
     ESP_LOGE(TAG, "Base64 decode failed, err %d", ret);
     notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_PEER_UNKNOWN, nullptr, 0);
     stateManager->setState(ERROR);
-    return;
+    return false;
   }
   ESP_LOGD(TAG, "Base64 decoded peer public key, length: %zu", peerKeyLen);
 
@@ -80,11 +84,13 @@ void authenticateClient(toothpaste_DataPacket* packet, SecureSession* session)
     ESP_LOGW(TAG, "Client not enrolled or shared secret computation failed");
     notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_PEER_UNKNOWN, nullptr, 0);
     stateManager->setState(UNPAIRED);
-    return;
+    return false;
   }
 
   ESP_LOGI(TAG, "Client authenticated and shared secret computed");
 
-  notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_CHALLENGE, session->sessionSalt, sizeof(session->sessionSalt));
+  notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_CHALLENGE,
+                       session->sessionSalt, sizeof(session->sessionSalt));
   stateManager->setState(READY);
+  return true;
 }
