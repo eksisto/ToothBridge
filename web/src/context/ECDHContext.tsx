@@ -6,7 +6,8 @@ import { create, toBinary } from "@bufbuild/protobuf";
 
 import * as ToothPacketPB from '../services/packetService/toothpacket/toothpacket_pb.js';
 import type { DataPacket, DataPacket_PacketID, EncryptedData } from '../services/packetService/toothpacket/toothpacket_pb.js';
-import { fragmentHandshakeMessage, HANDSHAKE_TRANSPORT } from '../services/packetService/handshake';
+import { fragmentHandshakeMessage, HANDSHAKE_TRANSPORT, HANDSHAKE_TYPE } from '../services/packetService/handshake';
+import { deriveHandshakeKey, deriveSessionKey, encodeTranscript, sha256, V2_PROTOCOL } from '../services/packetService/v2';
 
 const ec = new EC("p256"); // Define the elliptic curve (secp256r1)
 
@@ -37,6 +38,25 @@ export interface ECDHContextValue {
     ) => AsyncGenerator<DataPacket>;
     // Decrypt an iv(12) || ciphertext || tag(16) blob (ResponsePacket.handshakeData).
     decryptBytes: (payload: Uint8Array) => Promise<Uint8Array>;
+
+    // --- v2 hybrid key exchange (PQC_PLAN.md batch 2) ---
+    /** 0 = legacy session, 1 = hybrid ML-KEM-768 session. */
+    sessionSuite: () => number;
+    /** Drop all session secrets (disconnect). */
+    resetSession: () => void;
+    /** Derive K0 from the stored static ECDH secret and the CHALLENGE salt. */
+    prepareV2Handshake: (salt: Uint8Array<ArrayBuffer>) => Promise<void>;
+    /** Decrypt a KEM_PUB fragment with K0. */
+    decryptHandshakeBytes: (payload: Uint8Array) => Promise<Uint8Array>;
+    /** Encrypt and fragment KEM_CT with K0 (must run before finishV2Handshake). */
+    createV2KemCtPackets: (kemCt: Uint8Array, maxFragmentBytes: number) => AsyncGenerator<DataPacket>;
+    /** Derive K_sess, install it, and return the transcript hash for VERIFY. */
+    finishV2Handshake: (
+        kemPub: Uint8Array,
+        kemCt: Uint8Array,
+        ssKem: Uint8Array,
+        salt: Uint8Array<ArrayBuffer>
+    ) => Promise<Uint8Array>;
     loadKeys: (clientID: string, salt?: Uint8Array<ArrayBuffer>) => Promise<void>;
     processPeerKeyAndGenerateSharedSecret: (peerKeyBase64: string, deviceMacAddress: string) => Promise<string>;
 }
@@ -85,6 +105,12 @@ export const decompressKey = (compressedBytes: Uint8Array): ArrayBuffer => {
 export const ECDHProvider = ({ children }: { children: ReactNode }) => {
     const aesKey = useRef<CryptoKey | null>(null); // AESKey cryptoKey for encrypting/decrypting messages
     const keyPair = useRef<CryptoKeyPair | null>(null);
+    // v2 handshake state: ss_static, the transmitter's own public key (part of
+    // the transcript), K0 while the handshake is in flight, and the active suite.
+    const sharedSecretBytesRef = useRef<Uint8Array | null>(null);
+    const selfPublicKeyBytesRef = useRef<Uint8Array | null>(null);
+    const handshakeKeyRef = useRef<Uint8Array | null>(null);
+    const sessionSuiteRef = useRef(0);
 
     /**
      * Generate a new ECDH key pair using P-256 curve
@@ -124,6 +150,12 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
 
         // Store the shared secret in base64 format
         var b64SharedSecret = arrayBufferToBase64(sharedSecret);
+
+        // Keep the raw values for the v2 combiner; they are also persisted.
+        selfPublicKeyBytesRef.current = new Uint8Array(rawPublicKey);
+        sharedSecretBytesRef.current = new Uint8Array(sharedSecret);
+        sessionSuiteRef.current = 0;
+        handshakeKeyRef.current = null;
 
         // Store the public key and shared secret in IndexedDB under the clientID
         await saveBase64(clientID, "SelfPublicKey", b64SelfPubkey);
@@ -348,6 +380,7 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
         // Not used for now
         encryptedPacket.packetNumber = 1;
         encryptedPacket.totalPackets = 1;
+        encryptedPacket.cryptoSuite = sessionSuiteRef.current;
 
         yield encryptedPacket;
     };
@@ -397,6 +430,100 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
         }
     };
 
+    /** Import raw AES-GCM key bytes. */
+    const importAesKeyBytes = (bytes: Uint8Array, usages: KeyUsage[]): Promise<CryptoKey> =>
+        crypto.subtle.importKey("raw", new Uint8Array(bytes), { name: "AES-GCM" }, false, usages);
+
+    /** Encrypt with explicit key bytes, returning the DataPacket fields. */
+    const encryptWithRawKey = async (keyBytes: Uint8Array, plaintext: Uint8Array): Promise<DataPacket> => {
+        const key = await importAesKeyBytes(keyBytes, ["encrypt"]);
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const encrypted = new Uint8Array(await crypto.subtle.encrypt(
+            { name: "AES-GCM", iv },
+            key,
+            new Uint8Array(plaintext)
+        ));
+        const ciphertextLength = encrypted.length - 16;
+        return create(ToothPacketPB.DataPacketSchema, {
+            encryptedData: encrypted.slice(0, ciphertextLength),
+            dataLen: ciphertextLength,
+            iv,
+            tag: encrypted.slice(ciphertextLength),
+        });
+    };
+
+    /** Decrypt an iv(12) || ciphertext || tag(16) blob with explicit key bytes. */
+    const decryptWithRawKey = async (keyBytes: Uint8Array, payload: Uint8Array): Promise<Uint8Array> => {
+        if (payload.length < 12 + 16) throw new Error(`Handshake payload too short: ${payload.length} B`);
+        const key = await importAesKeyBytes(keyBytes, ["decrypt"]);
+        const iv = new Uint8Array(payload.slice(0, 12));
+        const ciphertextAndTag = new Uint8Array(payload.slice(12));
+        return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertextAndTag));
+    };
+
+    const resetSession = (): void => {
+        aesKey.current = null;
+        sharedSecretBytesRef.current = null;
+        selfPublicKeyBytesRef.current = null;
+        handshakeKeyRef.current = null;
+        sessionSuiteRef.current = 0;
+    };
+
+    const prepareV2Handshake = async (salt: Uint8Array<ArrayBuffer>): Promise<void> => {
+        const ssStatic = sharedSecretBytesRef.current;
+        if (!ssStatic) throw new Error("No stored static ECDH secret for v2");
+        if (salt.length !== 32) throw new Error(`CHALLENGE salt must be 32 B, got ${salt.length}`);
+        handshakeKeyRef.current = await deriveHandshakeKey(ssStatic, salt);
+        sessionSuiteRef.current = 0;
+    };
+
+    const decryptHandshakeBytes = async (payload: Uint8Array): Promise<Uint8Array> => {
+        const k0 = handshakeKeyRef.current;
+        if (!k0) throw new Error("K0 not derived");
+        return decryptWithRawKey(k0, payload);
+    };
+
+    const createV2KemCtPackets = async function* (
+        kemCt: Uint8Array,
+        maxFragmentBytes: number
+    ): AsyncGenerator<DataPacket> {
+        const k0 = handshakeKeyRef.current;
+        if (!k0) throw new Error("K0 not derived");
+        for (const fragment of fragmentHandshakeMessage(HANDSHAKE_TYPE.KEM_CT, kemCt, maxFragmentBytes)) {
+            const plaintext = toBinary(ToothPacketPB.HandshakePacketSchema, fragment);
+            const packet = await encryptWithRawKey(k0, plaintext);
+            packet.packetID = ToothPacketPB.DataPacket_PacketID.HANDSHAKE_PACKET;
+            // KEM_CT is protected by K0, so it stays on the legacy suite.
+            packet.cryptoSuite = 0;
+            packet.slowMode = false;
+            packet.packetNumber = fragment.fragIndex + 1;
+            packet.totalPackets = fragment.fragCount;
+            yield packet;
+        }
+    };
+
+    const finishV2Handshake = async (
+        kemPub: Uint8Array,
+        kemCt: Uint8Array,
+        ssKem: Uint8Array,
+        salt: Uint8Array<ArrayBuffer>
+    ): Promise<Uint8Array> => {
+        if (kemPub.length !== V2_PROTOCOL.publicKeyBytes) throw new Error("KEM public key length");
+        if (kemCt.length !== V2_PROTOCOL.ciphertextBytes) throw new Error("KEM ciphertext length");
+        if (ssKem.length !== V2_PROTOCOL.sharedSecretBytes) throw new Error("KEM shared secret length");
+        const ssStatic = sharedSecretBytesRef.current;
+        const authPub = selfPublicKeyBytesRef.current;
+        if (!ssStatic) throw new Error("No stored static ECDH secret for v2");
+        if (!authPub || authPub.length !== 65) throw new Error("No stored self public key for the transcript");
+
+        const transcriptHash = await sha256(encodeTranscript(authPub, salt, kemPub, kemCt));
+        const kSess = await deriveSessionKey(ssStatic, ssKem, salt, transcriptHash);
+        aesKey.current = await importAesKeyBytes(kSess, ["encrypt", "decrypt"]);
+        sessionSuiteRef.current = V2_PROTOCOL.suite;
+        handshakeKeyRef.current = null;
+        return transcriptHash;
+    };
+
     /**
      * Load previously saved keys from IndexedDB storage for a device
      * Restores shared secret and derives AES key using HKDF with provided salt
@@ -405,6 +532,16 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
     const loadKeys = async (clientID: string, salt: Uint8Array<ArrayBuffer> = new Uint8Array([])): Promise<void> => {
         var sharedSecretB64 = await loadBase64(clientID, "sharedSecret");
         var sharedSecretBuffer = base64ToArrayBuffer(sharedSecretB64 as string);
+        sharedSecretBytesRef.current = new Uint8Array(sharedSecretBuffer);
+
+        const selfPubB64 = await loadBase64(clientID, "SelfPublicKey");
+        selfPublicKeyBytesRef.current = selfPubB64
+            ? new Uint8Array(base64ToArrayBuffer(selfPubB64 as string))
+            : null;
+
+        // A new connection always starts on the legacy suite and no K0
+        sessionSuiteRef.current = 0;
+        handshakeKeyRef.current = null;
 
         // Derive the AES key from the stored shared secret using the provided salt
         await deriveAESKey(sharedSecretBuffer, salt);
@@ -500,6 +637,12 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
         createEncryptedPackets,
         createHandshakePackets,
         decryptBytes,
+        sessionSuite: () => sessionSuiteRef.current,
+        resetSession,
+        prepareV2Handshake,
+        decryptHandshakeBytes,
+        createV2KemCtPackets,
+        finishV2Handshake,
         loadKeys,
         processPeerKeyAndGenerateSharedSecret,
     }), []);

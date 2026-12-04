@@ -24,7 +24,8 @@ import {
     createFileClearRequest,
 } from "../services/packetService/packetFunctions";
 import { PacketQueue } from "../services/packetService/PacketQueue";
-import { HandshakeReassembler } from "../services/packetService/handshake";
+import { HandshakeReassembler, HANDSHAKE_TYPE } from "../services/packetService/handshake";
+import { chooseHandshake, clearKnownCaps, encapsulate, loadKnownCaps, saveKnownCaps } from "../services/packetService/v2";
 import {
     createTransport,
     SERVICE_UUID,
@@ -55,6 +56,7 @@ export const ConnectionStatus = {
     verifying: 4, // keys derived, VERIFY sent, waiting for PONG
     mismatch: 5,  // DECRYPT_FAILED received or verification timed out
     scanning: 6,  // desktop: scanning for advertising devices (no UI feedback from a native picker)
+    downgrade: 7, // device previously advertised v2 but no longer does; refuse v1
 } as const;
 export type ConnectionStatus = typeof ConnectionStatus[keyof typeof ConnectionStatus];
 
@@ -136,7 +138,9 @@ export interface BLEContextValue {
     connectToDevice: () => Promise<void>;
     readyToReceive: RefObject<ReadySignal>;
     sendEncrypted: (inputPayload: unknown, prefix?: number) => Promise<void>;
-    sendUnencrypted: (inputString: string) => Promise<void>;
+    sendUnencrypted: (inputString: string, cryptoSuite?: number) => Promise<void>;
+    // Forget the v2 capability pin after a user-initiated re-pair.
+    forgetKnownCaps: (macAddress: string) => void;
     retryVerify: () => void;
     lastSendError: string | null;
     dismissSendError: () => void;
@@ -180,13 +184,33 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
     const transportRef = useRef<Transport | null>(null);
 
-    const { loadKeys, createEncryptedPackets, decryptBytes } = useContext(ECDHContext)!;
+    const {
+        loadKeys,
+        createEncryptedPackets,
+        resetSession,
+        prepareV2Handshake,
+        decryptHandshakeBytes,
+        createV2KemCtPackets,
+        finishV2Handshake,
+    } = useContext(ECDHContext)!;
     const readyToReceive = useRef<ReadySignal>({ promise: null, resolve: null });
-    // Receiver -> transmitter handshake fragments (HANDSHAKE_FRAGMENT
-    // notifications). Batch 1 has no producer; the assembler is ready for
-    // batch 2 and drops partial state on disconnect. useMemo keeps the 8 KiB
-    // buffer from being reallocated on every render.
+    // KEM_PUB fragments arrive on the response characteristic; reuse the
+    // handshake reassembler (transport limits live in packetService/handshake).
+    // useMemo keeps the 8 KiB buffer from being reallocated on every render.
     const handshakeReassembler = useMemo(() => new HandshakeReassembler(), []);
+
+    // v2 handshake state. `caps` is mirrored in a ref because the notify
+    // callback closes over the values from connect time.
+    const capsRef = useRef(0);
+    const knownCapsRef = useRef(0);
+    const v2IntentRef = useRef(false);
+    const v2StateRef = useRef<"idle" | "waiting-pub" | "waiting-pong">("idle");
+    const v2SaltRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+    const v2KemPubFragmentSizeRef = useRef(0);
+    // Barrier so KEM_PUB notifications that arrive while loadKeys()/HKDF are
+    // still running wait for K0 instead of failing decryption.
+    const v2ReadyRef = useRef<Promise<void>>(Promise.resolve());
+    const v2TimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     // File transfer state. Only one transfer is active at a time; the Files
     // view serializes uploads. Waiter refs are resolved by the notify handler.
@@ -202,10 +226,15 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     });
     const fileXferIdRef = useRef(0);
 
-    // Send a text string as a byte array without encryption
-    const sendUnencrypted = async (inputString: string): Promise<void> => {
+    // Send a text string as a byte array without encryption. On AUTH,
+    // cryptoSuite is the handshake intent (0 = v1, 1 = request v2).
+    const sendUnencrypted = async (inputString: string, cryptoSuite = 0): Promise<void> => {
         try {
-            const packetData = createUnencryptedPacket(inputString);
+            // cryptoSuite=1 on AUTH means "request v2"; the CHALLENGE handler
+            // uses this flag to decide between the v2 and v1 paths. This also
+            // covers the pairing overlay, which sends AUTH directly.
+            if (cryptoSuite === 1) v2IntentRef.current = true;
+            const packetData = createUnencryptedPacket(inputString, cryptoSuite);
             await transportRef.current!.write(PACKET_CHARACTERISTIC_UUID, packetData);
         } catch (error) {
             console.error("Error sending AUTH packet", error);
@@ -551,15 +580,43 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         verifyNonceRef.current = null;
     };
 
-    // Send an encrypted VERIFY packet with a fresh nonce and arm the timeout
-    const sendVerifyPacket = () => {
+    // Drop the in-flight v2 handshake state (timers, KEM_PUB buffer, salt).
+    const clearV2Timer = () => {
+        if (v2TimerRef.current) {
+            clearTimeout(v2TimerRef.current);
+            v2TimerRef.current = null;
+        }
+    };
+
+    const resetV2Runtime = () => {
+        clearV2Timer();
+        handshakeReassembler.reset();
+        v2StateRef.current = "idle";
+        v2SaltRef.current = null;
+        v2KemPubFragmentSizeRef.current = 0;
+    };
+
+    // A v2 failure is fatal for this connection: do not fall back to v1,
+    // otherwise an active attacker could strip the handshake.
+    const failV2 = (message: string) => {
+        console.error("[v2]", message);
+        resetV2Runtime();
+        resetSession();
+        setStatus(ConnectionStatus.mismatch);
+    };
+
+    // Send an encrypted VERIFY packet with a fresh nonce and arm the timeout.
+    // v2 carries the transcript hash so the board can bind the check to the
+    // handshake it just performed.
+    const sendVerifyPacket = (transcriptHash?: Uint8Array) => {
         clearVerifyTimer();
         const nonce = crypto.getRandomValues(new Uint8Array(16));
         verifyNonceRef.current = nonce;
         setStatus(ConnectionStatus.verifying);
-        void sendEncrypted(createVerifyPacket(nonce));
+        void sendEncrypted(createVerifyPacket(nonce, transcriptHash));
         verifyTimerRef.current = setTimeout(() => {
             verifyNonceRef.current = null;
+            if (v2StateRef.current !== "idle") resetV2Runtime();
             setStatus(ConnectionStatus.mismatch);
         }, VERIFY_TIMEOUT_MS);
     };
@@ -586,44 +643,115 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // Stable identity: SendErrorToast's auto-dismiss timer depends on this
     const dismissSendError = useCallback(() => setLastSendError(null), []);
 
-    // Try to load the self public key from storage and send it unencrypted
+    // Try to load the self public key from storage and send it unencrypted.
+    // cryptoSuite=1 asks for the v2 hybrid handshake; old firmware ignores the
+    // field and answers with v1 caps.
     const sendAuth = async (device: ClipboardDevice): Promise<void> => {
         if (!transportRef.current) return;
 
         try {
             const selfPublicKey = await loadBase64(device.macAddress, "SelfPublicKey");
-
-            // If the public key is found send it to verify auth
             if (selfPublicKey) {
-                sendUnencrypted(selfPublicKey as string);
+                v2IntentRef.current = true;
+                sendUnencrypted(selfPublicKey as string, 1);
             }
-
         } catch (error) {
             console.error(error);
         }
     };
 
-    // Decrypt and reassemble one receiver -> transmitter handshake fragment.
-    // Batch 1 implements the transport; batch 2 consumes completed KEM_PUB.
-    const handleHandshakeResponse = async (encryptedPayload: Uint8Array): Promise<void> => {
+    // A user-initiated re-pair is the escape hatch from a capability pin:
+    // clear it so a legitimately downgraded/reflashed device can pair again.
+    const forgetKnownCaps = useCallback((macAddress: string) => {
+        knownCapsRef.current = 0;
+        clearKnownCaps(macAddress);
+    }, []);
+
+    // Derive K0, then wait for the board's KEM_PUB fragments.
+    const startV2Handshake = async (
+        deviceObj: ClipboardDevice,
+        salt: Uint8Array<ArrayBuffer>
+    ): Promise<void> => {
+        clearVerifyTimer();
+        resetV2Runtime();
+        v2StateRef.current = "waiting-pub";
+        v2SaltRef.current = salt;
+        setStatus(ConnectionStatus.verifying);
+
+        const ready = (async () => {
+            await loadKeys(deviceObj.macAddress, salt);
+            await prepareV2Handshake(salt);
+        })();
+        // Notifications may arrive while loadKeys/HKDF are in flight; they
+        // await this barrier before decrypting.
+        v2ReadyRef.current = ready.catch(() => {});
         try {
-            const plaintext = await decryptBytes(encryptedPayload);
-            const fragment = fromBinary(ToothPacketPB.HandshakePacketSchema, plaintext);
-            const result = handshakeReassembler.push(fragment);
-            if (result.status === "complete") {
-                console.log(
-                    `[Handshake] complete type=${result.message.type} bytes=${result.message.data.length} ` +
-                    `(batch 1: no consumer)`
-                );
-            } else if (result.status === "error") {
-                console.warn("[Handshake] fragment rejected:", result.reason);
-            }
+            await ready;
         } catch (error) {
-            console.error("[Handshake] fragment decrypt/decode failed", error);
+            failV2(`prepare failed: ${getErrorMessage(error)}`);
+            return;
+        }
+        v2TimerRef.current = setTimeout(() => failV2("KEM_PUB timeout"), 5000);
+    };
+
+    // KEM_PUB received: encapsulate, send KEM_CT with K0, install K_sess,
+    // then send VERIFY with the transcript hash.
+    const completeV2 = async (kemPub: Uint8Array): Promise<void> => {
+        const salt = v2SaltRef.current;
+        const tp = transportRef.current;
+        if (!salt || !tp) {
+            failV2("missing salt or transport");
+            return;
+        }
+        try {
+            const { cipherText, sharedSecret } = encapsulate(kemPub);
+            // Reuse the board's own KEM_PUB fragment size: it already reflects
+            // the negotiated MTU, and the client has no MTU API on the web.
+            const fragmentSize = Math.min(430, Math.max(1, v2KemPubFragmentSizeRef.current || 420));
+            for await (const packet of createV2KemCtPackets(cipherText, fragmentSize)) {
+                await tp.write(PACKET_CHARACTERISTIC_UUID, toBinary(ToothPacketPB.DataPacketSchema, packet));
+            }
+            const transcriptHash = await finishV2Handshake(kemPub, cipherText, sharedSecret, salt);
+            v2StateRef.current = "waiting-pong";
+            clearV2Timer();
+            sendVerifyPacket(transcriptHash);
+        } catch (error) {
+            failV2(`KEM_CT/VERIFY failed: ${getErrorMessage(error)}`);
         }
     };
 
-    // Subscribe to the response notification and dispatch its packets
+    // Decrypt and reassemble one KEM_PUB fragment (HANDSHAKE_FRAGMENT notify).
+    const handleHandshakeResponse = async (encryptedPayload: Uint8Array): Promise<void> => {
+        if (v2StateRef.current !== "waiting-pub") {
+            return;
+        }
+        try {
+            await v2ReadyRef.current;
+            const plaintext = await decryptHandshakeBytes(encryptedPayload);
+            const fragment = fromBinary(ToothPacketPB.HandshakePacketSchema, plaintext);
+            if (v2KemPubFragmentSizeRef.current === 0 && fragment.data.length > 0) {
+                v2KemPubFragmentSizeRef.current = fragment.data.length;
+            }
+            const result = handshakeReassembler.push(fragment);
+            if (result.status === "error") {
+                failV2(`KEM_PUB fragment rejected: ${result.reason}`);
+                return;
+            }
+            if (result.status !== "complete") {
+                return;
+            }
+            if (result.message.type !== HANDSHAKE_TYPE.KEM_PUB
+                || result.message.data.length !== 1184) {
+                failV2(`unexpected handshake message type=${result.message.type} len=${result.message.data.length}`);
+                return;
+            }
+            await completeV2(result.message.data);
+        } catch (error) {
+            failV2(`KEM_PUB decrypt/decode failed: ${getErrorMessage(error)}`);
+        }
+    };
+
+        // Subscribe to the response notification and dispatch its packets
     const subscribeToResponse = async (tp: Transport, deviceObj: ClipboardDevice): Promise<void> => {
         try {
             await tp.subscribe(SEMAPHORE_CHARACTERISTIC_UUID, async (bytesArray) => {
@@ -631,14 +759,37 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
                 if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.CHALLENGE) {
                     // Capability bitfield: absent/0 means v1 firmware (< 0.12.0)
-                    setCaps(responsePacket.caps ?? 0);
-                    // Firmware >= 0.10.0: verify the derived key via VERIFY/PONG
-                    // before trusting the connection. Older firmware would drop
-                    // the VERIFY and the timeout would false-positive a mismatch.
-                    if (supportsVerify(responsePacket.firmwareVersion)) {
-                        await startVerification(deviceObj, responsePacket.challengeData as Uint8Array<ArrayBuffer>);
+                    const deviceCaps = responsePacket.caps ?? 0;
+                    capsRef.current = deviceCaps;
+                    setCaps(deviceCaps);
+                    const salt = responsePacket.challengeData as Uint8Array<ArrayBuffer>;
+
+                    if (v2IntentRef.current) {
+                        const choice = chooseHandshake(knownCapsRef.current, deviceCaps);
+                        if (choice === "v2") {
+                            await startV2Handshake(deviceObj, salt);
+                        } else if (choice === "downgrade") {
+                            console.error(
+                                "[v2] capability downgrade detected: device previously offered v2",
+                                `(known=0x${knownCapsRef.current.toString(16)}, now=0x${deviceCaps.toString(16)})`
+                            );
+                            resetV2Runtime();
+                            setStatus(ConnectionStatus.downgrade);
+                        } else if (supportsVerify(responsePacket.firmwareVersion)) {
+                            // First contact with firmware that predates v2
+                            console.warn("[v2] device does not offer the hybrid handshake; using v1");
+                            await startVerification(deviceObj, salt);
+                        } else {
+                            await loadKeys(deviceObj.macAddress, salt);
+                            setStatus(ConnectionStatus.ready);
+                        }
+                    } else if (supportsVerify(responsePacket.firmwareVersion)) {
+                        // Firmware >= 0.10.0: verify the derived key via VERIFY/PONG
+                        // before trusting the connection. Older firmware would drop
+                        // the VERIFY and the timeout would false-positive a mismatch.
+                        await startVerification(deviceObj, salt);
                     } else {
-                        await loadKeys(deviceObj.macAddress, responsePacket.challengeData as Uint8Array<ArrayBuffer>);
+                        await loadKeys(deviceObj.macAddress, salt);
                         setStatus(ConnectionStatus.ready);
                     }
                 }
@@ -664,14 +815,25 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     if (expected && echoed && expected.length === echoed.length
                         && expected.every((byte, i) => byte === echoed[i])) {
                         clearVerifyTimer();
+                        if (v2StateRef.current === "waiting-pong") {
+                            // Successful v2 connection: remember the device's
+                            // capabilities so a later v1-only answer is refused.
+                            saveKnownCaps(deviceObj.macAddress, capsRef.current);
+                            v2StateRef.current = "idle";
+                            console.log("[v2] hybrid handshake complete");
+                        }
                         setStatus(ConnectionStatus.ready);
                     }
                 }
 
                 else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.DECRYPT_FAILED) {
                     console.error("Device reports decryption failure (key mismatch)");
-                    clearVerifyTimer();
-                    setStatus(ConnectionStatus.mismatch);
+                    if (v2StateRef.current !== "idle") {
+                        failV2("device reported DECRYPT_FAILED during the v2 handshake");
+                    } else {
+                        clearVerifyTimer();
+                        setStatus(ConnectionStatus.mismatch);
+                    }
                 }
 
                 else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.HANDSHAKE_FRAGMENT) {
@@ -788,7 +950,9 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
         tp.onDisconnected(() => {
             clearVerifyTimer(); // Cancel any in-flight VERIFY exchange
-            handshakeReassembler.reset(); // Drop any partial handshake message
+            resetV2Runtime();
+            resetSession(); // Wipe SS/K0/K_sess from this connection
+            capsRef.current = 0;
             setCaps(0);
             failFileWaiters("Device disconnected");
             fileXferIdRef.current = 0;
@@ -810,6 +974,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             name: connected.name,
             macAddress: connected.macAddress,
         };
+
+        knownCapsRef.current = loadKnownCaps(connected.macAddress);
+        v2IntentRef.current = false;
+        resetV2Runtime();
 
         setTransport(tp);
         setDevice(deviceObj);
@@ -890,6 +1058,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         readyToReceive,
         sendEncrypted,
         sendUnencrypted,
+        forgetKnownCaps,
         retryVerify,
         lastSendError,
         dismissSendError,
@@ -902,7 +1071,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         scanChoices,
         selectDevice,
         cancelDeviceSelection,
-    }), [device, transport, status, caps, connectToDevice, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, fileTransferActive, scanChoices]);
+    }), [device, transport, status, caps, forgetKnownCaps, connectToDevice, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, fileTransferActive, scanChoices]);
 
     return (
         <BLEContext.Provider value={contextValue}>

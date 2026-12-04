@@ -7,8 +7,9 @@ export interface MouseFrameLike {
     y: number;
 }
 
-// Create an unencrypted DataPacket from an input string
-export function createUnencryptedPacket(inputString: string): Uint8Array<ArrayBuffer> {
+// Create an unencrypted DataPacket from an input string.
+// cryptoSuite is the handshake intent on AUTH: 0 = legacy, 1 = request v2.
+export function createUnencryptedPacket(inputString: string, cryptoSuite = 0): Uint8Array<ArrayBuffer> {
     const encoder = new TextEncoder();
     const textData = encoder.encode(inputString); // Encode the input string into a byte array
 
@@ -21,6 +22,7 @@ export function createUnencryptedPacket(inputString: string): Uint8Array<ArrayBu
     unencryptedPacket.dataLen = textData.length;
     unencryptedPacket.tag = new Uint8Array(16); // Empty tag for unencrypted packet
     unencryptedPacket.iv = new Uint8Array(12); // Empty IV for unencrypted packet
+    unencryptedPacket.cryptoSuite = cryptoSuite;
 
     return toBinary(ToothPacketPB.DataPacketSchema, unencryptedPacket);
 }
@@ -357,9 +359,10 @@ export function supportsVerify(firmwareVersion: string): boolean {
  * Build the encrypted VERIFY payload: a 16-byte random nonce the firmware
  * echoes back in a PONG ResponsePacket when decryption succeeds.
  */
-export function createVerifyPacket(nonce: Uint8Array): EncryptedData {
+export function createVerifyPacket(nonce: Uint8Array, transcriptHash?: Uint8Array): EncryptedData {
     const verifyPacket = create(ToothPacketPB.VerifyPacketSchema, {});
     verifyPacket.nonce = nonce;
+    if (transcriptHash) verifyPacket.transcriptHash = transcriptHash;
 
     return create(ToothPacketPB.EncryptedDataSchema, {
         // No dedicated PacketType value exists (same as mouseJigglePacket);
