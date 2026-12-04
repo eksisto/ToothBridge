@@ -147,10 +147,14 @@ typedef struct _toothpaste_MouseJigglePacket {
 } toothpaste_MouseJigglePacket;
 
 typedef PB_BYTES_ARRAY_T(16) toothpaste_VerifyPacket_nonce_t;
+typedef PB_BYTES_ARRAY_T(32) toothpaste_VerifyPacket_transcriptHash_t;
 /* Connection verification: sent encrypted right after key derivation,
  firmware echoes the nonce back in a PONG ResponsePacket */
 typedef struct _toothpaste_VerifyPacket {
     toothpaste_VerifyPacket_nonce_t nonce; /* 16 bytes */
+    /* v2 hybrid handshake only: transcript hash the receiver compares against
+ its own before answering PONG. Empty for v1. */
+    toothpaste_VerifyPacket_transcriptHash_t transcriptHash; /* 32 bytes */
 } toothpaste_VerifyPacket;
 
 typedef PB_BYTES_ARRAY_T(32) toothpaste_FileBeginPacket_sha256_t;
@@ -259,7 +263,7 @@ extern "C" {
 #define toothpaste_MousePacket_init_default      {0, 0, {toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default, toothpaste_Frame_init_default}, 0, 0, 0, 0}
 #define toothpaste_ConsumerControlPacket_init_default {0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0}
 #define toothpaste_MouseJigglePacket_init_default {0}
-#define toothpaste_VerifyPacket_init_default     {{0, {0}}}
+#define toothpaste_VerifyPacket_init_default     {{0, {0}}, {0, {0}}}
 #define toothpaste_FileBeginPacket_init_default  {0, "", 0, {0, {0}}, ""}
 #define toothpaste_FileChunkPacket_init_default  {0, 0, {0, {0}}}
 #define toothpaste_FileEndPacket_init_default    {0}
@@ -277,7 +281,7 @@ extern "C" {
 #define toothpaste_MousePacket_init_zero         {0, 0, {toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero, toothpaste_Frame_init_zero}, 0, 0, 0, 0}
 #define toothpaste_ConsumerControlPacket_init_zero {0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0}
 #define toothpaste_MouseJigglePacket_init_zero   {0}
-#define toothpaste_VerifyPacket_init_zero        {{0, {0}}}
+#define toothpaste_VerifyPacket_init_zero        {{0, {0}}, {0, {0}}}
 #define toothpaste_FileBeginPacket_init_zero     {0, "", 0, {0, {0}}, ""}
 #define toothpaste_FileChunkPacket_init_zero     {0, 0, {0, {0}}}
 #define toothpaste_FileEndPacket_init_zero       {0}
@@ -323,6 +327,7 @@ extern "C" {
 #define toothpaste_ConsumerControlPacket_length_tag 2
 #define toothpaste_MouseJigglePacket_enable_tag  1
 #define toothpaste_VerifyPacket_nonce_tag        1
+#define toothpaste_VerifyPacket_transcriptHash_tag 2
 #define toothpaste_FileBeginPacket_transferId_tag 1
 #define toothpaste_FileBeginPacket_name_tag      2
 #define toothpaste_FileBeginPacket_size_tag      3
@@ -458,7 +463,8 @@ X(a, STATIC,   SINGULAR, BOOL,     enable,            1)
 #define toothpaste_MouseJigglePacket_DEFAULT NULL
 
 #define toothpaste_VerifyPacket_FIELDLIST(X, a) \
-X(a, STATIC,   SINGULAR, BYTES,    nonce,             1)
+X(a, STATIC,   SINGULAR, BYTES,    nonce,             1) \
+X(a, STATIC,   SINGULAR, BYTES,    transcriptHash,    2)
 #define toothpaste_VerifyPacket_CALLBACK NULL
 #define toothpaste_VerifyPacket_DEFAULT NULL
 
@@ -556,7 +562,7 @@ extern const pb_msgdesc_t toothpaste_FileClearRequest_msg;
 #define toothpaste_MousePacket_size              530
 #define toothpaste_RenamePacket_size             198
 #define toothpaste_ResponsePacket_size           761
-#define toothpaste_VerifyPacket_size             18
+#define toothpaste_VerifyPacket_size             52
 
 #ifdef __cplusplus
 } /* extern "C" */

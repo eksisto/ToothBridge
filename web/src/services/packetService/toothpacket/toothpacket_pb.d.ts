@@ -682,6 +682,16 @@ export declare type VerifyPacket = Message<"toothpaste.VerifyPacket"> & {
    * @generated from field: bytes nonce = 1;
    */
   nonce: Uint8Array;
+
+  /**
+   * v2 hybrid handshake only: transcript hash the receiver compares against
+   * its own before answering PONG. Empty for v1.
+   *
+   * 32 bytes
+   *
+   * @generated from field: bytes transcriptHash = 2;
+   */
+  transcriptHash: Uint8Array;
 };
 
 /**

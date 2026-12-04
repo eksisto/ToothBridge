@@ -27,6 +27,7 @@ toothpaste.HandshakePacket.data max_size:430
 
 # Verify packets (connection verification nonce)
 toothpaste.VerifyPacket.nonce max_size:16
+toothpaste.VerifyPacket.transcriptHash max_size:32
 
 # File transfer
 toothpaste.FileBeginPacket.name max_size:120

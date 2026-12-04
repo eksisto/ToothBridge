@@ -157,6 +157,9 @@ message MouseJigglePacket{
 // firmware echoes the nonce back in a PONG ResponsePacket
 message VerifyPacket{
     bytes nonce = 1; // 16 bytes
+    // v2 hybrid handshake only: transcript hash the receiver compares against
+    // its own before answering PONG. Empty for v1.
+    bytes transcriptHash = 2; // 32 bytes
 }
 
 // ---------------------------------------------------------------- files ---
