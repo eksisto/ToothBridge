@@ -39,6 +39,11 @@ HKDF 会话密钥派生 → AES-256-GCM 解密 → USB HID 键盘/消费控制�
     python3 tools/ble_probe.py --verify-only --handshake-partial
     python3 tools/ble_probe.py --verify-only --test-unsupported-suite
 
+    # v2 混合握手(默认):AUTH 声明 suite 1,收到 KEM_PUB 后回 KEM_CT,
+    # VERIFY 带 transcript hash。--v1 强制旧路径,--v2 要求 v2。
+    python3 tools/ble_probe.py --verify-only
+    python3 tools/ble_probe.py --verify-only --v2
+
 成功判据(自动):
     - 有 pactl(PipeWire/PulseAudio)时自动对比发送前后系统音量,
       音量精确上涨一格 → 链路全通,打印 PASS,退出码 0;
@@ -61,6 +66,7 @@ HKDF 会话密钥派生 → AES-256-GCM 解密 → USB HID 键盘/消费控制�
 import argparse
 import asyncio
 import base64
+import hashlib
 import os
 import re
 import shutil
@@ -71,7 +77,7 @@ from pathlib import Path
 
 from bleak import BleakClient, BleakScanner
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, mlkem
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
@@ -82,6 +88,7 @@ RESP_CHAR    = "6856e119-2c7b-455a-bf42-cf7ddd2c5908"   # ResponsePacket 通知
 CONFIG_DIR       = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "toothpaste-ble-probe"
 IDENTITY_FILE    = CONFIG_DIR / "identity.pem"
 DEVICE_PUBKEY    = CONFIG_DIR / "device_pubkey.txt"
+DEVICE_CAPS      = CONFIG_DIR / "device_caps.txt"
 
 HKDF_INFO   = b"aes-gcm-256"   # 必须与固件 SecureSession.cpp / 网页 ECDHContext.tsx 一致
 PUBKEY_RE   = re.compile(r"[A-Za-z0-9+/]{44}")  # 33B 压缩公钥的 base64,44 字符无填充
@@ -99,6 +106,15 @@ HANDSHAKE_TIMEOUT_MS         = 5000
 HANDSHAKE_TYPE_KEM_PUB = 1
 HANDSHAKE_TYPE_KEM_CT  = 2
 HANDSHAKE_TYPE_TEST    = 0xF0   # 只用于自检;固件会重组后丢弃未知类型
+
+# v2 混合密钥交换(与固件 ble_v2.cpp、网页 v2.ts 逐字节一致)
+V2_KEX_INFO         = b"toothpaste-v2-kex"
+V2_AEAD_INFO        = b"toothpaste-v2 aead"
+V2_TRANSCRIPT_LABEL = b"toothpaste-v2 transcript"
+V2_KEM_PUB_BYTES    = 1184
+V2_KEM_CT_BYTES     = 1088
+V2_SS_BYTES         = 32
+V2_SUITE            = 1
 
 # ResponsePacket.caps 位(与 ble.h / handshake.ts 一致)
 CAPS_HANDSHAKE_FRAGMENT = 1 << 0
@@ -162,8 +178,11 @@ def _ld(field: int, data: bytes) -> bytes:
 def _vi(field: int, n: int) -> bytes:
     return _tag(field, 0) + _varint(n)
 
-def build_auth_packet(pub_b64_ascii: bytes) -> bytes:
-    """未加密 AUTH 包:encryptedData=自身公钥 base64 ASCII,dataLen 必须等于其长度。"""
+def build_auth_packet(pub_b64_ascii: bytes, crypto_suite: int = 0) -> bytes:
+    """未加密 AUTH 包:encryptedData=自身公钥 base64 ASCII,dataLen 必须等于其长度。
+
+    cryptoSuite 在 AUTH 上表示握手意图:0 = v1,1 = 请求 v2 混合握手。
+    """
     p  = _vi(1, 1)                    # packetID = AUTH_PACKET
     p += _vi(2, 1)                    # packetNumber
     p += _vi(4, 1)                    # slowMode = true
@@ -171,6 +190,8 @@ def build_auth_packet(pub_b64_ascii: bytes) -> bytes:
     p += _vi(6, len(pub_b64_ascii))   # dataLen(固件配对路径依赖此值)
     p += _ld(7, pub_b64_ascii)        # encryptedData
     p += _ld(8, b"\x00" * 16)         # tag 占位
+    if crypto_suite:
+        p += _vi(9, crypto_suite)
     return p
 
 def build_encrypted_packet(iv: bytes, ct: bytes, tag: bytes,
@@ -286,6 +307,108 @@ def parse_handshake_packet(data: bytes) -> tuple[int, int, int, bytes]:
             int(f.get(3, [0])[0]), bytes(f.get(4, [b""])[0]))
 
 
+# ---------------- v2 混合密钥交换 ----------------
+def transcript_sha256(auth_pub: bytes, salt: bytes, kem_pub: bytes, kem_ct: bytes) -> bytes:
+    """与固件 ble_v2.cpp buildTranscript() 完全相同的 transcript。"""
+    h = hashlib.sha256()
+    h.update(V2_TRANSCRIPT_LABEL)
+    h.update(len(auth_pub).to_bytes(2, "little"))
+    h.update(auth_pub)
+    h.update(salt)
+    h.update(len(kem_pub).to_bytes(4, "little"))
+    h.update(kem_pub)
+    h.update(len(kem_ct).to_bytes(4, "little"))
+    h.update(kem_ct)
+    return h.digest()
+
+
+def derive_hkdf(ikm: bytes, salt: bytes, info: bytes) -> bytes:
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=info).derive(ikm)
+
+
+def decrypt_handshake_blob(key: bytes, blob: bytes) -> bytes:
+    """解密 ResponsePacket.handshakeData:iv(12) || ciphertext || tag(16)。"""
+    if len(blob) < 12 + 16:
+        raise ValueError(f"handshake blob too short: {len(blob)}")
+    return AESGCM(key).decrypt(blob[:12], blob[12:], None)
+
+
+def read_device_caps() -> int:
+    try:
+        return int(DEVICE_CAPS.read_text().strip() or "0")
+    except Exception:
+        return 0
+
+
+def save_device_caps(caps: int) -> None:
+    try:
+        DEVICE_CAPS.write_text(f"{caps}\n")
+    except Exception as e:
+        log(f"(device caps not saved: {e})")
+
+
+async def wait_for_kem_pub(client, notifications: asyncio.Queue, k0: bytes,
+                           timeout: float = 5.0) -> tuple[bytes, int]:
+    """等待并重组板子的 KEM_PUB;返回 (公钥, 分片载荷大小)。"""
+    reassembler = HandshakeReassembler()
+    deadline = time.time() + timeout
+    first_frag = 0
+    while time.time() < deadline:
+        try:
+            name, _cd, _fw, _caps, hd = await asyncio.wait_for(
+                notifications.get(), timeout=max(0.05, deadline - time.time()))
+        except asyncio.TimeoutError:
+            break
+        if name != "HANDSHAKE_FRAGMENT" or not hd:
+            log(f"<== {name}")
+            continue
+        try:
+            plaintext = decrypt_handshake_blob(k0, hd)
+            type_, index, count, data = parse_handshake_packet(plaintext)
+        except Exception as e:
+            log(f"!! KEM_PUB 分片解密/解析失败: {e}")
+            continue
+        if first_frag == 0 and len(data) > 0:
+            first_frag = len(data)
+        status, message = reassembler.push(type_, index, count, data)
+        if status == "error":
+            raise RuntimeError("KEM_PUB fragment rejected")
+        if status == "complete":
+            if type_ != HANDSHAKE_TYPE_KEM_PUB or len(message or b"") != V2_KEM_PUB_BYTES:
+                raise RuntimeError(f"unexpected handshake message type={type_} len={len(message or b'')}")
+            log(f"<== KEM_PUB {len(message)}B (frag={first_frag}B)")
+            return message, max(1, first_frag)
+    raise TimeoutError("KEM_PUB timeout")
+
+
+async def send_kem_ct(client, k0: bytes, kem_ct: bytes, max_fragment: int) -> None:
+    fragments = fragment_handshake(HANDSHAKE_TYPE_KEM_CT, kem_ct, max_fragment)
+    log(f"==> KEM_CT {len(kem_ct)}B / {len(fragments)} 片 / 每片 ≤{max_fragment}B")
+    for i, fragment in enumerate(fragments):
+        iv = os.urandom(12)
+        ct_tag = AESGCM(k0).encrypt(iv, fragment, None)
+        pkt = build_encrypted_packet(iv, ct_tag[:-16], ct_tag[-16:],
+                                     packet_id=2, packet_number=i + 1,
+                                     total_packets=len(fragments))
+        await client.write_gatt_char(TX_CHAR, pkt, response=False)
+        await asyncio.sleep(0.02)
+
+
+async def wait_for_pong(notifications: asyncio.Queue, nonce: bytes,
+                        timeout: float = 3.0) -> tuple[bool, str, int]:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            name, cd, fw, caps, _hd = await asyncio.wait_for(
+                notifications.get(), timeout=max(0.1, deadline - time.time()))
+        except asyncio.TimeoutError:
+            break
+        if name == "PONG":
+            return cd == nonce, fw, caps
+        log(f"<== {name}")
+    return False, "", 0
+
+
 def transport_selftest() -> int:
     """不连板子的分片/重组自检;规则与固件、网页端一致。"""
     failures = 0
@@ -336,10 +459,27 @@ def transport_selftest() -> int:
     except ValueError:
         pass
 
+    # v2 transcript / HKDF 向量:与固件、TypeScript 单测使用同一组输入。
+    auth_pub = bytes([0x04]) + bytes(range(64))
+    v2_salt = bytes(range(32))
+    kem_pub = bytes((i * 7 + 1) & 0xFF for i in range(V2_KEM_PUB_BYTES))
+    kem_ct = bytes((i * 11 + 3) & 0xFF for i in range(V2_KEM_CT_BYTES))
+    ss_static = bytes(range(32))
+    ss_kem = bytes(range(32, 64))
+    th = transcript_sha256(auth_pub, v2_salt, kem_pub, kem_ct)
+    check(th.hex() == "9bc7798a59f787e5aad1b45ca16d201290a616df765e5a759c42dde7b042cad7",
+          f"v2 transcript vector ({th.hex()})")
+    k0 = derive_hkdf(ss_static, v2_salt, V2_KEX_INFO)
+    check(k0.hex() == "24535f557d563269c1c7568d4d9112d21987d0329a2cb3b85b467db91e82a6e1",
+          "v2 K0 vector")
+    k_sess = derive_hkdf(ss_static + ss_kem, v2_salt + th, V2_AEAD_INFO)
+    check(k_sess.hex() == "cd29a1f6cf472d7915dc719821972f5e8725e633361957d044b24e05dfe0a79c",
+          "v2 K_sess vector")
+
     if failures:
         log(f"=== FAIL: {failures} 项握手传输自检失败 ===")
         return 1
-    log("=== PASS: 握手分片/重组/超时/越界自检通过 ===")
+    log("=== PASS: 握手分片/重组/超时/越界与 v2 向量自检通过 ===")
     return 0
 
 
@@ -351,9 +491,11 @@ def consumer_inner(code: int) -> bytes:
     cc = _ld(1, _varint(code)) + _vi(2, 1)
     return _vi(1, 4) + _ld(6, cc)     # packetType=CONSUMER_CONTROL + oneof field 6
 
-def verify_inner(nonce: bytes) -> bytes:
-    """VERIFY 包:VerifyPacket{nonce},固件解密成功回 PONG 并原样回传 nonce。"""
+def verify_inner(nonce: bytes, transcript_hash: bytes = b"") -> bytes:
+    """VERIFY 包:VerifyPacket{nonce, transcriptHash?};固件解密成功回 PONG。"""
     vp = _ld(1, nonce)
+    if transcript_hash:
+        vp += _ld(2, transcript_hash)
     return _vi(1, 5) + _ld(8, vp)     # packetType=COMPOSITE + oneof field 8
 
 def parse_response(data: bytes) -> dict:
@@ -455,7 +597,9 @@ async def run(args) -> int:
         log(f"生成新身份: {IDENTITY_FILE}")
     my_pub65 = my_priv.public_key().public_bytes(
         serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
-    auth_pkt = build_auth_packet(base64.b64encode(my_pub65))
+    # AUTH 的 cryptoSuite 是握手意图:默认请求 v2,旧固件忽略后回 v1。
+    auth_pkt = build_auth_packet(base64.b64encode(my_pub65),
+                                 0 if args.v1 else V2_SUITE)
 
     dev_pub_b64, src = read_pubkey_sources(args)
     if dev_pub_b64:
@@ -492,9 +636,10 @@ async def run(args) -> int:
                         RESPONSE_TYPE.get(f.get(1, [None])[0], "?"),
                         bytes(f.get(2, [b""])[0]),
                         f.get(3, [b""])[0].decode(errors="replace"),
-                        int(f.get(5, [0])[0])))
+                        int(f.get(5, [0])[0]),
+                        bytes(f.get(6, [b""])[0])))
                 except Exception:
-                    notifications.put_nowait(("PARSE_ERR", b"", "", 0))
+                    notifications.put_nowait(("PARSE_ERR", b"", "", 0, b""))
 
             async with BleakClient(dev.address) as client:
                 await client.start_notify(RESP_CHAR, on_notify)
@@ -509,7 +654,7 @@ async def run(args) -> int:
                     cycle_end = time.time() + 5
                     while time.time() < cycle_end:
                         try:
-                            name, cd, fw, caps = await asyncio.wait_for(
+                            name, cd, fw, caps, _hd = await asyncio.wait_for(
                                 notifications.get(), timeout=max(0.1, cycle_end - time.time()))
                         except asyncio.TimeoutError:
                             break
@@ -550,19 +695,60 @@ async def run(args) -> int:
                 dev_pub = ec.EllipticCurvePublicKey.from_encoded_point(
                     ec.SECP256R1(), base64.b64decode(dev_pub_b64))
                 shared = my_priv.exchange(ec.ECDH(), dev_pub)
-                aes_key = HKDF(algorithm=hashes.SHA256(), length=32,
-                               salt=salt, info=HKDF_INFO).derive(shared)
-                log("会话密钥派生完成")
+
+                # ---- 选择 v1 / v2 ----
+                challenge_caps = caps
+                stored_caps = read_device_caps() if not args.v1 else 0
+                v2_ready = bool(challenge_caps & CAPS_HANDSHAKE_V2) and bool(
+                    challenge_caps & caps_suite_bit(V2_SUITE))
+                if args.v1:
+                    mode = "v1"
+                    log("--v1:强制走 v1 握手")
+                elif v2_ready:
+                    mode = "v2"
+                elif args.v2:
+                    log(f"!! --v2 要求混合握手,但固件 caps=0x{challenge_caps:08x} 未声明 v2")
+                    return 6
+                elif stored_caps & CAPS_HANDSHAKE_V2:
+                    log(f"!! 降级检测:此前该设备声明过 v2(caps=0x{stored_caps:08x}),"
+                        f"本次 caps=0x{challenge_caps:08x};拒绝连接")
+                    return 6
+                else:
+                    mode = "v1"
+                    log("v2 不可用,按 v1 继续(首次接触的旧固件)")
+
+                suite = 1 if mode == "v2" else 0
+                if mode == "v2":
+                    v2_started = time.time()
+                    k0 = derive_hkdf(shared, salt, V2_KEX_INFO)
+                    log("K0 派生完成")
+                    kem_pub, frag_size = await wait_for_kem_pub(client, notifications, k0)
+                    try:
+                        public_key = mlkem.MLKEM768PublicKey.from_public_bytes(kem_pub)
+                        ss_kem, kem_ct = public_key.encapsulate()  # (shared_secret, ciphertext)
+                    except Exception as e:
+                        log(f"!! ML-KEM 封装失败: {e}")
+                        return 6
+                    transcript_hash = transcript_sha256(my_pub65, salt, kem_pub, kem_ct)
+                    k_sess = derive_hkdf(shared + ss_kem, salt + transcript_hash, V2_AEAD_INFO)
+                    await send_kem_ct(client, k0, kem_ct, frag_size)
+                    aes_key = k_sess
+                    log(f"v2 会话密钥派生完成 ({(time.time() - v2_started) * 1000:.1f} ms)")
+                else:
+                    aes_key = HKDF(algorithm=hashes.SHA256(), length=32,
+                                   salt=salt, info=HKDF_INFO).derive(shared)
+                    log("v1 会话密钥派生完成")
 
                 async def send_inner(inner: bytes, desc: str):
                     iv = os.urandom(12)
                     ct_tag = AESGCM(aes_key).encrypt(iv, inner, None)
-                    pkt = build_encrypted_packet(iv, ct_tag[:-16], ct_tag[-16:])
+                    pkt = build_encrypted_packet(iv, ct_tag[:-16], ct_tag[-16:],
+                                                 crypto_suite=suite)
                     await client.write_gatt_char(TX_CHAR, pkt, response=False)
                     log(f"==> 已发送加密{desc} ({len(pkt)}B)")
 
-                # 握手分片传输测试:发一条随机内容的假消息,固件应重组后丢弃。
-                # 判据在固件 UART 日志里(本地 USB 没有控制台,见 SERIAL_DEBUG.md)。
+                # 握手分片传输测试(batch 1 / 0.12 固件专用):发一条随机内容的
+                # 假消息,固件应重组后丢弃。判据在固件 UART 日志里。
                 async def send_handshake_dummy() -> None:
                     mtu = await negotiated_mtu(client)
                     max_frag = max_handshake_fragment_bytes(mtu)
@@ -585,7 +771,7 @@ async def run(args) -> int:
                         # 固件接收队列 32 槽;小步放慢,避免写速超过 packetTask
                         await asyncio.sleep(0.05)
                     log("==> 握手测试消息发送完毕;看固件日志 "
-                        "'HANDSHAKE complete ... (batch 1: no consumer, dropped)'")
+                        "'HANDSHAKE complete ...'")
 
                 # 只发第 1 片,验证固件 5000 ms 后释放半包并打超时日志。
                 async def send_handshake_partial() -> None:
@@ -611,27 +797,47 @@ async def run(args) -> int:
                     await asyncio.sleep(6.5)
                     log("==> 半包等待 6.5s 结束,可以检查固件日志了")
 
-                # 免 HID 的链路验证:发 VERIFY,等 PONG 原样回传 nonce。
-                # 不敲键盘、不发音量包,适合无人值守回归。
-                if args.verify_only:
-                    nonce = os.urandom(16)
-                    await send_inner(verify_inner(nonce), "VERIFY")
-                    pong_nonce = None
-                    pong_fw = ""
-                    pong_caps = 0
-                    pong_deadline = time.time() + 3
-                    while time.time() < pong_deadline:
+                async def test_unsupported_suite() -> bool:
+                    # suite 2 在三端都未定义;固件必须回 UNSUPPORTED_SUITE。
+                    iv = os.urandom(12)
+                    ct_tag = AESGCM(aes_key).encrypt(iv, verify_inner(os.urandom(16)), None)
+                    pkt = build_encrypted_packet(
+                        iv, ct_tag[:-16], ct_tag[-16:], crypto_suite=2)
+                    await client.write_gatt_char(TX_CHAR, pkt, response=False)
+                    log("==> 已发送 cryptoSuite=2 数据包,等待 UNSUPPORTED_SUITE")
+                    deadline = time.time() + 2
+                    while time.time() < deadline:
                         try:
-                            name, cd, fw_n, caps_n = await asyncio.wait_for(
+                            name, _cd, _fw, _caps, _hd = await asyncio.wait_for(
                                 notifications.get(),
-                                timeout=max(0.1, pong_deadline - time.time()))
+                                timeout=max(0.1, deadline - time.time()))
                         except asyncio.TimeoutError:
                             break
-                        if name == "PONG":
-                            pong_nonce, pong_fw, pong_caps = cd, fw_n, caps_n
-                            break
+                        if name == "UNSUPPORTED_SUITE":
+                            log("=== PASS: 固件明确拒绝未知 cryptoSuite ===")
+                            return True
                         log(f"<== {name}")
-                    if pong_nonce != nonce:
+                    log("!! 未收到 UNSUPPORTED_SUITE,未知 suite 没有被明确拒绝")
+                    return False
+
+                # v2 的 VERIFY 是握手的一部分;v1 只在 --verify-only 下做。
+                if mode == "v2":
+                    nonce = os.urandom(16)
+                    verify_started = time.time()
+                    await send_inner(verify_inner(nonce, transcript_hash), "v2 VERIFY(transcript)")
+                    ok, pong_fw, pong_caps = await wait_for_pong(notifications, nonce)
+                    if not ok:
+                        log("!! v2 VERIFY/PONG 失败:nonce 不一致或超时——两侧 K_sess 不一致")
+                        return 6
+                    save_device_caps(pong_caps or challenge_caps)
+                    caps_desc = f"caps=0x{pong_caps:08x}" if pong_caps else "caps=0"
+                    log(f"=== PASS: v2 VERIFY/PONG 一致, fw={pong_fw}, {caps_desc}, "
+                        f"VERIFY 往返 {(time.time() - verify_started) * 1000:.1f} ms ===")
+                elif args.verify_only:
+                    nonce = os.urandom(16)
+                    await send_inner(verify_inner(nonce), "VERIFY")
+                    ok, pong_fw, pong_caps = await wait_for_pong(notifications, nonce)
+                    if not ok:
                         log("!! VERIFY/PONG 失败:超时或 nonce 不一致——两侧密钥不匹配,"
                             f"删除 {DEVICE_PUBKEY} 后重新配对")
                         return 6
@@ -639,42 +845,30 @@ async def run(args) -> int:
                                  else "caps=0(v1 固件)")
                     log(f"=== PASS: VERIFY/PONG 一致, fw={pong_fw}, {caps_desc} ===")
                     if not (pong_caps & CAPS_HANDSHAKE_FRAGMENT):
-                        log("!! 固件未声明 HANDSHAKE_FRAGMENT 能力,0.12.0 应置位")
+                        log("!! 固件未声明 HANDSHAKE_FRAGMENT 能力,0.12.0+ 应置位")
+
+                if args.verify_only:
                     DEVICE_PUBKEY.write_text(dev_pub_b64 + "\n")
                     if args.handshake_dummy > 0:
-                        await send_handshake_dummy()
+                        if mode == "v2":
+                            log("(v2 模式跳过 batch-1 dummy 测试:重组器已用于 KEM_CT)")
+                        else:
+                            await send_handshake_dummy()
                     if args.handshake_partial:
-                        await send_handshake_partial()
+                        if mode == "v2":
+                            log("(v2 模式跳过 batch-1 半包测试)")
+                        else:
+                            await send_handshake_partial()
                     if args.test_unsupported_suite:
-                        # 发一个 cryptoSuite=1 的数据包;固件必须回
-                        # UNSUPPORTED_SUITE 并丢弃,不能静默降级。
-                        iv = os.urandom(12)
-                        ct_tag = AESGCM(aes_key).encrypt(iv, verify_inner(os.urandom(16)), None)
-                        pkt = build_encrypted_packet(
-                            iv, ct_tag[:-16], ct_tag[-16:], crypto_suite=1)
-                        await client.write_gatt_char(TX_CHAR, pkt, response=False)
-                        log("==> 已发送 cryptoSuite=1 数据包,等待 UNSUPPORTED_SUITE")
-                        suite_deadline = time.time() + 2
-                        suite_reply = None
-                        while time.time() < suite_deadline:
-                            try:
-                                name, cd, fw_n, caps_n = await asyncio.wait_for(
-                                    notifications.get(),
-                                    timeout=max(0.1, suite_deadline - time.time()))
-                            except asyncio.TimeoutError:
-                                break
-                            if name == "UNSUPPORTED_SUITE":
-                                suite_reply = name
-                                break
-                            log(f"<== {name}")
-                        if suite_reply != "UNSUPPORTED_SUITE":
-                            log("!! 未收到 UNSUPPORTED_SUITE,未知 suite 没有被明确拒绝")
+                        if not await test_unsupported_suite():
                             return 6
-                        log("=== PASS: 固件明确拒绝未知 cryptoSuite ===")
                     return 0
 
-                await send_inner(keyboard_inner(args.text + "\n"), f"打字包 '{args.text}'")
-                await asyncio.sleep(1.5)
+                if args.no_keyboard:
+                    log("(跳过键盘包,仅发音量包)")
+                else:
+                    await send_inner(keyboard_inner(args.text + "\n"), f"打字包 '{args.text}'")
+                    await asyncio.sleep(1.5)
                 if not args.no_volume:
                     try:
                         await send_inner(consumer_inner(0x00E9), "音量+ 包")
@@ -683,9 +877,15 @@ async def run(args) -> int:
                 await asyncio.sleep(2)
 
                 if args.handshake_dummy > 0:
-                    await send_handshake_dummy()
+                    if mode == "v2":
+                        log("(v2 模式跳过 batch-1 dummy 测试)")
+                    else:
+                        await send_handshake_dummy()
                 if args.handshake_partial:
-                    await send_handshake_partial()
+                    if mode == "v2":
+                        log("(v2 模式跳过 batch-1 半包测试)")
+                    else:
+                        await send_handshake_partial()
 
                 # 保存公钥供下次直接使用
                 DEVICE_PUBKEY.write_text(dev_pub_b64 + "\n")
@@ -724,6 +924,8 @@ def main() -> int:
                     help="首次配对时监听的公钥文件(配合 `cat > 文件` 使用)")
     ap.add_argument("--text", default="TP-TEST-OK", help="测试打入的字符串")
     ap.add_argument("--no-volume", action="store_true", help="不发音量+包")
+    ap.add_argument("--no-keyboard", action="store_true",
+                    help="正常模式下跳过键盘包,只测音量包(避免向焦点窗口注入按键)")
     ap.add_argument("--timeout", type=int, default=300, help="总超时秒数")
     ap.add_argument("--handshake-dummy", type=int, default=0, metavar="BYTES",
                     help="连上后额外发一条该字节数的假握手消息(0=不发);"
@@ -731,14 +933,20 @@ def main() -> int:
     ap.add_argument("--selftest", action="store_true",
                     help="只跑本地握手分片/重组自检,不连接板子")
     ap.add_argument("--test-unsupported-suite", action="store_true",
-                    help="发送 cryptoSuite=1 的数据包,验证固件回 UNSUPPORTED_SUITE")
+                    help="发送 cryptoSuite=2 的数据包,验证固件回 UNSUPPORTED_SUITE")
     ap.add_argument("--handshake-partial", action="store_true",
                     help="只发一条握手消息的第 1 片,再保持连接 6.5s,"
                          "验证固件 5000ms 超时释放半包")
     ap.add_argument("--verify-only", action="store_true",
                     help="连上后只做 VERIFY/PONG 验证,不敲键盘、不发音量包;"
                          "可与其他测试参数组合")
+    ap.add_argument("--v1", action="store_true",
+                    help="强制走 v1 握手(测试旧路径)")
+    ap.add_argument("--v2", action="store_true",
+                    help="要求 v2 混合握手;固件不声明 v2 时失败")
     args = ap.parse_args()
+    if args.v1 and args.v2:
+        ap.error("--v1 and --v2 are mutually exclusive")
     if args.selftest:
         return transport_selftest()
     try:
