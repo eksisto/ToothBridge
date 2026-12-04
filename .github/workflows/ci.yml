@@ -25,10 +25,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install web dependencies (noble ML-KEM)
+        run: npm ci
+        working-directory: web
+      - name: Install Python probe dependencies (cryptography ML-KEM)
+        run: pip install -r tools/ble-probe-requirements.txt
       # Compiles the firmware reassembler natively with ASan + UBSan and fuzzes
       # it. The same source file runs on the ESP32-S3.
       - name: Build and run reassembly tests
         run: tools/test_handshake_reassembly.sh
+      - name: v2 transcript vector
+        run: tools/test_v2_transcript.sh
+      - name: ML-KEM KAT
+        run: tools/test_mlkem_kat.sh
+      - name: ML-KEM cross-implementation interop
+        run: tools/test_mlkem_interop.sh
 
   python-probe:
     name: Python probe transport selftest
