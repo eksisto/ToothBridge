@@ -52,7 +52,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",
-    "protoc": "npx -y protoc --es_out=./src/services/packetService/toothpacket --proto_path=../shared ../shared/toothpacket.proto"
+    "protoc": "npx -y protoc --es_out=./src/services/packetService/toothpacket --es_opt=target=js+dts --proto_path=../shared ../shared/toothpacket.proto"
   },
   "browserslist": {
     "production": [

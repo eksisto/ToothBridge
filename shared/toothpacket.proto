@@ -10,10 +10,12 @@ message DataPacket{
     enum PacketID {
         DATA_PACKET = 0;
         AUTH_PACKET = 1;
+        // encryptedData is one encrypted HandshakePacket fragment (see PROTOCOL.md)
+        HANDSHAKE_PACKET = 2;
     }
     PacketID packetID = 1; // 1 - 4 bytes
-    uint32 packetNumber = 2; // 1 - 4 bytes
-    uint32 totalPackets = 3; // 1 - 4 bytes
+    uint32 packetNumber = 2; // 1 - 4 bytes; 1-based fragment index for HANDSHAKE_PACKET
+    uint32 totalPackets = 3; // 1 - 4 bytes; fragment count for HANDSHAKE_PACKET
     bool slowMode = 4; // 1 byte
     
 
@@ -22,6 +24,11 @@ message DataPacket{
     uint32 dataLen = 6; // 4 bytes
     bytes encryptedData = 7; // 460 bytes (MTU 517; 200 for MTU 256)
     bytes tag = 8; // 16 bytes
+
+    // Identifies how this packet is protected. 0 = legacy P-256 ECDH session
+    // key + AES-256-GCM (the only suite implemented so far). Unknown values
+    // must be rejected with ResponseType.UNSUPPORTED_SUITE, never downgraded.
+    uint32 cryptoSuite = 9; // 1 - 5 bytes; absent means 0
 
 }
 
@@ -73,12 +80,33 @@ message ResponsePacket{
         FILE_OK = 8;        // file stored and exposed over MSC (fileData: id, size)
         FILE_ERROR = 9;     // file transfer failed (fileData: id, code, message)
         FILE_CLEARED = 10;  // uploaded files cleared (fileData: status)
+        UNSUPPORTED_SUITE = 11;   // incoming DataPacket.cryptoSuite is not implemented
+        HANDSHAKE_FRAGMENT = 12;  // receiver -> transmitter handshake fragment (handshakeData)
     }
 
     ResponseType responseType = 1;
     bytes challengeData = 2; // 150 bytes max
     string firmwareVersion = 3; // 50 bytes max
     bytes fileData = 4; // 64 bytes max, binary file-transfer response payload
+    // Capability bitfield sent with CHALLENGE. 0 (or absent) means v1 firmware.
+    // Bit assignments: PROTOCOL.md, "Capability bitfield".
+    uint32 caps = 5; // 1 - 5 bytes
+    // One encrypted HandshakePacket fragment, layout iv(12) || ciphertext || tag(16).
+    // Only meaningful when responseType = HANDSHAKE_FRAGMENT.
+    bytes handshakeData = 6; // 480 bytes max
+}
+
+// One fragment of a handshake message. The fragment is serialized, encrypted
+// with the handshake key, and carried as DataPacket.encryptedData with
+// packetID = HANDSHAKE_PACKET. Fragments are delivered in order; receiver
+// reassembly limits and timeout are specified in PROTOCOL.md.
+message HandshakePacket{
+    // 0 is reserved/invalid. 1 = KEM_PUB (receiver -> transmitter),
+    // 2 = KEM_CT (transmitter -> receiver). Batch 2 defines the payloads.
+    uint32 type = 1;
+    uint32 fragIndex = 2; // 0-based, must be < fragCount
+    uint32 fragCount = 3; // >= 1, all fragments of one message repeat it
+    bytes data = 4; // 430 bytes max
 }
 
 // Arbitrary String Data (processed based on packet type byte)

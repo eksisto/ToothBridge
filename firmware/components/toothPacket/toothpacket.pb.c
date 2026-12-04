@@ -15,6 +15,9 @@ PB_BIND(toothpaste_EncryptedData, toothpaste_EncryptedData, 2)
 PB_BIND(toothpaste_ResponsePacket, toothpaste_ResponsePacket, 2)
 
 
+PB_BIND(toothpaste_HandshakePacket, toothpaste_HandshakePacket, 2)
+
+
 PB_BIND(toothpaste_KeyboardPacket, toothpaste_KeyboardPacket, AUTO)
 
 
