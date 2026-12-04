@@ -84,6 +84,14 @@ Web 侧生成物是 `src/services/packetService/toothpacket/toothpacket_pb.js`�
 
 握手分片传输的常量、分片/重组实现和 caps 位在 `src/services/packetService/handshake.ts`，与固件 `handshake_reassembly.h`、Python 探针 `ble_probe.py` 三处同步，测试在 `handshake.test.ts`。
 
+## v2 混合握手（固件 ≥ 0.13.0）
+
+- `ECDHContext.tsx` 在 AUTH 上带 `cryptoSuite=1` 请求 v2；`BLEContext.tsx` 收到 CHALLENGE 后按 `services/packetService/v2.ts` 的 `chooseHandshake()` 决定走 v2、回退 v1 还是拒绝降级。
+- v2 流程：派生 K0 → 收 `HANDSHAKE_FRAGMENT` 里的 KEM_PUB → noble ML-KEM-768 封装 → 用 K0 发 KEM_CT → 派生 K_sess → 发带 transcript hash 的 VERIFY。之后所有数据包 `cryptoSuite=1`。
+- 设备能力按 MAC 存在 `localStorage`（`toothpaste.caps.<mac>`）。见过 v2 后再收到 v1 caps 会置 `ConnectionStatus.downgrade` 并提示重新配对；重新配对会清除该记录。
+- 算法向量与 k0/K_sess/transcript 的单测在 `v2.test.ts`；ML-KEM 与固件的字节级互通由 `tools/test_mlkem_interop.sh` 覆盖。
+- ATECC 构建不声明 v2，网页端会按首次接触回退 v1。
+
 ## 固件版本兼容
 
 - 固件版本号定义在 `firmware/components/ble/ble.h`（`FIRMWARE_VERSION`），随响应通知下发。

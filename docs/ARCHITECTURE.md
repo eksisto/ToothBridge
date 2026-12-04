@@ -45,11 +45,12 @@ ToothPaste 由三部分组成：
 
 ```
 main          → espHID, ble, hwUI, rgbRMT, SecureSession, stateManager
-ble           → espHID, SecureSession, stateManager, rgbRMT, toothPacket
+ble           → espHID, SecureSession, stateManager, rgbRMT, toothPacket, pqc
 SecureSession → toothPacket, stateManager, espHID, rgbRMT（软件模式不依赖 esp-cryptoauthlib）
 espHID        → IDF_USB, toothPacket, esp_tinyusb
 IDF_USB       → esp_tinyusb
 toothPacket   → nanopb
+pqc           → esp_hw_support（ML-KEM-768，PQClean clean 实现）
 stateManager  → rgbRMT
 ```
 
@@ -63,6 +64,7 @@ stateManager  → rgbRMT
 | `toothPacket` | nanopb 生成的 ToothPacket 序列化代码（`toothpacket.pb.c/h`），不要手改 |
 | `hwUI` | BOOT 按键消抖与事件识别（单击、双击、长按），回调注册机制 |
 | `rgbRMT` | WS2812 RGB LED 驱动（RMT 外设），引脚由 Kconfig 注入 |
+| `pqc` | ML-KEM-768（FIPS 203）参考实现，PQClean `clean` 版。对外只暴露 `pqc_keypair/encaps/decaps`；v2 握手状态机在 `ble/ble_v2.cpp` |
 | `esp-cryptoauthlib` | git 子模块（espressif/esp-cryptoauthlib），ATECC608B 的 CryptoAuthLib，仅硬件加密路径使用 |
 
 `main/Kconfig.projbuild` 与构建变体见 [FIRMWARE.md](FIRMWARE.md)。`managed_components/` 与 `dependencies.lock` 由 IDF 组件管理器管理，不要手改。

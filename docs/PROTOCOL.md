@@ -101,7 +101,7 @@ VERIFY 包很小：明文约 22 字节，加密后连 DataPacket 外层约 60 �
 | renamePacket (5) | `RenamePacket{message, length}` | 改设备名 |
 | consumerControlPacket (6) | `ConsumerControlPacket{code[], length}` | 消费控制（标准 HID Usage，如音量+ `0x00E9`、音量− `0x00EA`、电源 `0x0030`） |
 | mouseJigglePacket (7) | `MouseJigglePacket{enable}` | 鼠标抖动开关 |
-| verifyPacket (8) | `VerifyPacket{nonce}`，nonce 16 B | 连接验证，固件 ≥ 0.10.0，回 PONG |
+| verifyPacket (8) | `VerifyPacket{nonce, transcriptHash}`，nonce 16 B，transcriptHash 32 B（仅 v2） | 连接验证，固件 ≥ 0.10.0，回 PONG |
 | fileBeginPacket (9) | `FileBeginPacket{transferId, name, size, sha256, mime}`，name ≤ 120 B，sha256 32 B | 开始文件传输，固件 ≥ 0.11.0 |
 | fileChunkPacket (10) | `FileChunkPacket{transferId, offset, data}`，data ≤ 420 B | 文件分片 |
 | fileEndPacket (11) | `FileEndPacket{transferId}` | 校验 SHA、写盘、USB 重新枚举 |
@@ -156,7 +156,7 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 
 ## 握手分片传输（固件 ≥ 0.12.0）
 
-批次 1 只实现传输层：把任意长度的握手消息切成有上限的分片，接收端在单连接内重组。消息内容（KEM 公钥、封装密文）由批次 2 定义；0.12.0 固件重组完成后只记日志并丢弃。
+这一层把任意长度的握手消息切成有上限的分片，接收端在单连接内重组。0.12.0 只实现传输（重组后记日志丢弃）；0.13.0 起 KEM_PUB / KEM_CT 通过它完成 v2 混合握手。
 
 ### 线格式
 
@@ -197,14 +197,16 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 
 旧固件（< 0.12.0）没有 `HANDSHAKE_PACKET` 分支：nanopb 把 `packetID=2` 解成未知枚举值后不匹配 DATA/AUTH，整包被忽略，不影响后续 v1 数据。这条结论来自代码路径，真机仍应按 [PQC_PLAN.md](PQC_PLAN.md) 的验收项确认一次。
 
+0.13.0 只在 AUTH 声明 v2（`cryptoSuite=1`）且已发出 KEM_PUB 之后接受 `HANDSHAKE_PACKET`；v1 会话或 v2 完成后的握手分片一律丢弃。
+
 ### 能力位域（caps）
 
-`ResponsePacket.caps` 随 CHALLENGE 下发。字段缺省或值为 0 表示 v1 固件。0.12.0 固件在所有响应里都填同一个值，发射端以 CHALLENGE 中的值为准。
+`ResponsePacket.caps` 随 CHALLENGE 下发。字段缺省或值为 0 表示 v1 固件。0.12.0 起的固件在所有响应里都填同一个值，发射端以 CHALLENGE 中的值为准。
 
 | 位 | 名称 | 含义 |
 |---|---|---|
 | 0 | HANDSHAKE_FRAGMENT | 接收端支持 `HANDSHAKE_PACKET` 分片传输（0.12.0 起） |
-| 1 | HANDSHAKE_V2 | 支持 v2 混合密钥交换握手（批次 2 起；0.12.0 不置位） |
+| 1 | HANDSHAKE_V2 | 支持 v2 混合密钥交换握手（0.13.0 软件加密构建起置位；ATECC 构建不置位） |
 | 2–7 | — | 保留给握手流程 |
 | 8–15 | SUITE_* | 套件支持位：位 8 = suite 1（hybrid-mlkem768），位 9 = suite 2，依此类推 |
 | 16–31 | — | 未来扩展 |
@@ -215,39 +217,74 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 
 ### cryptoSuite
 
-`DataPacket.cryptoSuite` 描述**当前报文**的保护方式，缺省 0。
+`DataPacket.cryptoSuite` 描述**当前报文**的保护方式，缺省 0。AUTH 包是唯一例外：它未加密，这个字段表示发射端的握手意图。
 
 | 值 | 名称 | 状态 |
 |---|---|---|
-| 0 | legacy | P-256 ECDH 派生会话密钥 + AES-256-GCM，现行实现 |
-| 1 | hybrid-mlkem768 | 批次 2 定义，尚未实现 |
+| 0 | legacy | P-256 ECDH 派生会话密钥 + AES-256-GCM |
+| 1 | hybrid-mlkem768 | v2 混合握手；0.13.0 软件加密构建实现。AUTH 上表示“请求 v2” |
 
-未知 suite 必须回 `UNSUPPORTED_SUITE` 并丢弃，不允许降级。0.12.0 固件只认 0；握手分片在 v2 完成前也用 0（分片自身的加密密钥由批次 2 的 K0 决定，但保护层仍是 suite 0 的 AES-256-GCM）。
+未知 suite 必须回 `UNSUPPORTED_SUITE` 并丢弃，不允许降级。v1 连接只认 0；v2 会话建立后只认 1。握手分片在 v2 完成前用 suite 0 保护（密钥是 K0）。
 
-## v2 密钥交换草案（批次 2）
+## v2 混合密钥交换（固件 ≥ 0.13.0）
 
-本节是批次 0 的协议草案，字段已经预留，固件尚未实现。批次 2 的验收标准见 [PQC_PLAN.md](PQC_PLAN.md)。
+0.13.0 的软件加密构建实现本流程；ATECC 构建不提供（`ss_static` 留在 TempKey，组合器需要它在 RAM，见 [PQC_PLAN.md](PQC_PLAN.md) 的硬件约束）。
 
 ```
 发射端                                          板子
-  |--- AUTH（静态 P-256 公钥，明文）------------>|
+  |--- AUTH(cryptoSuite=1, 静态 P-256 公钥)----->|
   |<-- CHALLENGE(salt0, caps) ------------------|   双方算 ss_static
   |    K0 = HKDF(salt0, ss_static, "v2-kex")    |
   |<-- KEM_PUB（K0 加密，HandshakePacket type=1）|   分片走 HANDSHAKE_FRAGMENT
   |--- KEM_CT（K0 加密，type=2）---------------->|   分片走 HANDSHAKE_PACKET
-  |    K_sess = HKDF(salt0 || transcript, ...)  |
-  |--- VERIFY(nonce || transcript_hash) ------->|
+  |    K_sess = HKDF(salt0 || transcript_hash,  |
+  |                  ss_static || ss_kem, ...)  |
+  |--- VERIFY(nonce, transcript_hash) --------->|   DATA_PACKET, cryptoSuite=1
   |<-- PONG(nonce) -----------------------------|
   |    后续 DATA_PACKET 使用 cryptoSuite = 1     |
 ```
 
-要点：
+### 密钥与 transcript 定义
 
-- `caps` 必须同时具备批次 2 定义的 v2 握手位，发射端才进入上面的流程；否则按 v1 继续。
+```
+K0     = HKDF-SHA256(salt=salt0,
+                     ikm=ss_static,
+                     info="toothpaste-v2-kex",
+                     len=32)
+
+transcript = "toothpaste-v2 transcript" ||
+             u16le(len(auth_pub)) || auth_pub ||
+             salt0 ||
+             u32le(len(kem_pub)) || kem_pub ||
+             u32le(len(kem_ct)) || kem_ct
+
+transcript_hash = SHA-256(transcript)
+
+K_sess = HKDF-SHA256(salt=salt0 || transcript_hash,
+                     ikm=ss_static || ss_kem,
+                     info="toothpaste-v2 aead",
+                     len=32)
+```
+
+- `auth_pub` 是 AUTH 里的 65 字节未压缩 P-256 公钥；`salt0` 是 CHALLENGE 的 32 字节盐；`kem_pub` 1184 B，`kem_ct` 1088 B，`ss_kem` 32 B。
+- 所有长度前缀小端。组合器只接受定长输入，长度不符直接失败，不做截断。
 - KEM_PUB 用 K0 加密，防止主动攻击者替换板子的临时公钥。
-- 组合器只接受定长输入，`ikm = ss_static || ss_kem`，`salt = salt0 || transcript_hash`，`info = "toothpaste-v2 aead"`。
-- 会话密钥建立前，所有握手分片都用 K0 保护；会话建立后，数据包用 `cryptoSuite = 1`。
-- 该方案抗「先收集、后解密」，不抗连接时在线的量子攻击者；身份的抗量子化在批次 5。UI 和文档不得把批次 2 描述成「已经量子安全」。
+- 会话建立后，VERIFY 与所有数据包用 `cryptoSuite = 1` 和 K_sess 保护。VERIFY 的 `transcriptHash` 必须与板子算出的值一致，否则不回 PONG。
+
+### 降级防护
+
+发射端（网页 / 探针）按设备 MAC 记住最近一次成功 v2 连接的 `caps`：
+
+- 设备本次声明 v2 且套件位 1 存在 → 走 v2。
+- 以前见过 v2、这次没有 → 判定降级，中断连接并在 UI 提示安全降级。
+- 从未见过 v2 → 允许首次接触回退 v1（兼容旧固件）。
+- 用户主动重新配对会清除这条记录，给合法回刷旧固件的设备一条出路。
+
+固件侧在收到 AUTH `cryptoSuite=1` 后进入 v2 待完成状态：KEM_CT 完成前不接受任何数据包，完成后只接受 suite 1。这样攻击者即使剥掉 caps，也无法把已声明 v2 的连接拖回 v1。
+
+### 安全边界
+
+该方案抗「先收集、后解密」，不抗连接时在线的量子攻击者：后者可以先破 ECDH 得到 K0，再替换 KEM_PUB。身份的抗量子化在批次 5。UI 和文档不得把本批次描述成「已经量子安全」。
 
 ## 加密算法参数
 

@@ -174,6 +174,7 @@ KEM_PUB 用 K0 加密，目的是让主动攻击者无法替换它。没有这�
 |---|---|---|
 | 0 | 已实施，评审待维护者确认 | 本文档；`tools/check_crypto_policy.py` + `.github/crypto-policy-allowlist.json` + `.github/workflows/ci.yml`；[PROTOCOL.md](PROTOCOL.md) 的「握手分片传输」「v2 密钥交换草案」两节 |
 | 1 | 已实施，真机回归通过 | proto 扩展；固件 `handshake_reassembly.{h,cpp}` + caps + suite 校验；`web/src/services/packetService/handshake.ts` + vitest；`tools/ble_probe.py` 的 caps/分片/重组/`--selftest`，以及无 HID 的 `--verify-only` 验证模式 |
+| 2 | 已实施，真机 v2 通过 | `firmware/components/pqc`（PQClean ML-KEM-768）；`ble_v2.{h,cpp}` + K0/K_sess/transcript；分片传输复用；noble / cryptography 客户端；caps 固化与降级拒绝 |
 
 相对本文原草案，批次 0/1 补了两处协议字段：
 
@@ -191,6 +192,35 @@ KEM_PUB 用 K0 加密，目的是让主动攻击者无法替换它。没有这�
   - 未知 suite：发送 `cryptoSuite=1` 的数据包，固件回 `UNSUPPORTED_SUITE` 并打印 `Unsupported cryptoSuite=1, packet dropped`。
 - 旧路径：v1 握手代码未改，0.12.0 固件构建通过。旧固件（0.11.x）收到 `packetID=2` 的行为按代码路径确认会被忽略（nanopb 不校验枚举范围，旧分发无匹配分支），但未做回刷旧固件的实测，留待有旧版本二进制时补测。
 - 跨端一致性：固件、TypeScript、Python 使用同一组上限（8192 B / 430 B / 32 片 / 5000 ms），各自的测试覆盖同一组边界；尚未做三端同一随机流的逐字节互通测试。
+
+### 批次 2 实施记录（2026-12-04）
+
+- ML-KEM-768：vendored PQClean `clean` 实现（经 `pqcrypto-mlkem 0.1.1` 取得），放在 `firmware/components/pqc`。NIST KAT 哈希与 PQClean `META.yml` 一致（`535253...`），`tools/test_mlkem_kat.sh` 固化该检查。
+- 三端互通：同一 64 字节 seed 的 pk/sk、同一 32 字节 message 的 ct/ss 在 C / noble(TypeScript) / cryptography(Python) 逐字节一致；`tools/test_mlkem_interop.sh` 覆盖 C↔TS、C↔Python 双向解封装。
+- 握手：AUTH `cryptoSuite=1` 表示请求 v2；板子生成临时 ML-KEM 密钥对、派生 K0、经 `HANDSHAKE_FRAGMENT` 分片发 KEM_PUB；发射端回 KEM_CT（`HANDSHAKE_PACKET`，K0 加密）；双方按 `salt0||transcript_hash` / `ss_static||ss_kem` 派生 K_sess；VERIFY 携带 `transcriptHash`。
+- 降级：发射端按 MAC 固化 v2 能力；见过 v2 后再收到 v1 caps 直接拒绝，重新配对清除固化。固件在 KEM_CT 完成前拒绝数据包，完成后只接受 suite 1。
+- transcript 编码抽成纯函数 `v2_transcript.{h,cpp}`，C/TS/Python 共用同一向量（`9bc779...`），`tools/test_v2_transcript.sh` 在主机上校验 C 侧输出。
+- ATECC 构建不启用 v2：`ss_static` 留在 TempKey，组合器需要它在 RAM；caps 只声明分片传输位。硬件模式仍是 v1，直到评估导出共享秘密或换支持 PQC 的安全芯片。
+- 体积：0.13.0 相对 0.12.0，应用 flash +16,288 B（约 15.9 KiB，预算 40 KiB）；静态 RAM +3.7 KiB（KEM pk/sk/K0/transcript）；PacketWorker 任务栈 16→32 KiB，实测 v2 峰值余量 15.1 KiB。
+
+批次 2 真机结果（SuperMini，MTU 517，2026-12-04）：
+
+| 指标 | 目标 | 实测 |
+|---|---|---|
+| 握手新增流量 | ≤ 4 KB | 约 2.8 KB（KEM_PUB 1184 + KEM_CT 1088 + 分片/加密开销） |
+| 连接建立耗时增量 | ≤ 500 ms | 约 230 ms（CHALLENGE 后 KEM 交换 + VERIFY 往返） |
+| 解封装耗时 | ≤ 20 ms | 11.8 ms |
+| 固件 RAM 增量 | ≤ 32 KB | 静态 +3.7 KB；PacketWorker 栈 16→32 KB，v2 峰值余量 15.1 KB，实际增量约 16 KB |
+| 固件 flash 增量 | ≤ 40 KB | +16,288 B（约 15.9 KiB，0.12.0 → 0.13.0） |
+| 旧客户端兼容 | 可连接 | `--v1` 真机 VERIFY/PONG 通过（transcript=0） |
+| 前向保密 | 静态私钥泄露不可解 | `v2.test.ts`：缺 ss_kem 派生的密钥无法解密 v2 密文 |
+| 降级防护 | v2 后收到 v1 应答即中断 | `chooseHandshake` 单测覆盖 + 发射端 caps 固化 |
+
+真机日志要点：`v2 offered: keygen=8356us send=65926us frag=420B x 3`；`v2 active: decaps=11828us total=12453us (stack headroom 15064 B)`；suite 1 的 CONSUMER 包解密 385 µs 并成功调音量。
+
+v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Unsupported cryptoSuite=2, packet dropped`；suite 0 在 v2 会话中按降级丢弃。
+
+首次真机测试发现 PacketWorker 16 KB 栈在 decaps 时溢出（keygen 后只剩 2.7 KB），已将任务栈提升到 32 KB；这是 ML-KEM clean 实现的实测需求。
 
 ### 批次 2 的实现要点
 
