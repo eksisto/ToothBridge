@@ -10,12 +10,21 @@
 #include "SecureSession.h"
 #include "toothpacket.pb.h"
 
-#define FIRMWARE_VERSION            "0.11.1"
+#define FIRMWARE_VERSION            "0.12.0"
 #define BLE_DEVICE_DEFAULT_NAME     "Toothpaste"
 #define SERVICE_UUID                "19b10000-e8f2-537e-4f6c-d104768a1214"
 #define TX_TO_TOOTHPASTE_CHARACTERISTIC "6856e119-2c7b-455a-bf42-cf7ddd2c5907"
 #define RESPONSE_CHARACTERISTIC     "6856e119-2c7b-455a-bf42-cf7ddd2c5908"
 #define MAC_CHARACTERISTIC_UUID     "19b10002-e8f2-537e-4f6c-d104768a1214"
+
+// ResponsePacket.caps bits. Bit assignments are specified in
+// docs/PROTOCOL.md, "Capability bitfield"; keep this in sync with the TS
+// packetService/handshake.ts constants.
+#define TOOTHPASTE_CAP_HANDSHAKE_FRAGMENT   (1u << 0)   // HANDSHAKE_PACKET transport
+#define TOOTHPASTE_CAP_HANDSHAKE_V2         (1u << 1)   // reserved for batch 2
+#define TOOTHPASTE_CAP_SUITE_HYBRID_MLKEM768 (1u << 8)  // reserved for batch 2 (suite 1)
+// Batch 1 implements the transport only, so only that bit is advertised.
+#define TOOTHPASTE_CAPS (TOOTHPASTE_CAP_HANDSHAKE_FRAGMENT)
 
 // Max serialized DataPacket at ATT MTU 517: ~503 bytes. Keep headroom.
 #define BLE_MAX_RAW_PACKET 600
@@ -31,6 +40,7 @@ extern QueueHandle_t      packetQueue;
 extern char               clientPubKey[70];
 extern size_t             clientPubKeyLen;
 extern bool               decryptFailedNotified; // DECRYPT_FAILED notify throttle: one per connection
+extern bool               unsupportedSuiteNotified; // UNSUPPORTED_SUITE throttle: one per connection
 extern uint16_t           bleConnId;              // NimBLE connection handle, 0 when disconnected
 
 enum NotificationType : uint8_t {
@@ -71,5 +81,11 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session);
 void notifyResponsePacket(toothpaste_ResponsePacket_ResponseType responseType, const uint8_t* challengeData, size_t challengeDataLen);
 void notifyFileResponse(toothpaste_ResponsePacket_ResponseType responseType, const uint8_t* fileData, size_t fileDataLen);
 void fileTransferReset();
+
+// Handshake fragment reassembly (PQC_PLAN.md batch 1). Init before the packet
+// task can receive fragments; reset on connect/disconnect so no partial
+// message (or its buffer) survives a connection.
+void handshakeTransportInit();
+void handshakeTransportReset();
 
 #endif // BLE_H

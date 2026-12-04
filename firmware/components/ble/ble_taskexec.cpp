@@ -1,6 +1,7 @@
 #include "ble.h"
 #include "StateManager.h"
 #include "mscSpike.h"
+#include "handshake_reassembly.h"
 #include "esp_system.h"
 
 #include <cstring>
@@ -13,6 +14,61 @@
 #include "pb_common.h"
 
 static const char* TAG = "BLE_TASK";
+
+// Handshake reassembly state (PQC_PLAN.md batch 1). One message at a time per
+// connection; the mutex serializes packetTask (feed/poll) against the BLE
+// callbacks (reset on connect/disconnect).
+static toothpaste::HandshakeReassembler s_handshake;
+static SemaphoreHandle_t s_handshakeLock = nullptr;
+
+static uint32_t handshakeNowMs()
+{
+  return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+static bool lockHandshake()
+{
+  return s_handshakeLock != nullptr &&
+         xSemaphoreTake(s_handshakeLock, portMAX_DELAY) == pdTRUE;
+}
+
+static void unlockHandshake()
+{
+  if (s_handshakeLock != nullptr) xSemaphoreGive(s_handshakeLock);
+}
+
+void handshakeTransportInit()
+{
+  if (s_handshakeLock == nullptr) {
+    s_handshakeLock = xSemaphoreCreateMutex();
+    if (s_handshakeLock == nullptr) {
+      ESP_LOGE(TAG, "Handshake mutex allocation failed");
+    }
+  }
+  if (lockHandshake()) {
+    s_handshake.reset();
+    unlockHandshake();
+  }
+}
+
+void handshakeTransportReset()
+{
+  if (s_handshakeLock == nullptr) {
+    // Not initialized yet: nobody can be feeding fragments either.
+    s_handshake.reset();
+    return;
+  }
+  // A feed holds the lock only for a bounded memcpy; 50 ms is generous. If it
+  // is still busy, skip the reset rather than racing the packet task — the
+  // next fragment 0 (or the timeout poll) will clear the state.
+  if (xSemaphoreTake(s_handshakeLock, pdMS_TO_TICKS(50)) == pdTRUE) {
+    s_handshake.reset();
+    xSemaphoreGive(s_handshakeLock);
+  }
+  else {
+    ESP_LOGW(TAG, "Handshake reset skipped: reassembly lock busy");
+  }
+}
 
 // File transfer ACK pacing: one notify per 8 chunks (or on the final chunk).
 static uint32_t s_fileAckCount = 0;
@@ -38,13 +94,19 @@ static void sendResponse(toothpaste_ResponsePacket_ResponseType responseType,
                          const uint8_t* challengeData, size_t challengeDataLen,
                          const uint8_t* fileData, size_t fileDataLen)
 {
-  uint8_t buffer[320];
+  // Worst case if every field were set at once: challengeData (150) +
+  // firmwareVersion (50) + fileData (64) + handshakeData (480) plus protobuf
+  // framing. 800 keeps headroom and still fits the packet task stack.
+  uint8_t buffer[800];
   pb_ostream_t stream = pb_ostream_from_buffer(buffer, sizeof(buffer));
 
   toothpaste_ResponsePacket responsePacket = toothpaste_ResponsePacket_init_default;
   strncpy(responsePacket.firmwareVersion, FIRMWARE_VERSION, sizeof(responsePacket.firmwareVersion) - 1);
   responsePacket.firmwareVersion[sizeof(responsePacket.firmwareVersion) - 1] = '\0';
   responsePacket.responseType = responseType;
+  // Capability bitfield: 0 would mean v1 firmware. Old transmitters ignore
+  // unknown fields; new ones read this from CHALLENGE.
+  responsePacket.caps = TOOTHPASTE_CAPS;
 
   if (challengeData != nullptr && challengeDataLen > 0) {
     size_t copyLen = (challengeDataLen < sizeof(responsePacket.challengeData.bytes))
@@ -148,6 +210,98 @@ static void sendFileCaps()
            mtu, d[1], maxChunk, (unsigned long)caps.free_bytes,
            (unsigned long)caps.max_file, (unsigned long)caps.buffer_bytes);
   notifyFileResponse(toothpaste_ResponsePacket_ResponseType_FILE_CAPS, d, sizeof(d));
+}
+
+// A packet arrived with a cryptoSuite this firmware does not implement.
+// Notify once per connection and drop the packet — never downgrade silently.
+static void reportUnsupportedSuite(uint32_t suite)
+{
+  ESP_LOGE(TAG, "Unsupported cryptoSuite=%lu, packet dropped",
+           (unsigned long)suite);
+  if (!unsupportedSuiteNotified) {
+    unsupportedSuiteNotified = true;
+    notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_UNSUPPORTED_SUITE,
+                         nullptr, 0);
+  }
+  stateManager->setState(DROP);
+}
+
+// Decrypt one HANDSHAKE_PACKET fragment and feed the reassembler. Batch 1
+// implements the transport only: a completed message is logged and dropped
+// until the v2 key exchange (batch 2) consumes it.
+static void handleHandshakeFragment(toothpaste_DataPacket* packet, SecureSession* session)
+{
+  if (packet->cryptoSuite != 0) {
+    reportUnsupportedSuite(packet->cryptoSuite);
+    return;
+  }
+
+  // dataLen is sender-controlled. Decryption uses encryptedData.size, so a
+  // larger dataLen would make pb_decode read past the decrypted bytes.
+  if (packet->dataLen > packet->encryptedData.size) {
+    ESP_LOGW(TAG, "HANDSHAKE dataLen=%lu exceeds ciphertext=%u, dropped",
+             (unsigned long)packet->dataLen, (unsigned)packet->encryptedData.size);
+    stateManager->setState(DROP);
+    return;
+  }
+
+  // encryptedData is at most 460 B; decrypt() also writes a NUL at [len].
+  uint8_t plaintext[480];
+  if (session->decrypt(packet, plaintext, clientPubKey) != 0) {
+    ESP_LOGE(TAG, "HANDSHAKE fragment decryption failed");
+    if (!decryptFailedNotified) {
+      decryptFailedNotified = true;
+      notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_DECRYPT_FAILED,
+                           nullptr, 0);
+    }
+    stateManager->setState(DROP);
+    return;
+  }
+
+  toothpaste_HandshakePacket fragment = toothpaste_HandshakePacket_init_default;
+  pb_istream_t stream = pb_istream_from_buffer(plaintext, packet->dataLen);
+  if (!pb_decode(&stream, toothpaste_HandshakePacket_fields, &fragment)) {
+    ESP_LOGE(TAG, "HANDSHAKE protobuf decode failed: %s", PB_GET_ERROR(&stream));
+    stateManager->setState(DROP);
+    return;
+  }
+
+  if (fragment.type > 0xFF) {
+    ESP_LOGW(TAG, "HANDSHAKE type=%lu out of range, dropped",
+             (unsigned long)fragment.type);
+    stateManager->setState(DROP);
+    return;
+  }
+
+  uint32_t now = handshakeNowMs();
+  if (!lockHandshake()) {
+    ESP_LOGE(TAG, "HANDSHAKE reassembly lock unavailable, fragment dropped");
+    return;
+  }
+
+  auto result = s_handshake.feed(
+    (uint8_t)fragment.type, fragment.fragIndex, fragment.fragCount,
+    fragment.data.bytes, fragment.data.size, now);
+
+  if (result == toothpaste::HandshakeReassembler::Result::kComplete) {
+    ESP_LOGI(TAG, "HANDSHAKE complete type=%u bytes=%u fragments=%u (batch 1: no consumer, dropped)",
+             (unsigned)fragment.type, (unsigned)s_handshake.messageSize(),
+             (unsigned)fragment.fragCount);
+    s_handshake.reset();
+  }
+  else if (result == toothpaste::HandshakeReassembler::Result::kError) {
+    ESP_LOGW(TAG, "HANDSHAKE fragment rejected type=%u frag=%lu/%lu len=%u",
+             (unsigned)fragment.type, (unsigned long)fragment.fragIndex,
+             (unsigned long)fragment.fragCount, (unsigned)fragment.data.size);
+  }
+  else {
+    ESP_LOGD(TAG, "HANDSHAKE fragment type=%u frag=%lu/%lu len=%u buffered=%u",
+             (unsigned)fragment.type, (unsigned long)fragment.fragIndex,
+             (unsigned long)fragment.fragCount, (unsigned)fragment.data.size,
+             (unsigned)s_handshake.messageSize());
+  }
+
+  unlockHandshake();
 }
 
 // Decrypt a data packet and dispatch its payload to the appropriate HID function
@@ -343,7 +497,10 @@ void packetTask(void* params)
   RawPacket pkt;
 
   while (true) {
-    if (xQueueReceive(packetQueue, &pkt, portMAX_DELAY) == pdTRUE) {
+    // Bounded wait instead of portMAX_DELAY so a half-reassembled handshake
+    // message is released once its deadline passes even if no more fragments
+    // arrive. Waking 10x/s costs nothing measurable.
+    if (xQueueReceive(packetQueue, &pkt, pdMS_TO_TICKS(100)) == pdTRUE) {
       int64_t t0 = esp_timer_get_time();
 
       toothpaste_DataPacket toothPacket = toothpaste_DataPacket_init_default;
@@ -353,10 +510,16 @@ void packetTask(void* params)
       }
 
       if (toothPacket.packetID == toothpaste_DataPacket_PacketID_DATA_PACKET) {
-        ESP_LOGD(TAG, "DATA  raw=%uB  payload=%luB  slow=%d  pkt=%ld/%ld",
+        ESP_LOGD(TAG, "DATA  raw=%uB  payload=%luB  slow=%d  suite=%lu  pkt=%ld/%ld",
           pkt.len, toothPacket.dataLen, toothPacket.slowMode,
+          (unsigned long)toothPacket.cryptoSuite,
           toothPacket.packetNumber, toothPacket.totalPackets);
-        decryptSendString(&toothPacket, session);
+        if (toothPacket.cryptoSuite != 0) {
+          reportUnsupportedSuite(toothPacket.cryptoSuite);
+        }
+        else {
+          decryptSendString(&toothPacket, session);
+        }
       }
       else if (toothPacket.packetID == toothpaste_DataPacket_PacketID_AUTH_PACKET) {
         bool pairing = (stateManager->getState() == PAIRING);
@@ -368,8 +531,28 @@ void packetTask(void* params)
           authenticateClient(&toothPacket, session);
         }
       }
+      else if (toothPacket.packetID == toothpaste_DataPacket_PacketID_HANDSHAKE_PACKET) {
+        ESP_LOGD(TAG, "HANDSHAKE raw=%uB frag=%lu/%lu suite=%lu",
+          pkt.len, (unsigned long)toothPacket.packetNumber,
+          (unsigned long)toothPacket.totalPackets,
+          (unsigned long)toothPacket.cryptoSuite);
+        handleHandshakeFragment(&toothPacket, session);
+      }
+      else {
+        // Future packet IDs are expected to be ignored, matching old firmware.
+        ESP_LOGD(TAG, "UNKNOWN packetID=%d, ignored", (int)toothPacket.packetID);
+      }
 
       ESP_LOGD(TAG, "Task cycle: %lld us", esp_timer_get_time() - t0);
+    }
+
+    // Release a handshake message that never completed within the deadline.
+    if (lockHandshake()) {
+      if (s_handshake.poll(handshakeNowMs())) {
+        ESP_LOGW(TAG, "HANDSHAKE reassembly timeout (%u ms), partial message dropped",
+                 (unsigned)toothpaste::HandshakeReassembler::kTimeoutMs);
+      }
+      unlockHandshake();
     }
   }
 }

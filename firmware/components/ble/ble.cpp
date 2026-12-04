@@ -24,6 +24,10 @@ uint16_t bleConnId = 0;
 // connection; reset on disconnect so the next connection can report again
 bool decryptFailedNotified = false;
 
+// Same throttle for UNSUPPORTED_SUITE: a client stuck on an unknown suite
+// would otherwise trigger one notify per packet.
+bool unsupportedSuiteNotified = false;
+
 static const char* TAG = "BLE";
 
 static void createPacketTask(SecureSession* sec) {
@@ -50,6 +54,10 @@ void DeviceServerCallbacks::onConnect(BLEServer* bluServer)
                                             BLE_GAP_LE_PHY_2M_MASK, 0);
     ESP_LOGI(TAG, "conn=%u MTU=%u, 2M PHY request rc=%d", bleConnId,
              ble_att_mtu(bleConnId), phyRc);
+    // A fresh connection starts with no in-flight handshake and no throttles
+    handshakeTransportReset();
+    decryptFailedNotified = false;
+    unsupportedSuiteNotified = false;
     stateManager->setState(UNPAIRED);
   }
   // TODO: improve multi-client rejection strategy
@@ -66,6 +74,10 @@ void DeviceServerCallbacks::onDisconnect(BLEServer* bluServer)
   if (bluServer->getConnectedCount() <= 1) {
     bleConnId = 0;
     decryptFailedNotified = false; // re-arm the per-connection DECRYPT_FAILED throttle
+    unsupportedSuiteNotified = false;
+    // Drop any half-reassembled handshake so its buffer is released now and
+    // the next connection cannot inherit fragments from this one.
+    handshakeTransportReset();
     // A client that disconnects mid-transfer can never finish it; drop the
     // staging state so the next connection is not stuck on "already active".
     mscSpikeAbortActive();
@@ -115,6 +127,7 @@ void InputCharacteristicCallbacks::onWrite(BLECharacteristic* inputCharacteristi
 // Initialise BLE server, characteristics, and advertising
 void bleSetup(SecureSession* session)
 {
+  handshakeTransportInit();
   createPacketTask(session);
   startKeyboardTask();
 
