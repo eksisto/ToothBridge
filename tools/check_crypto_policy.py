@@ -125,6 +125,14 @@ def iter_source_files() -> list[Path]:
         for path in sorted(root.rglob("*")):
             if not path.is_file():
                 continue
+            # Vendored third-party code is out of scope, like the
+            # esp-cryptoauthlib submodule: PQClean ML-KEM and its KAT harness.
+            parts = path.relative_to(ROOT).parts
+            if parts[:4] in (("firmware", "components", "pqc", "mlkem768"),
+                             ("firmware", "components", "pqc", "common")):
+                continue
+            if parts[:2] == ("tools", "mlkem_test"):
+                continue
             if path.name in EXCLUDED_FILES:
                 continue
             if path.suffix not in CODE_SUFFIXES:
