@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  crypto-policy:
+    name: Crypto policy guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # PQC_PLAN.md batch 0: no new MD5 / SHA-1 / RSA < 2048 in first-party code.
+      # Existing uses are grandfathered in .github/crypto-policy-allowlist.json.
+      - name: Check weak cryptography
+        run: python3 tools/check_crypto_policy.py
+
+  handshake-transport:
+    name: Handshake transport host tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Compiles the firmware reassembler natively with ASan + UBSan and fuzzes
+      # it. The same source file runs on the ESP32-S3.
+      - name: Build and run reassembly tests
+        run: tools/test_handshake_reassembly.sh
+
+  python-probe:
+    name: Python probe transport selftest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install probe dependencies
+        run: pip install -r tools/ble-probe-requirements.txt
+      # Fragmentation/reassembly/timeout/bounds self-test; no BLE hardware.
+      - name: Run transport selftest
+        run: python tools/ble_probe.py --selftest
+
+  web:
+    name: Web typecheck and tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test

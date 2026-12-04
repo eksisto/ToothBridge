@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "comment": "Grandfathered weak-crypto uses for tools/check_crypto_policy.py. max_matches caps how many matches a (path, rule) pair may have; adding another use in the same file fails CI. Remove entries as PQC_PLAN.md batches retire the code.",
+  "allow": [
+    {
+      "path": "firmware/components/SecureSession/SecureSession.cpp",
+      "rule": "md5",
+      "max_matches": 3,
+      "reason": "hashKey() derives the 48-bit pairing label from MD5; replaced by SHA-256 truncated to 128 bits in PQC batch 3. The three matches are the comment, mbedtls_md_info_from_type(MBEDTLS_MD_MD5), and the digest buffer comment."
+    }
+  ]
+}
