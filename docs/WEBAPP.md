@@ -80,7 +80,9 @@
 
 Web 侧生成物是 `src/services/packetService/toothpacket/toothpacket_pb.js`（protoc-gen-es 生成，不要手改），源文件是仓库根目录 `shared/toothpacket.proto`。
 
-在 `web/` 目录执行 `npm run protoc` 重新生成。脚本解析 `../shared`（协议文件在仓库根目录），protoc 二进制经 `npx` 自动下载。
+在 `web/` 目录执行 `npm run protoc` 重新生成。脚本解析 `../shared`（协议文件在仓库根目录），protoc 二进制经 `npx` 自动下载。生成目标固定为 `target=js+dts`：仓库里提交的是 `.js` + `.d.ts` 两份文件，不加这个参数会生成 `.ts`，与现有导入路径不匹配。
+
+握手分片传输的常量、分片/重组实现和 caps 位在 `src/services/packetService/handshake.ts`，与固件 `handshake_reassembly.h`、Python 探针 `ble_probe.py` 三处同步，测试在 `handshake.test.ts`。
 
 ## 固件版本兼容
 

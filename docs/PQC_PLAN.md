@@ -148,6 +148,8 @@ KEM_PUB 用 K0 加密，目的是让主动攻击者无法替换它。没有这�
 | `HandshakePacket{type, fragIndex, fragCount, data}` | 同上 | ≤ 430 字节 | 新增 |
 | `DataPacket.cryptoSuite` | 同上 | 1–2 字节 | 旧固件忽略未知字段 |
 | `ResponsePacket.caps` | 同上 | 2–4 字节 | 随 CHALLENGE 下发，旧发射端忽略未知字段 |
+| `ResponsePacket.handshakeData` | 同上 | ≤ 480 字节 | 新增，板子 → 发射端的握手指令分片，含 iv/tag（批次 1 补充） |
+| `ResponseType.UNSUPPORTED_SUITE / HANDSHAKE_FRAGMENT` | 同上 | 0 | 新增枚举值，旧发射端忽略未知通知 |
 | 分片字段真正启用 | `DataPacket.packetNumber/totalPackets` | 0 | 字段已存在，`ECDHContext.tsx:339-340` 目前固定填 1 |
 | 配对身份标签 | `SecureSession::hashKey` | 0 | 换算法后旧登记失效，需重新配对 |
 
@@ -165,6 +167,30 @@ KEM_PUB 用 K0 加密，目的是让主动攻击者无法替换它。没有这�
 | 5 纯 PQC 身份 | ML-DSA 身份签名。ML-KEM-1024。退役 ECDH | 不含 ECC 的握手 | 无 ECC 互操作通过。活跃量子攻击模型下的替换测试通过 |
 
 批次 0 和 1 不动现有握手，可以独立发版。批次 2 的代码量最大，建议单独开分支，避免与文件传输的改动混在一起。本轮按 0 → 1 → 2 → 3 的顺序推进，批次 5 视硬件计划单独评估。
+
+### 实施记录（2026-12-04）
+
+| 批次 | 状态 | 落地内容 |
+|---|---|---|
+| 0 | 已实施，评审待维护者确认 | 本文档；`tools/check_crypto_policy.py` + `.github/crypto-policy-allowlist.json` + `.github/workflows/ci.yml`；[PROTOCOL.md](PROTOCOL.md) 的「握手分片传输」「v2 密钥交换草案」两节 |
+| 1 | 已实施，真机回归通过 | proto 扩展；固件 `handshake_reassembly.{h,cpp}` + caps + suite 校验；`web/src/services/packetService/handshake.ts` + vitest；`tools/ble_probe.py` 的 caps/分片/重组/`--selftest`，以及无 HID 的 `--verify-only` 验证模式 |
+
+相对本文原草案，批次 0/1 补了两处协议字段：
+
+- `ResponsePacket.handshakeData`。板子 → 发射端的 KEM_PUB 只能走 notify 特征，`challengeData` 的 150 B 装不下 1184 B 公钥。新增字段承载 `iv(12) || ciphertext || tag(16)` 分片，避免再开一条 GATT 特征。
+- `ResponseType.UNSUPPORTED_SUITE (11)` 与 `HANDSHAKE_FRAGMENT (12)`。前者让「未知 suite 回明确错误」有具体报文，后者给板子发出的握手分片一个独立通知类型。
+
+验收状态：
+
+- 分片 fuzz：`tools/test_handshake_reassembly.sh` 通过（200000 次随机操作，ASan + UBSan）。
+- 半包释放：主机测试覆盖 5000 ms 边界；固件的 packetTask 以 100 ms 粒度轮询超时，实际释放延迟 ≤ 100 ms。断连时立即清零。
+- 真机（SuperMini，0.12.0，ATT MTU 517，2026-12-04）：
+  - v1 回归：AUTH → CHALLENGE → HKDF → VERIFY/PONG 全部通过，响应携带 `fw=0.12.0`、`caps=0x00000001`（HANDSHAKE_FRAGMENT）。
+  - 分片重组：一条 1200 B 测试消息按 420 B 切成 3 片（线上 476/476/416 B），固件日志 `HANDSHAKE complete type=240 bytes=1200 fragments=3`。
+  - 半包释放：只发 1/2 片并保持连接，固件在 5010 ms 时打印 `HANDSHAKE reassembly timeout (5000 ms), partial message dropped`。
+  - 未知 suite：发送 `cryptoSuite=1` 的数据包，固件回 `UNSUPPORTED_SUITE` 并打印 `Unsupported cryptoSuite=1, packet dropped`。
+- 旧路径：v1 握手代码未改，0.12.0 固件构建通过。旧固件（0.11.x）收到 `packetID=2` 的行为按代码路径确认会被忽略（nanopb 不校验枚举范围，旧分发无匹配分支），但未做回刷旧固件的实测，留待有旧版本二进制时补测。
+- 跨端一致性：固件、TypeScript、Python 使用同一组上限（8192 B / 430 B / 32 片 / 5000 ms），各自的测试覆盖同一组边界；尚未做三端同一随机流的逐字节互通测试。
 
 ### 批次 2 的实现要点
 

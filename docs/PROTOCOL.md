@@ -68,14 +68,19 @@ VERIFY 包很小：明文约 22 字节，加密后连 DataPacket 外层约 60 �
 
 | 字段 | 类型 | 上限 | 说明 |
 |---|---|---|---|
-| packetID | enum | — | DATA_PACKET = 0（数据）/ AUTH_PACKET = 1（认证） |
-| packetNumber | uint32 | — | 分包序号，当前实现固定为 1 |
-| totalPackets | uint32 | — | 分包总数，当前实现固定为 1 |
+| packetID | enum | — | DATA_PACKET = 0（数据）/ AUTH_PACKET = 1（认证）/ HANDSHAKE_PACKET = 2（握手指令分片） |
+| packetNumber | uint32 | — | 分包序号。普通数据包固定为 1；HANDSHAKE_PACKET 填 1 基分片序号 |
+| totalPackets | uint32 | — | 分包总数。普通数据包固定为 1；HANDSHAKE_PACKET 填分片总数 |
 | slowMode | bool | — | 为 true 时固件在按键间加延时（`SLOWMODE_DELAY_MS`，5 ms，见 `espHID.h`） |
 | iv | bytes | 12 B | AES-GCM IV，AUTH 包为空（12 个 0） |
 | dataLen | uint32 | — | 密文长度（AUTH 包为公钥 base64 长度） |
-| encryptedData | bytes | 460 B | 密文，或 AUTH 包的 base64 公钥 |
+| encryptedData | bytes | 460 B | 密文，或 AUTH 包的 base64 公钥，或一个握手指令分片 |
 | tag | bytes | 16 B | GCM tag，AUTH 包为空（16 个 0） |
+| cryptoSuite | uint32 | — | 报文保护套件，缺省 0；未知值必须拒绝，见「cryptoSuite」 |
+
+`packetNumber`/`totalPackets` 只在 HANDSHAKE_PACKET 上有语义。分片重组以
+`HandshakePacket.fragIndex/fragCount` 为准，外层字段是给抓包和旧实现看的提示，
+两者不一致时按内层处理。
 
 固件优先协商 ATT MTU 517，此时整个 DataPacket 上限约 514 字节，接收缓冲
 `BLE_MAX_RAW_PACKET` 为 600 字节（`ble.h`）。中心设备只支持 MTU 256 时，发射端
@@ -115,7 +120,7 @@ VERIFY 包很小：明文约 22 字节，加密后连 DataPacket 外层约 60 �
 | KEEPALIVE (0) | 保活 |
 | PEER_UNKNOWN (1) | 认证被拒：公钥未登记，需重新配对 |
 | PEER_KNOWN (2) | 认证成功 |
-| CHALLENGE (3) | `challengeData` 携带 32 字节会话盐（上限 150 B） |
+| CHALLENGE (3) | `challengeData` 携带 32 字节会话盐（上限 150 B），`caps` 携带能力位域 |
 | DECRYPT_FAILED (4) | 收到数据包但 GCM 认证失败，密钥不匹配。每次连接只发第一条，断开后重新计数 |
 | PONG (5) | VERIFY 包解密成功，`challengeData` 原样回传 nonce |
 | FILE_ACK (6) | 文件进度/开始确认，`fileData` 见下 |
@@ -123,6 +128,8 @@ VERIFY 包很小：明文约 22 字节，加密后连 DataPacket 外层约 60 �
 | FILE_OK (8) | 文件已写入并通过 MSC 暴露，`fileData` = transferId (u32 LE) |
 | FILE_ERROR (9) | 传输失败，`fileData` = id u32 + code u8 + len u8 + message |
 | FILE_CLEARED (10) | 清空结果，`fileData[0]` = 0 成功 / 1 失败 |
+| UNSUPPORTED_SUITE (11) | 收到本固件不支持的 `DataPacket.cryptoSuite`。每次连接只发第一条 |
+| HANDSHAKE_FRAGMENT (12) | 板子 → 发射端的握手指令分片，载荷在 `handshakeData`，见「握手分片传输」 |
 
 `fileData` 上限 64 B；`challengeData` 仍只用于认证。文件响应的二进制布局：
 
@@ -147,6 +154,101 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 
 完整实现与限制见 [FILE_TRANSFER.md](FILE_TRANSFER.md)。
 
+## 握手分片传输（固件 ≥ 0.12.0）
+
+批次 1 只实现传输层：把任意长度的握手消息切成有上限的分片，接收端在单连接内重组。消息内容（KEM 公钥、封装密文）由批次 2 定义；0.12.0 固件重组完成后只记日志并丢弃。
+
+### 线格式
+
+发射端 → 板子：
+
+- `DataPacket.packetID = HANDSHAKE_PACKET (2)`。
+- `iv` / `encryptedData` / `tag` 是一个 AES-256-GCM 加密的 `HandshakePacket` 分片。
+- `packetNumber` / `totalPackets` 同步填 1 基分片序号 / 分片总数。
+
+板子 → 发射端：
+
+- `ResponsePacket.responseType = HANDSHAKE_FRAGMENT (12)`。
+- `handshakeData` 是 `iv(12) || ciphertext || tag(16)`，明文同样是 `HandshakePacket`，字段上限 480 B。响应特征没有独立的 iv/tag 字段，所以把三者拼进同一个字段。430 B 的满额分片加密后约 466 B，加上响应包固定开销仍在 ATT 514 B 以内。
+- `ResponsePacket` 的另外两个字段（`challengeData`、`fileData`）保持原有用途，不混用。
+
+`HandshakePacket` 定义（`shared/toothpacket.proto`）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| type | uint32 | 消息类型。1 = KEM_PUB（板子 → 发射端），2 = KEM_CT（发射端 → 板子）。0 保留。传输层只校验 ≤ 255，0 与未知类型在重组完成后由消费方丢弃 |
+| fragIndex | uint32 | 0 基分片序号 |
+| fragCount | uint32 | 分片总数，同一条消息的所有分片重复该值 |
+| data | bytes | 分片载荷，≤ 430 B |
+
+### 分片规则与上限
+
+| 项 | 值 | 说明 |
+|---|---|---|
+| 单分片 data | ≤ 430 B | 协议硬上限（`toothpacket.options`） |
+| 建议分片 | 420 B | MTU 517 下；低 MTU 用 `min(420, mtu - 96)`，与文件分片同一套余量 |
+| 单消息总字节 | ≤ 8192 B | 覆盖 ML-KEM-1024（1568 B）与未来的 HQC-128 |
+| 单消息分片数 | ≤ 32 | 8192 / 430 最坏 20 片 |
+| 重组超时 | 5000 ms | 从 fragIndex 0 起算，后续分片不续期 |
+
+分片必须按 `fragIndex` 从 0 连续到达。跳号、中途改变 type/fragCount、越界、超过总字节或分片数上限、超过超时，都会丢弃整条消息并把已收字节清零；被丢弃的消息不能续传。新消息只能从 `fragIndex = 0` 开始。
+
+这些上限在固件（`handshake_reassembly.h`）、网页端（`handshake.ts`）和 Python 探针（`ble_probe.py`）各实现一份，三处必须同步。主机侧测试见 `tools/test_handshake_reassembly.sh`（ASan + UBSan + fuzz）。
+
+旧固件（< 0.12.0）没有 `HANDSHAKE_PACKET` 分支：nanopb 把 `packetID=2` 解成未知枚举值后不匹配 DATA/AUTH，整包被忽略，不影响后续 v1 数据。这条结论来自代码路径，真机仍应按 [PQC_PLAN.md](PQC_PLAN.md) 的验收项确认一次。
+
+### 能力位域（caps）
+
+`ResponsePacket.caps` 随 CHALLENGE 下发。字段缺省或值为 0 表示 v1 固件。0.12.0 固件在所有响应里都填同一个值，发射端以 CHALLENGE 中的值为准。
+
+| 位 | 名称 | 含义 |
+|---|---|---|
+| 0 | HANDSHAKE_FRAGMENT | 接收端支持 `HANDSHAKE_PACKET` 分片传输（0.12.0 起） |
+| 1 | HANDSHAKE_V2 | 支持 v2 混合密钥交换握手（批次 2 起；0.12.0 不置位） |
+| 2–7 | — | 保留给握手流程 |
+| 8–15 | SUITE_* | 套件支持位：位 8 = suite 1（hybrid-mlkem768），位 9 = suite 2，依此类推 |
+| 16–31 | — | 未来扩展 |
+
+套件支持位与 `cryptoSuite` 数值的对应关系：`caps & (1 << (7 + suite))`，suite 取 1–8。
+
+发射端只在对应位存在时才启用新流程；未知位必须忽略。旧发射端忽略未知 protobuf 字段，行为不变。
+
+### cryptoSuite
+
+`DataPacket.cryptoSuite` 描述**当前报文**的保护方式，缺省 0。
+
+| 值 | 名称 | 状态 |
+|---|---|---|
+| 0 | legacy | P-256 ECDH 派生会话密钥 + AES-256-GCM，现行实现 |
+| 1 | hybrid-mlkem768 | 批次 2 定义，尚未实现 |
+
+未知 suite 必须回 `UNSUPPORTED_SUITE` 并丢弃，不允许降级。0.12.0 固件只认 0；握手分片在 v2 完成前也用 0（分片自身的加密密钥由批次 2 的 K0 决定，但保护层仍是 suite 0 的 AES-256-GCM）。
+
+## v2 密钥交换草案（批次 2）
+
+本节是批次 0 的协议草案，字段已经预留，固件尚未实现。批次 2 的验收标准见 [PQC_PLAN.md](PQC_PLAN.md)。
+
+```
+发射端                                          板子
+  |--- AUTH（静态 P-256 公钥，明文）------------>|
+  |<-- CHALLENGE(salt0, caps) ------------------|   双方算 ss_static
+  |    K0 = HKDF(salt0, ss_static, "v2-kex")    |
+  |<-- KEM_PUB（K0 加密，HandshakePacket type=1）|   分片走 HANDSHAKE_FRAGMENT
+  |--- KEM_CT（K0 加密，type=2）---------------->|   分片走 HANDSHAKE_PACKET
+  |    K_sess = HKDF(salt0 || transcript, ...)  |
+  |--- VERIFY(nonce || transcript_hash) ------->|
+  |<-- PONG(nonce) -----------------------------|
+  |    后续 DATA_PACKET 使用 cryptoSuite = 1     |
+```
+
+要点：
+
+- `caps` 必须同时具备批次 2 定义的 v2 握手位，发射端才进入上面的流程；否则按 v1 继续。
+- KEM_PUB 用 K0 加密，防止主动攻击者替换板子的临时公钥。
+- 组合器只接受定长输入，`ikm = ss_static || ss_kem`，`salt = salt0 || transcript_hash`，`info = "toothpaste-v2 aead"`。
+- 会话密钥建立前，所有握手分片都用 K0 保护；会话建立后，数据包用 `cryptoSuite = 1`。
+- 该方案抗「先收集、后解密」，不抗连接时在线的量子攻击者；身份的抗量子化在批次 5。UI 和文档不得把批次 2 描述成「已经量子安全」。
+
 ## 加密算法参数
 
 - AES-256-GCM，IV 12 字节（每包随机），tag 16 字节，无 AAD。
@@ -156,3 +258,5 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 ## 验证工具
 
 `tools/ble_probe.py` 是独立于浏览器的发射端实现（Python，bleak + cryptography），用于验证板子整条链路：BLE 写入 → protobuf 解析 → 认证 → 密钥派生 → 解密 → USB HID 输出。首次使用需配对（`--pubkey-file` 配合长按 BOOT），之后一条命令自检，音量变化作为自动判据。
+
+不敲键盘的验证模式：`--verify-only` 只做 AUTH → CHALLENGE → VERIFY/PONG 并打印固件版本与 `caps`；`--handshake-dummy N` 发送 N 字节假握手消息验证分片重组；`--handshake-partial` 只发第一片、保持连接 6.5 秒验证超时释放；`--test-unsupported-suite` 验证未知 `cryptoSuite` 被明确拒绝。后三项可和 `--verify-only` 组合，判据在固件 UART 日志（见 [SERIAL_DEBUG.md](SERIAL_DEBUG.md)）。
