@@ -25,6 +25,20 @@ HKDF 会话密钥派生 → AES-256-GCM 解密 → USB HID 键盘/消费控制�
     python3 tools/ble_probe.py --address 10:20:BA:32:6E:52
     python3 tools/ble_probe.py --pubkey At1S00N/rYRYzQ1ExEElCt6GSd83x+uNTuv5wgg29IuB
 
+    # 握手分片传输自检(不连板子):分片/重组/超时/越界
+    python3 tools/ble_probe.py --selftest
+
+    # 连上后额外发一条 1200 字节的假握手消息(验证固件重组与超时,
+    # 结果看固件 UART 日志里的 "HANDSHAKE complete/rejected")
+    python3 tools/ble_probe.py --handshake-dummy 1200
+
+    # 免 HID 的链路验证:只做 AUTH → CHALLENGE → VERIFY/PONG,
+    # 不敲键盘、不发音量包;打印固件版本与 caps
+    python3 tools/ble_probe.py --verify-only
+    python3 tools/ble_probe.py --verify-only --handshake-dummy 1200
+    python3 tools/ble_probe.py --verify-only --handshake-partial
+    python3 tools/ble_probe.py --verify-only --test-unsupported-suite
+
 成功判据(自动):
     - 有 pactl(PipeWire/PulseAudio)时自动对比发送前后系统音量,
       音量精确上涨一格 → 链路全通,打印 PASS,退出码 0;
@@ -72,6 +86,58 @@ DEVICE_PUBKEY    = CONFIG_DIR / "device_pubkey.txt"
 HKDF_INFO   = b"aes-gcm-256"   # 必须与固件 SecureSession.cpp / 网页 ECDHContext.tsx 一致
 PUBKEY_RE   = re.compile(r"[A-Za-z0-9+/]{44}")  # 33B 压缩公钥的 base64,44 字符无填充
 
+# ---------------- 握手分片传输(PQC_PLAN.md 批次 1) ----------------
+# 与固件 firmware/components/ble/handshake_reassembly.h、网页
+# web/src/services/packetService/handshake.ts 保持一致。
+HANDSHAKE_MAX_MESSAGE_BYTES  = 8192
+HANDSHAKE_MAX_FRAGMENT_BYTES = 430
+HANDSHAKE_MAX_RESPONSE_BLOB_BYTES = 480   # ResponsePacket.handshakeData(含 iv/tag)
+HANDSHAKE_PREFERRED_FRAGMENT = 420   # MTU 517 下的建议值
+HANDSHAKE_MAX_FRAGMENTS      = 32
+HANDSHAKE_TIMEOUT_MS         = 5000
+
+HANDSHAKE_TYPE_KEM_PUB = 1
+HANDSHAKE_TYPE_KEM_CT  = 2
+HANDSHAKE_TYPE_TEST    = 0xF0   # 只用于自检;固件会重组后丢弃未知类型
+
+# ResponsePacket.caps 位(与 ble.h / handshake.ts 一致)
+CAPS_HANDSHAKE_FRAGMENT = 1 << 0
+CAPS_HANDSHAKE_V2       = 1 << 1   # 批次 2;0.12.0 固件不置位
+
+
+def caps_suite_bit(suite: int) -> int:
+    """suite 1..8 对应的 caps 位(位 8..15);suite 0 无需能力位。"""
+    if not 1 <= suite <= 8:
+        return 0
+    return 1 << (7 + suite)
+
+
+def max_handshake_fragment_bytes(mtu: int) -> int:
+    """按协商 MTU 算分片载荷上限;链路太窄时返回 0。"""
+    if mtu <= 0:
+        return 0
+    return max(0, min(HANDSHAKE_PREFERRED_FRAGMENT, mtu - 96))
+
+
+async def negotiated_mtu(client) -> int:
+    """读取实际协商的 ATT MTU。
+
+    bleak 3.x 的 mtu_size 在未主动读取前返回默认值 23,必须调用后端
+    _acquire_mtu()(BlueZ 后端私有接口)才会拿到真实值;失败时返回 0,
+    调用方应跳过需要 MTU 的测试。
+    """
+    backend = getattr(client, "_backend", None)
+    acquire = getattr(backend, "_acquire_mtu", None)
+    if acquire is not None:
+        try:
+            await acquire()
+        except Exception:
+            pass
+    try:
+        return int(getattr(client, "mtu_size", 0) or 0)
+    except Exception:
+        return 0
+
 
 def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
@@ -107,10 +173,175 @@ def build_auth_packet(pub_b64_ascii: bytes) -> bytes:
     p += _ld(8, b"\x00" * 16)         # tag 占位
     return p
 
-def build_encrypted_packet(iv: bytes, ct: bytes, tag: bytes) -> bytes:
-    p  = _vi(1, 0) + _vi(2, 1) + _vi(3, 1) + _vi(4, 1)   # DATA_PACKET / 1/1 / slow
+def build_encrypted_packet(iv: bytes, ct: bytes, tag: bytes,
+                           packet_id: int = 0, packet_number: int = 1,
+                           total_packets: int = 1, crypto_suite: int = 0) -> bytes:
+    """DataPacket。packet_id: 0=DATA, 1=AUTH(不加密时另走 build_auth_packet), 2=HANDSHAKE。"""
+    p  = _vi(1, packet_id) + _vi(2, packet_number) + _vi(3, total_packets) + _vi(4, 1)
     p += _ld(5, iv) + _vi(6, len(ct)) + _ld(7, ct) + _ld(8, tag)
+    if crypto_suite:
+        p += _vi(9, crypto_suite)
     return p
+
+def build_handshake_packet(type_: int, frag_index: int, frag_count: int, data: bytes) -> bytes:
+    """HandshakePacket{type, fragIndex, fragCount, data}(作为加密前的明文)。"""
+    return (_vi(1, type_) + _vi(2, frag_index) + _vi(3, frag_count) + _ld(4, data))
+
+def fragment_handshake(type_: int, payload: bytes,
+                       max_fragment: int = HANDSHAKE_PREFERRED_FRAGMENT) -> list[bytes]:
+    """把一条握手消息切成 HandshakePacket 序列(已序列化)。"""
+    if not 0 <= type_ <= 0xFF:
+        raise ValueError(f"handshake type must be 0..255, got {type_}")
+    if not 1 <= max_fragment <= HANDSHAKE_MAX_FRAGMENT_BYTES:
+        raise ValueError(f"fragment size must be 1..{HANDSHAKE_MAX_FRAGMENT_BYTES}, got {max_fragment}")
+    if len(payload) > HANDSHAKE_MAX_MESSAGE_BYTES:
+        raise ValueError(f"message is {len(payload)} B, max {HANDSHAKE_MAX_MESSAGE_BYTES} B")
+    count = max(1, (len(payload) + max_fragment - 1) // max_fragment)
+    if count > HANDSHAKE_MAX_FRAGMENTS:
+        raise ValueError(f"message needs {count} fragments, max {HANDSHAKE_MAX_FRAGMENTS}")
+    return [
+        build_handshake_packet(type_, i, count, payload[i * max_fragment:(i + 1) * max_fragment])
+        for i in range(count)
+    ]
+
+
+class HandshakeReassembler:
+    """接收端重组状态机,规则与固件 handshake_reassembly.cpp 相同。"""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._buffer = bytearray()
+        self._type = 0
+        self._frag_count = 0
+        self._next_index = 0
+        self._started_ms = 0
+        self.active = False
+
+    def push(self, type_: int, frag_index: int, frag_count: int, data: bytes,
+             now_ms: float | None = None) -> tuple[str, bytes | None]:
+        """返回 ("need-more"|"complete"|"error", 完整消息或 None)。"""
+        now = time.monotonic() * 1000 if now_ms is None else now_ms
+        if (len(data) > HANDSHAKE_MAX_FRAGMENT_BYTES
+                or not 1 <= frag_count <= HANDSHAKE_MAX_FRAGMENTS
+                or not 0 <= frag_index < frag_count
+                or not 0 <= type_ <= 0xFF):
+            self.reset()
+            return "error", None
+
+        if frag_index == 0:
+            self.reset()
+            self.active = True
+            self._type = type_
+            self._frag_count = frag_count
+            self._next_index = 1
+            self._started_ms = now
+        else:
+            if not self.active:
+                self.reset()
+                return "error", None
+            if now - self._started_ms > HANDSHAKE_TIMEOUT_MS:
+                self.reset()
+                return "error", None
+            if (type_ != self._type or frag_count != self._frag_count
+                    or frag_index != self._next_index):
+                self.reset()
+                return "error", None
+
+        if len(data) > HANDSHAKE_MAX_MESSAGE_BYTES - len(self._buffer):
+            self.reset()
+            return "error", None
+
+        self._buffer.extend(data)
+
+        if frag_index == 0 and frag_count == 1:
+            return self._finish()
+        if frag_index != 0:
+            self._next_index += 1
+            if self._next_index == self._frag_count:
+                return self._finish()
+        return "need-more", None
+
+    def poll(self, now_ms: float | None = None) -> bool:
+        """超时释放半包。返回是否真的释放了。"""
+        if not self.active:
+            return False
+        now = time.monotonic() * 1000 if now_ms is None else now_ms
+        if now - self._started_ms > HANDSHAKE_TIMEOUT_MS:
+            self.reset()
+            return True
+        return False
+
+    def _finish(self) -> tuple[str, bytes]:
+        message = bytes(self._buffer)
+        self.reset()
+        return "complete", message
+
+
+def parse_handshake_packet(data: bytes) -> tuple[int, int, int, bytes]:
+    """解析 HandshakePacket 线格式(与 parse_response 共用通用字段解析)。"""
+    f = parse_response(data)
+    return (int(f.get(1, [0])[0]), int(f.get(2, [0])[0]),
+            int(f.get(3, [0])[0]), bytes(f.get(4, [b""])[0]))
+
+
+def transport_selftest() -> int:
+    """不连板子的分片/重组自检;规则与固件、网页端一致。"""
+    failures = 0
+
+    def check(cond: bool, msg: str) -> None:
+        nonlocal failures
+        if not cond:
+            failures += 1
+            log(f"FAIL: {msg}")
+
+    for size, chunk in ((0, 420), (1, 420), (1184, 420), (1088, 420), (8192, 430)):
+        payload = os.urandom(size)
+        fragments = fragment_handshake(HANDSHAKE_TYPE_KEM_PUB, payload, chunk)
+        reassembler = HandshakeReassembler()
+        status, message = "need-more", None
+        for i, raw in enumerate(fragments):
+            type_, index, count, data = parse_handshake_packet(raw)
+            status, message = reassembler.push(type_, index, count, data, now_ms=1000 + i)
+        check(status == "complete" and message == payload,
+              f"round-trip size={size} chunk={chunk} status={status}")
+        check(not reassembler.active, f"reassembler released after size={size}")
+
+    # 乱序必须丢弃整条消息
+    fragments = fragment_handshake(HANDSHAKE_TYPE_KEM_CT, os.urandom(900), 420)
+    r = HandshakeReassembler()
+    t, i, c, d = parse_handshake_packet(fragments[0])
+    check(r.push(t, i, c, d, now_ms=0)[0] == "need-more", "first fragment buffered")
+    t, i, c, d = parse_handshake_packet(fragments[2])
+    check(r.push(t, i, c, d, now_ms=1)[0] == "error", "out-of-order fragment rejected")
+    check(not r.active, "out-of-order releases state")
+
+    # 超时释放;边界值仍有效
+    t, i, c, d = parse_handshake_packet(fragments[0])
+    r.push(t, i, c, d, now_ms=1000)
+    check(not r.poll(1000 + HANDSHAKE_TIMEOUT_MS), "poll at exact timeout keeps message")
+    check(r.poll(1000 + HANDSHAKE_TIMEOUT_MS + 1), "poll past timeout releases message")
+    check(not r.active, "timeout drops partial message")
+
+    # 越界:分片过大 / 片数超限 / 总字节超限
+    r.reset()
+    check(r.push(1, 0, 1, b"\x00" * (HANDSHAKE_MAX_FRAGMENT_BYTES + 1), now_ms=0)[0] == "error",
+          "oversized fragment rejected")
+    check(r.push(1, 0, HANDSHAKE_MAX_FRAGMENTS + 1, b"", now_ms=0)[0] == "error",
+          "too many fragments rejected")
+    try:
+        fragment_handshake(1, os.urandom(8193), 430)
+        check(False, "oversized message rejected")
+    except ValueError:
+        pass
+
+    if failures:
+        log(f"=== FAIL: {failures} 项握手传输自检失败 ===")
+        return 1
+    log("=== PASS: 握手分片/重组/超时/越界自检通过 ===")
+    return 0
+
 
 def keyboard_inner(message: str) -> bytes:
     kb = _ld(1, message.encode()) + _vi(2, len(message))
@@ -119,6 +350,11 @@ def keyboard_inner(message: str) -> bytes:
 def consumer_inner(code: int) -> bytes:
     cc = _ld(1, _varint(code)) + _vi(2, 1)
     return _vi(1, 4) + _ld(6, cc)     # packetType=CONSUMER_CONTROL + oneof field 6
+
+def verify_inner(nonce: bytes) -> bytes:
+    """VERIFY 包:VerifyPacket{nonce},固件解密成功回 PONG 并原样回传 nonce。"""
+    vp = _ld(1, nonce)
+    return _vi(1, 5) + _ld(8, vp)     # packetType=COMPOSITE + oneof field 8
 
 def parse_response(data: bytes) -> dict:
     fields, i = {}, 0
@@ -147,7 +383,12 @@ def parse_response(data: bytes) -> dict:
             raise ValueError(f"unexpected wire type {w}")
     return fields
 
-RESPONSE_TYPE = {0: "KEEPALIVE", 1: "PEER_UNKNOWN", 2: "PEER_KNOWN", 3: "CHALLENGE"}
+RESPONSE_TYPE = {
+    0: "KEEPALIVE", 1: "PEER_UNKNOWN", 2: "PEER_KNOWN", 3: "CHALLENGE",
+    4: "DECRYPT_FAILED", 5: "PONG", 6: "FILE_ACK", 7: "FILE_CAPS",
+    8: "FILE_OK", 9: "FILE_ERROR", 10: "FILE_CLEARED",
+    11: "UNSUPPORTED_SUITE", 12: "HANDSHAKE_FRAGMENT",
+}
 
 
 # ---------------- 音量判据(仅 Linux,尽力而为) ----------------
@@ -250,13 +491,15 @@ async def run(args) -> int:
                     notifications.put_nowait((
                         RESPONSE_TYPE.get(f.get(1, [None])[0], "?"),
                         bytes(f.get(2, [b""])[0]),
-                        f.get(3, [b""])[0].decode(errors="replace")))
+                        f.get(3, [b""])[0].decode(errors="replace"),
+                        int(f.get(5, [0])[0])))
                 except Exception:
-                    notifications.put_nowait(("PARSE_ERR", b"", ""))
+                    notifications.put_nowait(("PARSE_ERR", b"", "", 0))
 
             async with BleakClient(dev.address) as client:
                 await client.start_notify(RESP_CHAR, on_notify)
-                log("已连接并订阅通知")
+                mtu = await negotiated_mtu(client)
+                log(f"已连接并订阅通知(ATT MTU={mtu})")
 
                 # 限速握手循环:每 5 秒最多写一个 AUTH(严禁提速,见脚本头部说明)
                 salt = None
@@ -266,13 +509,20 @@ async def run(args) -> int:
                     cycle_end = time.time() + 5
                     while time.time() < cycle_end:
                         try:
-                            name, cd, fw = await asyncio.wait_for(
+                            name, cd, fw, caps = await asyncio.wait_for(
                                 notifications.get(), timeout=max(0.1, cycle_end - time.time()))
                         except asyncio.TimeoutError:
                             break
                         if name == "CHALLENGE" and len(cd) >= 32:
                             salt = cd[:32]
-                            log(f"<== CHALLENGE! salt={salt.hex()} (fw={fw})")
+                            caps_desc = "v1(无 caps)"
+                            if caps:
+                                caps_desc = f"caps=0x{caps:08x}"
+                                if caps & CAPS_HANDSHAKE_FRAGMENT:
+                                    caps_desc += " [handshake-fragment]"
+                                if caps & CAPS_HANDSHAKE_V2:
+                                    caps_desc += " [handshake-v2]"
+                            log(f"<== CHALLENGE! salt={salt.hex()} (fw={fw}, {caps_desc})")
                             break
                         if name == "PEER_UNKNOWN":
                             peer_unknown += 1
@@ -311,6 +561,118 @@ async def run(args) -> int:
                     await client.write_gatt_char(TX_CHAR, pkt, response=False)
                     log(f"==> 已发送加密{desc} ({len(pkt)}B)")
 
+                # 握手分片传输测试:发一条随机内容的假消息,固件应重组后丢弃。
+                # 判据在固件 UART 日志里(本地 USB 没有控制台,见 SERIAL_DEBUG.md)。
+                async def send_handshake_dummy() -> None:
+                    mtu = await negotiated_mtu(client)
+                    max_frag = max_handshake_fragment_bytes(mtu)
+                    if max_frag < 50:
+                        log(f"!! MTU={mtu} 太小,无法发送握手测试分片(需要 MTU >= 146)")
+                        return
+                    payload = os.urandom(args.handshake_dummy)
+                    fragments = fragment_handshake(
+                        HANDSHAKE_TYPE_TEST, payload, max_frag)
+                    log(f"==> 握手指令测试: {len(payload)}B / {len(fragments)} 片 / "
+                        f"每片 ≤{max_frag}B (MTU={mtu})")
+                    for i, frag in enumerate(fragments):
+                        iv = os.urandom(12)
+                        ct_tag = AESGCM(aes_key).encrypt(iv, frag, None)
+                        pkt = build_encrypted_packet(
+                            iv, ct_tag[:-16], ct_tag[-16:],
+                            packet_id=2, packet_number=i + 1,
+                            total_packets=len(fragments))
+                        await client.write_gatt_char(TX_CHAR, pkt, response=False)
+                        # 固件接收队列 32 槽;小步放慢,避免写速超过 packetTask
+                        await asyncio.sleep(0.05)
+                    log("==> 握手测试消息发送完毕;看固件日志 "
+                        "'HANDSHAKE complete ... (batch 1: no consumer, dropped)'")
+
+                # 只发第 1 片,验证固件 5000 ms 后释放半包并打超时日志。
+                async def send_handshake_partial() -> None:
+                    mtu = await negotiated_mtu(client)
+                    max_frag = max_handshake_fragment_bytes(mtu)
+                    if max_frag < 50:
+                        log(f"!! MTU={mtu} 太小,无法发送握手测试分片(需要 MTU >= 146)")
+                        return
+                    payload = os.urandom(max(600, max_frag + 1))
+                    fragments = fragment_handshake(
+                        HANDSHAKE_TYPE_TEST, payload, max_frag)
+                    iv = os.urandom(12)
+                    ct_tag = AESGCM(aes_key).encrypt(iv, fragments[0], None)
+                    pkt = build_encrypted_packet(
+                        iv, ct_tag[:-16], ct_tag[-16:],
+                        packet_id=2, packet_number=1,
+                        total_packets=len(fragments))
+                    await client.write_gatt_char(TX_CHAR, pkt, response=False)
+                    log(f"==> 半包测试:只发 1/{len(fragments)} 片;"
+                        "固件应在约 5000ms 后打印 "
+                        "'HANDSHAKE reassembly timeout ... partial message dropped'")
+                    # 保持连接,否则断连会直接复位重组状态,看不到超时日志
+                    await asyncio.sleep(6.5)
+                    log("==> 半包等待 6.5s 结束,可以检查固件日志了")
+
+                # 免 HID 的链路验证:发 VERIFY,等 PONG 原样回传 nonce。
+                # 不敲键盘、不发音量包,适合无人值守回归。
+                if args.verify_only:
+                    nonce = os.urandom(16)
+                    await send_inner(verify_inner(nonce), "VERIFY")
+                    pong_nonce = None
+                    pong_fw = ""
+                    pong_caps = 0
+                    pong_deadline = time.time() + 3
+                    while time.time() < pong_deadline:
+                        try:
+                            name, cd, fw_n, caps_n = await asyncio.wait_for(
+                                notifications.get(),
+                                timeout=max(0.1, pong_deadline - time.time()))
+                        except asyncio.TimeoutError:
+                            break
+                        if name == "PONG":
+                            pong_nonce, pong_fw, pong_caps = cd, fw_n, caps_n
+                            break
+                        log(f"<== {name}")
+                    if pong_nonce != nonce:
+                        log("!! VERIFY/PONG 失败:超时或 nonce 不一致——两侧密钥不匹配,"
+                            f"删除 {DEVICE_PUBKEY} 后重新配对")
+                        return 6
+                    caps_desc = (f"caps=0x{pong_caps:08x}" if pong_caps
+                                 else "caps=0(v1 固件)")
+                    log(f"=== PASS: VERIFY/PONG 一致, fw={pong_fw}, {caps_desc} ===")
+                    if not (pong_caps & CAPS_HANDSHAKE_FRAGMENT):
+                        log("!! 固件未声明 HANDSHAKE_FRAGMENT 能力,0.12.0 应置位")
+                    DEVICE_PUBKEY.write_text(dev_pub_b64 + "\n")
+                    if args.handshake_dummy > 0:
+                        await send_handshake_dummy()
+                    if args.handshake_partial:
+                        await send_handshake_partial()
+                    if args.test_unsupported_suite:
+                        # 发一个 cryptoSuite=1 的数据包;固件必须回
+                        # UNSUPPORTED_SUITE 并丢弃,不能静默降级。
+                        iv = os.urandom(12)
+                        ct_tag = AESGCM(aes_key).encrypt(iv, verify_inner(os.urandom(16)), None)
+                        pkt = build_encrypted_packet(
+                            iv, ct_tag[:-16], ct_tag[-16:], crypto_suite=1)
+                        await client.write_gatt_char(TX_CHAR, pkt, response=False)
+                        log("==> 已发送 cryptoSuite=1 数据包,等待 UNSUPPORTED_SUITE")
+                        suite_deadline = time.time() + 2
+                        suite_reply = None
+                        while time.time() < suite_deadline:
+                            try:
+                                name, cd, fw_n, caps_n = await asyncio.wait_for(
+                                    notifications.get(),
+                                    timeout=max(0.1, suite_deadline - time.time()))
+                            except asyncio.TimeoutError:
+                                break
+                            if name == "UNSUPPORTED_SUITE":
+                                suite_reply = name
+                                break
+                            log(f"<== {name}")
+                        if suite_reply != "UNSUPPORTED_SUITE":
+                            log("!! 未收到 UNSUPPORTED_SUITE,未知 suite 没有被明确拒绝")
+                            return 6
+                        log("=== PASS: 固件明确拒绝未知 cryptoSuite ===")
+                    return 0
+
                 await send_inner(keyboard_inner(args.text + "\n"), f"打字包 '{args.text}'")
                 await asyncio.sleep(1.5)
                 if not args.no_volume:
@@ -319,6 +681,11 @@ async def run(args) -> int:
                     except Exception as e:
                         log(f"(音量包发送失败: {e})")
                 await asyncio.sleep(2)
+
+                if args.handshake_dummy > 0:
+                    await send_handshake_dummy()
+                if args.handshake_partial:
+                    await send_handshake_partial()
 
                 # 保存公钥供下次直接使用
                 DEVICE_PUBKEY.write_text(dev_pub_b64 + "\n")
@@ -358,7 +725,22 @@ def main() -> int:
     ap.add_argument("--text", default="TP-TEST-OK", help="测试打入的字符串")
     ap.add_argument("--no-volume", action="store_true", help="不发音量+包")
     ap.add_argument("--timeout", type=int, default=300, help="总超时秒数")
+    ap.add_argument("--handshake-dummy", type=int, default=0, metavar="BYTES",
+                    help="连上后额外发一条该字节数的假握手消息(0=不发);"
+                         "分片规则与固件一致,结果看固件 UART 日志")
+    ap.add_argument("--selftest", action="store_true",
+                    help="只跑本地握手分片/重组自检,不连接板子")
+    ap.add_argument("--test-unsupported-suite", action="store_true",
+                    help="发送 cryptoSuite=1 的数据包,验证固件回 UNSUPPORTED_SUITE")
+    ap.add_argument("--handshake-partial", action="store_true",
+                    help="只发一条握手消息的第 1 片,再保持连接 6.5s,"
+                         "验证固件 5000ms 超时释放半包")
+    ap.add_argument("--verify-only", action="store_true",
+                    help="连上后只做 VERIFY/PONG 验证,不敲键盘、不发音量包;"
+                         "可与其他测试参数组合")
     args = ap.parse_args()
+    if args.selftest:
+        return transport_selftest()
     try:
         return asyncio.run(run(args))
     except KeyboardInterrupt:
