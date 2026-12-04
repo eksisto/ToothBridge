@@ -6,6 +6,7 @@ import { Button, Typography, Spinner } from "@material-tailwind/react";
 import { KeyIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import { BLEContext, ConnectionStatus } from '../../context/BLEContext';
 import { getErrorMessage } from '../../lib/utils';
+import { V2_PROTOCOL } from '../../services/packetService/v2';
 
 interface ECDHOverlayProps {
     onChangeOverlay: (overlay: string | null) => void;
@@ -17,7 +18,7 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
     const [keyInput, setkeyInput] = useState("");
     const [error, setError] = useState<string | null>(null);
     const [capsLockEnabled, setCapsLockEnabled] = useState(false);
-    const { device, pktCharacteristic, status, sendUnencrypted } = useContext(BLEContext)!;
+    const { device, pktCharacteristic, status, sendUnencrypted, forgetKnownCaps } = useContext(BLEContext)!;
     const keyRef = useRef<HTMLInputElement | null>(null);
     // Set once this overlay has sent an AUTH packet; distinguishes a fresh
     // PEER_UNKNOWN reply (device not in pairing mode) from the initial
@@ -70,7 +71,10 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
             );
 
             await sleep(2000); // Wait for 2 seconds after generating the shared secret
-            await sendUnencrypted(b64SelfPublic);
+            // Re-pairing is the explicit way out of a capability pin, then ask
+            // for the v2 hybrid handshake (old firmware ignores the field).
+            forgetKnownCaps(device!.macAddress!);
+            await sendUnencrypted(b64SelfPublic, V2_PROTOCOL.suite);
             setAuthSent(true);
             setisLoading(false);
 

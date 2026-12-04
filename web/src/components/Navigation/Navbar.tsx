@@ -127,6 +127,7 @@ function statusBorderClass(status: ConnectionStatus): string {
             [ConnectionStatus.unsupported]: "border-orange",
             [ConnectionStatus.verifying]: "border-blueish animate-pulse",
             [ConnectionStatus.mismatch]: "border-secondary",
+            [ConnectionStatus.downgrade]: "border-secondary",
             [ConnectionStatus.scanning]: "border-blueish animate-pulse",
         }[status] || "border-orange"
     );
@@ -227,6 +228,26 @@ function ConnectionBanner({ onChangeOverlay }: ConnectionBannerProps) {
                         {t('navbar.banner.repair')}
                     </button>
                 </div>
+            </div>
+        );
+    }
+
+    if (status === ConnectionStatus.downgrade) {
+        return (
+            <div className="w-full bg-secondary/20 border-b border-secondary px-5 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                    <ExclamationTriangleIcon className="h-5 w-5 text-secondary shrink-0" />
+                    <span className="text-text text-sm font-body break-words">
+                        {t('navbar.banner.downgrade')}
+                    </span>
+                </div>
+                <button
+                    onClick={() => onChangeOverlay("pair")}
+                    className="bg-secondary text-white font-medium text-sm px-3 py-1.5 rounded-md hover:bg-secondary/85 transition-colors cursor-pointer shrink-0"
+                >
+                    <LinkIcon className="h-4 w-4 mr-1.5 inline" />
+                    {t('navbar.banner.repair')}
+                </button>
             </div>
         );
     }
@@ -501,7 +522,8 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
         || status === ConnectionStatus.connected
         || status === ConnectionStatus.unsupported
         || status === ConnectionStatus.verifying
-        || status === ConnectionStatus.mismatch;
+        || status === ConnectionStatus.mismatch
+        || status === ConnectionStatus.downgrade;
 
     // Auto-close the pair overlay when pairing just succeeded or the device
     // dropped — but NOT when it was opened while already ready (Re-pair

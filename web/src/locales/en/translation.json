@@ -22,6 +22,7 @@
         "holdToRename": "Hold to Rename",
         "banner": {
             "keyMismatch": "Key mismatch — the device may have regenerated its keys. Please re-pair.",
+            "downgrade": "This device previously offered the post-quantum handshake but no longer does. Re-pair or update its firmware.",
             "retryVerify": "Retry verification",
             "repair": "Re-pair",
             "notRecognized": "This device doesn't recognize this browser. Pair the device to continue."
@@ -51,6 +52,7 @@
         "offline": "No link",
         "verifying": "Verifying",
         "mismatch": "Key mismatch",
+        "downgrade": "Security downgrade",
         "unpaired": "Not paired",
         "scanning": "Scanning",
         "noDevice": "No device",
