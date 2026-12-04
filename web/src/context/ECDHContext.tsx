@@ -6,6 +6,7 @@ import { create, toBinary } from "@bufbuild/protobuf";
 
 import * as ToothPacketPB from '../services/packetService/toothpacket/toothpacket_pb.js';
 import type { DataPacket, DataPacket_PacketID, EncryptedData } from '../services/packetService/toothpacket/toothpacket_pb.js';
+import { fragmentHandshakeMessage, HANDSHAKE_TRANSPORT } from '../services/packetService/handshake';
 
 const ec = new EC("p256"); // Define the elliptic curve (secp256r1)
 
@@ -27,6 +28,15 @@ export interface ECDHContextValue {
         slowMode?: boolean,
         packetPrefix?: number
     ) => AsyncGenerator<DataPacket>;
+    // Handshake transport (PQC_PLAN.md batch 1): one encrypted
+    // HANDSHAKE_PACKET per fragment, in order. Batch 2 supplies the payloads.
+    createHandshakePackets: (
+        type: number,
+        payload: Uint8Array,
+        maxFragmentBytes?: number
+    ) => AsyncGenerator<DataPacket>;
+    // Decrypt an iv(12) || ciphertext || tag(16) blob (ResponsePacket.handshakeData).
+    decryptBytes: (payload: Uint8Array) => Promise<Uint8Array>;
     loadKeys: (clientID: string, salt?: Uint8Array<ArrayBuffer>) => Promise<void>;
     processPeerKeyAndGenerateSharedSecret: (peerKeyBase64: string, deviceMacAddress: string) => Promise<string>;
 }
@@ -343,6 +353,51 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
     };
 
     /**
+     * Decrypt an iv(12) || ciphertext || tag(16) blob.
+     * ResponsePacket.handshakeData uses this layout because it has no
+     * separate iv/tag fields like DataPacket.
+     */
+    const decryptBytes = async (payload: Uint8Array): Promise<Uint8Array> => {
+        if (payload.length < 12 + 16) {
+            throw new Error(`Handshake payload too short: ${payload.length} B`);
+        }
+        const iv = payload.slice(0, 12);
+        const ciphertextAndTag = payload.slice(12);
+        const decrypted = await crypto.subtle.decrypt(
+            { name: "AES-GCM", iv },
+            aesKey.current!,
+            ciphertextAndTag
+        );
+        return new Uint8Array(decrypted);
+    };
+
+    /**
+     * Encrypt and fragment one handshake message into HANDSHAKE_PACKETs.
+     * The fragment layout and limits are in services/packetService/handshake.ts
+     * and mirrored by the firmware and the Python probe.
+     */
+    const createHandshakePackets = async function* (
+        type: number,
+        payload: Uint8Array,
+        maxFragmentBytes: number = HANDSHAKE_TRANSPORT.preferredFragmentBytes
+    ): AsyncGenerator<DataPacket> {
+        for (const fragment of fragmentHandshakeMessage(type, payload, maxFragmentBytes)) {
+            const plaintext = toBinary(ToothPacketPB.HandshakePacketSchema, fragment);
+            const encryptedPacket = await encryptText(plaintext, null);
+
+            encryptedPacket.packetID = ToothPacketPB.DataPacket_PacketID.HANDSHAKE_PACKET;
+            // Handshake fragments stay on suite 0 (legacy ECDH-derived key);
+            // the negotiated suite applies to the data packets that follow.
+            encryptedPacket.cryptoSuite = 0;
+            encryptedPacket.slowMode = false;
+            encryptedPacket.packetNumber = fragment.fragIndex + 1;
+            encryptedPacket.totalPackets = fragment.fragCount;
+
+            yield encryptedPacket;
+        }
+    };
+
+    /**
      * Load previously saved keys from IndexedDB storage for a device
      * Restores shared secret and derives AES key using HKDF with provided salt
      * Updates internal aesKey.current state
@@ -443,6 +498,8 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
         encryptText,
         decryptText,
         createEncryptedPackets,
+        createHandshakePackets,
+        decryptBytes,
         loadKeys,
         processPeerKeyAndGenerateSharedSecret,
     }), []);

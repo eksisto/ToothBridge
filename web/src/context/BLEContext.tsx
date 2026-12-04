@@ -24,6 +24,7 @@ import {
     createFileClearRequest,
 } from "../services/packetService/packetFunctions";
 import { PacketQueue } from "../services/packetService/PacketQueue";
+import { HandshakeReassembler } from "../services/packetService/handshake";
 import {
     createTransport,
     SERVICE_UUID,
@@ -31,7 +32,7 @@ import {
     SEMAPHORE_CHARACTERISTIC_UUID,
 } from "../services/transport";
 import type { Transport, DiscoveredDevice } from "../services/transport";
-import { toBinary } from "@bufbuild/protobuf";
+import { toBinary, fromBinary } from "@bufbuild/protobuf";
 import { getErrorMessage } from "../lib/utils";
 
 import * as ToothPacketPB from '../services/packetService/toothpacket/toothpacket_pb.js';
@@ -129,6 +130,9 @@ export interface BLEContextValue {
     server: Transport | null;
     pktCharacteristic: ClipboardDevice | null;
     status: ConnectionStatus;
+    // ResponsePacket.caps from CHALLENGE; 0 means v1 firmware. Bit flags live
+    // in services/packetService/handshake.ts (CAPS).
+    caps: number;
     connectToDevice: () => Promise<void>;
     readyToReceive: RefObject<ReadySignal>;
     sendEncrypted: (inputPayload: unknown, prefix?: number) => Promise<void>;
@@ -164,6 +168,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     const [device, setDevice] = useState<ClipboardDevice | null>(null);
     const [scanChoices, setScanChoices] = useState<DiscoveredDevice[] | null>(null);
     const [transport, setTransport] = useState<Transport | null>(null);
+    // Capability bitfield from the latest CHALLENGE (0 for v1 firmware)
+    const [caps, setCaps] = useState(0);
 
     // VERIFY/PONG state: nonce of the in-flight VERIFY packet and its timeout timer
     const verifyNonceRef = useRef<Uint8Array | null>(null);
@@ -174,8 +180,13 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
     const transportRef = useRef<Transport | null>(null);
 
-    const { loadKeys, createEncryptedPackets } = useContext(ECDHContext)!;
+    const { loadKeys, createEncryptedPackets, decryptBytes } = useContext(ECDHContext)!;
     const readyToReceive = useRef<ReadySignal>({ promise: null, resolve: null });
+    // Receiver -> transmitter handshake fragments (HANDSHAKE_FRAGMENT
+    // notifications). Batch 1 has no producer; the assembler is ready for
+    // batch 2 and drops partial state on disconnect. useMemo keeps the 8 KiB
+    // buffer from being reallocated on every render.
+    const handshakeReassembler = useMemo(() => new HandshakeReassembler(), []);
 
     // File transfer state. Only one transfer is active at a time; the Files
     // view serializes uploads. Waiter refs are resolved by the notify handler.
@@ -592,6 +603,26 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         }
     };
 
+    // Decrypt and reassemble one receiver -> transmitter handshake fragment.
+    // Batch 1 implements the transport; batch 2 consumes completed KEM_PUB.
+    const handleHandshakeResponse = async (encryptedPayload: Uint8Array): Promise<void> => {
+        try {
+            const plaintext = await decryptBytes(encryptedPayload);
+            const fragment = fromBinary(ToothPacketPB.HandshakePacketSchema, plaintext);
+            const result = handshakeReassembler.push(fragment);
+            if (result.status === "complete") {
+                console.log(
+                    `[Handshake] complete type=${result.message.type} bytes=${result.message.data.length} ` +
+                    `(batch 1: no consumer)`
+                );
+            } else if (result.status === "error") {
+                console.warn("[Handshake] fragment rejected:", result.reason);
+            }
+        } catch (error) {
+            console.error("[Handshake] fragment decrypt/decode failed", error);
+        }
+    };
+
     // Subscribe to the response notification and dispatch its packets
     const subscribeToResponse = async (tp: Transport, deviceObj: ClipboardDevice): Promise<void> => {
         try {
@@ -599,6 +630,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                 var responsePacket = unpackResponsePacket(bytesArray);
 
                 if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.CHALLENGE) {
+                    // Capability bitfield: absent/0 means v1 firmware (< 0.12.0)
+                    setCaps(responsePacket.caps ?? 0);
                     // Firmware >= 0.10.0: verify the derived key via VERIFY/PONG
                     // before trusting the connection. Older firmware would drop
                     // the VERIFY and the timeout would false-positive a mismatch.
@@ -639,6 +672,13 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     console.error("Device reports decryption failure (key mismatch)");
                     clearVerifyTimer();
                     setStatus(ConnectionStatus.mismatch);
+                }
+
+                else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.HANDSHAKE_FRAGMENT) {
+                    // Batch 1: decrypt/reassemble and log; batch 2 consumes KEM_PUB.
+                    if (responsePacket.handshakeData && responsePacket.handshakeData.length > 0) {
+                        void handleHandshakeResponse(responsePacket.handshakeData);
+                    }
                 }
 
                 else if (
@@ -748,6 +788,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
         tp.onDisconnected(() => {
             clearVerifyTimer(); // Cancel any in-flight VERIFY exchange
+            handshakeReassembler.reset(); // Drop any partial handshake message
+            setCaps(0);
             failFileWaiters("Device disconnected");
             fileXferIdRef.current = 0;
             setFileCaps(null);
@@ -843,6 +885,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         server: transport,
         pktCharacteristic: device,
         status,
+        caps,
         connectToDevice,
         readyToReceive,
         sendEncrypted,
@@ -859,7 +902,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         scanChoices,
         selectDevice,
         cancelDeviceSelection,
-    }), [device, transport, status, connectToDevice, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, fileTransferActive, scanChoices]);
+    }), [device, transport, status, caps, connectToDevice, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, fileTransferActive, scanChoices]);
 
     return (
         <BLEContext.Provider value={contextValue}>
