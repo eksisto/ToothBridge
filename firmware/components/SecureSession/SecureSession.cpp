@@ -23,6 +23,8 @@ SecureSession::SecureSession() : sharedReady(false), aesKeyReady(false)
     mbedtls_gcm_init(&gcm);
     memset(sharedSecret, 0, ENC_KEYSIZE);
     memset(aesKey, 0, ENC_KEYSIZE);
+    memset(peerPublicKeyRaw, 0, sizeof(peerPublicKeyRaw));
+    peerPublicKeyLen = 0;
 }
 
 // Class destructor
@@ -231,6 +233,11 @@ int SecureSession::computeSharedSecret(const uint8_t peerPublicKey[PUBKEY_SIZE *
         return -1;
     }
 
+    // Keep the raw key for the v2 transcript hash (peerPublicKey is exactly
+    // 65 bytes here).
+    memcpy(peerPublicKeyRaw, peerPublicKey, sizeof(peerPublicKeyRaw));
+    peerPublicKeyLen = sizeof(peerPublicKeyRaw);
+
 #ifdef USE_SOFTWARE_CRYPTO
     // Software: compute ECDH via PSA; shared secret written to sharedSecret buffer in RAM
     size_t output_len = 0;
@@ -434,6 +441,18 @@ int SecureSession::encrypt(
     const char* base64pubKey)
 
 {
+    return encryptWithKey(aesKey, plaintext, plaintext_len, ciphertext, iv, tag);
+}
+
+// Encrypt with an explicit key (K0 for the v2 handshake, session key otherwise)
+int SecureSession::encryptWithKey(
+    const uint8_t key[ENC_KEYSIZE],
+    const uint8_t* plaintext,
+    size_t plaintext_len,
+    uint8_t* ciphertext,
+    uint8_t iv[IV_SIZE],
+    uint8_t tag[TAG_SIZE])
+{
     // Generate random initialization vector using PSA random generator
     psa_status_t status = psa_generate_random(iv, IV_SIZE);
     if (status != PSA_SUCCESS) {
@@ -441,13 +460,13 @@ int SecureSession::encrypt(
         return -1;
     }
 
-    // Use the session AES key for encryption
     mbedtls_gcm_init(&gcm);
-    int ret = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, aesKey, ENC_KEYSIZE * 8);
-    if (ret != 0)
+    int ret = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, key, ENC_KEYSIZE * 8);
+    if (ret != 0) {
+        mbedtls_gcm_free(&gcm);
         return ret;
+    }
 
-    // Generate ciphertext using GCM to ensure data integrity
     ret = mbedtls_gcm_crypt_and_tag(&gcm, MBEDTLS_GCM_ENCRYPT,
         plaintext_len,
         iv, IV_SIZE,
@@ -469,13 +488,25 @@ int SecureSession::decrypt(
     uint8_t* plaintext_out,
     const char* base64pubKey)
 {
-    // Use the session AES key for decryption
-    mbedtls_gcm_init(&gcm);
-    int ret = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, aesKey, ENC_KEYSIZE * 8);
-    if (ret != 0)
-        return ret;
+    return decryptWithKey(aesKey, iv, ciphertext_len, ciphertext, tag, plaintext_out);
+}
 
-    // Decrypt the ciphertext using the AES key
+// Decrypt with an explicit key
+int SecureSession::decryptWithKey(
+    const uint8_t key[ENC_KEYSIZE],
+    const uint8_t iv[IV_SIZE],
+    size_t ciphertext_len,
+    const uint8_t* ciphertext,
+    const uint8_t tag[TAG_SIZE],
+    uint8_t* plaintext_out)
+{
+    mbedtls_gcm_init(&gcm);
+    int ret = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, key, ENC_KEYSIZE * 8);
+    if (ret != 0) {
+        mbedtls_gcm_free(&gcm);
+        return ret;
+    }
+
     ret = mbedtls_gcm_auth_decrypt(&gcm,
         ciphertext_len,
         iv, IV_SIZE,
@@ -506,6 +537,55 @@ int SecureSession::decrypt(toothpaste_DataPacket* packet, uint8_t* decrypted_out
     return ret;
 }
 
+// Decrypt a DataPacket with an explicit key (v2 handshake fragments use K0)
+int SecureSession::decryptWithKey(const uint8_t key[ENC_KEYSIZE],
+                                  toothpaste_DataPacket* packet,
+                                  uint8_t* decrypted_out)
+{
+    return decryptWithKey(key,
+                          packet->iv.bytes,
+                          packet->encryptedData.size,
+                          packet->encryptedData.bytes,
+                          packet->tag.bytes,
+                          decrypted_out);
+}
+
+int SecureSession::setSessionKey(const uint8_t key[ENC_KEYSIZE])
+{
+    if (key == nullptr) return -1;
+    memset(aesKey, 0, sizeof(aesKey));
+    memcpy(aesKey, key, sizeof(aesKey));
+    aesKeyReady = true;
+    return 0;
+}
+
+bool SecureSession::sharedSecretInRam() const
+{
+#ifdef USE_SOFTWARE_CRYPTO
+    return sharedReady;
+#else
+    // ATECC builds keep ss_static in TempKey; the v2 combiner needs it in RAM.
+    return false;
+#endif
+}
+
+const uint8_t* SecureSession::peerPublicKeyBytes(size_t& outLen) const
+{
+    outLen = peerPublicKeyLen;
+    return (peerPublicKeyLen == sizeof(peerPublicKeyRaw)) ? peerPublicKeyRaw : nullptr;
+}
+
+int SecureSession::hkdfSha256(const uint8_t *salt, size_t salt_len,
+                              const uint8_t *ikm, size_t ikm_len,
+                              const char *info, uint8_t *okm, size_t okm_len)
+{
+    if (info == nullptr) return -1;
+    return hkdf_sha256(salt, salt_len, ikm, ikm_len,
+                       reinterpret_cast<const uint8_t*>(info), strlen(info),
+                       okm, okm_len);
+}
+
+
 // Check if a peer is enrolled and, if so, compute the shared secret on-the-fly using ECDH
 bool SecureSession::loadIfEnrolled(const uint8_t* peerPublicKey, size_t peerPubLen, const char* base64pubKey)
 {
@@ -528,6 +608,9 @@ bool SecureSession::loadIfEnrolled(const uint8_t* peerPublicKey, size_t peerPubL
         ESP_LOGE(TAG, "Invalid peer key format: expected 0x04, got 0x%02x", peerPublicKey[0]);
         return false;
     }
+
+    memcpy(peerPublicKeyRaw, peerPublicKey, sizeof(peerPublicKeyRaw));
+    peerPublicKeyLen = sizeof(peerPublicKeyRaw);
 
 #ifdef USE_SOFTWARE_CRYPTO
     // Software: load stored private key from NVS, import into PSA, compute ECDH into RAM

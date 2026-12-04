@@ -82,6 +82,40 @@ public:
     // Derive AES key from stored shared secret on-demand
     int deriveAESKeyFromSecret(const char* base64pubKey);
 
+    // --- v2 hybrid handshake support (PQC_PLAN.md batch 2) ---
+    // The v2 combiner needs the raw static ECDH secret in RAM. In ATECC
+    // builds it stays in TempKey and this returns false; v2 is disabled
+    // there (see docs/PQC_PLAN.md, hardware constraints).
+    bool sharedSecretInRam() const;
+    const uint8_t* sharedSecretBytes() const { return sharedSecret; }
+
+    // Raw 65-byte uncompressed peer public key from the last AUTH packet.
+    const uint8_t* peerPublicKeyBytes(size_t& outLen) const;
+
+    // HKDF-SHA256 with a NUL-terminated info string.
+    int hkdfSha256(const uint8_t *salt, size_t salt_len,
+                   const uint8_t *ikm, size_t ikm_len,
+                   const char *info, uint8_t *okm, size_t okm_len);
+
+    // Replace the active AES-256-GCM key (used when v2 completes).
+    int setSessionKey(const uint8_t key[ENC_KEYSIZE]);
+
+    // Encrypt/decrypt with an explicit key (K0 during the v2 handshake).
+    int encryptWithKey(const uint8_t key[ENC_KEYSIZE],
+                       const uint8_t *plaintext, size_t plaintext_len,
+                       uint8_t *ciphertext,
+                       uint8_t IV[IV_SIZE],
+                       uint8_t TAG[TAG_SIZE]);
+    int decryptWithKey(const uint8_t key[ENC_KEYSIZE],
+                       toothpaste_DataPacket* packet,
+                       uint8_t* decrypted_out);
+    int decryptWithKey(const uint8_t key[ENC_KEYSIZE],
+                       const uint8_t iv[IV_SIZE],
+                       size_t ciphertext_len,
+                       const uint8_t* ciphertext,
+                       const uint8_t tag[TAG_SIZE],
+                       uint8_t* plaintext_out);
+
 private:
 
     // The gcm context 
@@ -95,6 +129,10 @@ private:
     // Shared secret and session key management
     String hashKey(const char* longKey);
     bool sharedReady;
+
+    // Raw peer public key from the AUTH packet; part of the v2 transcript.
+    uint8_t peerPublicKeyRaw[65];
+    size_t peerPublicKeyLen;
     
     // Session AES key - generated once per session from shared secret, used for all packets
     uint8_t aesKey[ENC_KEYSIZE];
