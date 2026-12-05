@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# Verify the read-only ToothPaste MSC volume on this Linux host.
+# Verify the read-only ToothBridge MSC volume on this Linux host.
 # Run after tools/flash_supermini.sh and after the board re-enumerates.
 #
 # Usage: tools/verify_msc.sh [BLOCK_DEVICE]
-#   If no device is given, a volume labelled TOOTHPASTE is used; the first
+#   If no device is given, a volume labelled TOOTHBRIDGE is used; the first
 #   spike build has no label yet, so it falls back to a 2.4 MB vfat partition.
 set -u
 
@@ -13,7 +13,7 @@ DEV="${1:-}"
 if [[ -z "$DEV" ]]; then
   for _ in $(seq 1 30); do
     DEV="$(lsblk -P -o NAME,LABEL,FSTYPE,SIZE -n -p \
-      | grep 'LABEL="TOOTHPASTE"' \
+      | grep 'LABEL="TOOTHBRIDGE"' \
       | sed -n 's/.*NAME="\([^"]*\)".*/\1/p' | head -1)"
     [[ -n "$DEV" ]] && break
     sleep 1
@@ -28,7 +28,7 @@ if [[ -z "$DEV" ]]; then
 fi
 
 if [[ -z "$DEV" ]]; then
-  echo "FAIL: no ToothPaste block device found" >&2
+  echo "FAIL: no ToothBridge block device found" >&2
   echo "USB device:" >&2
   lsusb -d cafe:0001 -v 2>/dev/null | grep -E "bNumInterfaces|bInterfaceClass" >&2 || true
   exit 1

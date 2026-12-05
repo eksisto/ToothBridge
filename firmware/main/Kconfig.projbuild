@@ -1,4 +1,4 @@
-menu "ToothPaste"
+menu "ToothBridge"
 
     config TOOTHPASTE_SOFTWARE_CRYPTO
         bool "Use software crypto (mbedTLS / PSA)"

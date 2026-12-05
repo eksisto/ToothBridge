@@ -9,7 +9,7 @@ import ToothPasteLogo from '../../../../assets/ToothPaste.png';
 
 // A purely decorative recreation of components/Navigation/Navbar.tsx - not wired to any
 // real state and not interactive, permanently shown "connected" to a device named
-// "ToothPaste V2" with "Live Capture" as the current page (what this box is simulating).
+// "ToothBridge V2" with "Live Capture" as the current page (what this box is simulating).
 export default function MockNavbar() {
     const { t } = useTranslation();
     return (
@@ -35,7 +35,7 @@ export default function MockNavbar() {
             </div>
 
             <div className="flex items-center gap-2 border border-primary rounded px-2.5 py-1 flex-shrink-0">
-                <span className="font-header text-text text-[10px] md:text-xs truncate">ToothPaste V2</span>
+                <span className="font-header text-text text-[10px] md:text-xs truncate">ToothBridge V2</span>
                 <SignalIcon className="h-3.5 w-3.5 text-text flex-shrink-0" />
             </div>
         </div>

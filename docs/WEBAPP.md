@@ -29,7 +29,7 @@
 
 `predev` 和 `prebuild` 先执行 `npm run fetch-firmware`（`scripts/fetch-firmware.mjs`）：
 
-1. 从 GitHub Release（`Brisk4t/ToothPaste`）下载 `ToothPasteFirmware_*.bin` 到 `public/firmware/<tag>/`，并生成 `manifest.json`。
+1. 从 GitHub Release（`eksisto/ToothBridge`）下载 `ToothBridgeFirmware_*.bin` 到 `public/firmware/<tag>/`，并生成 `manifest.json`。
 2. UpdateOverlay 读 `manifest.json` 构建固件列表，用户经 Web Serial 选设备烧录。
 
 之所以在构建期做：Release 下载域名没有 CORS 头，浏览器拿不到文件内容。tag 在文件路径里，保证 PWA 运行时缓存不会用旧版本二进制冒充新版本。

@@ -48,7 +48,7 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
         setCapsLockEnabled(event.getModifierState("CapsLock"));
     };
 
-    // Handle submit when user (or ToothPaste) presses Enter in the input field
+    // Handle submit when user (or ToothBridge) presses Enter in the input field
     const handleSubmit = (event: KeyboardEvent<HTMLInputElement>) => {
         if(keyInput.trim() === "")
             return;

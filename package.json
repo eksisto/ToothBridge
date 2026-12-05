@@ -2,7 +2,7 @@
   "name": "toothbrush",
   "version": "0.1.0",
   "private": true,
-  "description": "ToothPaste desktop client (Tauri 2 shell around the ToothPaste web frontend)",
+  "description": "ToothBrush desktop client for ToothBridge (Tauri 2 shell around the web UI)",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",

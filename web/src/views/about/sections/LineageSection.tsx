@@ -4,13 +4,13 @@ import { FaGithub } from 'react-icons/fa';
 import SectionHeader from './SectionHeader';
 
 // One repository in the lineage diagram: the project name and what it contributes.
-// ToothBrush gets the two-tone wordmark treatment to echo the hero.
+// The fork gets the two-tone wordmark treatment to echo the hero.
 function LineageNode({ name, meta, highlight }: { name: string; meta: string; highlight?: boolean }) {
     return (
         <div className="flex flex-col items-center gap-1.5 border border-ash bg-ink rounded-lg px-6 py-4 min-w-[240px] md:min-w-[280px] shadow-panel">
             <span className="font-header text-xl md:text-2xl font-bold text-text">
                 {highlight ? (
-                    <>Tooth<span className="text-primary">Brush</span></>
+                    <>{name.slice(0, 5)}<span className="text-primary">{name.slice(5)}</span></>
                 ) : (
                     name
                 )}
@@ -54,7 +54,7 @@ export default function LineageSection() {
                     />
                     <ForkLink label={t('about.lineage.forkLabel')} />
                     <LineageNode
-                        name="ToothBrush"
+                        name="ToothBridge"
                         meta={t('about.lineage.forkMeta')}
                         highlight
                     />
@@ -68,7 +68,7 @@ export default function LineageSection() {
                 {/* Links */}
                 <div className="flex flex-col sm:flex-row items-center justify-center gap-3 mt-8">
                     <a
-                        href="https://github.com/eksisto/ToothPaste"
+                        href="https://github.com/eksisto/ToothBridge"
                         target="_blank"
                         rel="noreferrer"
                         className="flex items-center gap-2.5 bg-primary hover:bg-primary/85 text-white font-header font-medium px-5 py-3 rounded-lg transition-colors"

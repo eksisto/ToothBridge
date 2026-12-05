@@ -74,7 +74,7 @@
         "offlineTitle": "目标设备未连接",
         "fixLink": "按顶部提示完成配对或验证后即可开始输入。",
         "offlineBody": "先建立加密链路，桌面就会变成一副无线键盘：在这里按下的每一个键，都会在目标主机上出现。",
-        "offlineStep1": "点击「连接设备」，选择你的 ToothPaste",
+        "offlineStep1": "点击「连接设备」，选择你的 ToothBridge",
         "offlineStep2": "首次使用需粘贴设备输出的配对码",
         "offlineStep3": "链路就绪后回到这里直接打字",
         "connectAction": "连接设备",
@@ -92,7 +92,7 @@
         "setPasswordAndContinue": "设置密码并继续",
         "orWithoutPassword": "或者不设密码，直接继续：",
         "usePasswordless": "使用免密模式",
-        "passwordlessNote": "免密模式更快，但不会加密本设备上的数据；与 ToothPaste 通信时，数据仍会进行端到端加密。",
+        "passwordlessNote": "免密模式更快，但不会加密本设备上的数据；与 ToothBridge 通信时，数据仍会进行端到端加密。",
         "unlockTitle": "解锁 ToothBrush",
         "enterPassword": "你的数据受密码保护，输入密码即可继续。",
         "passwordLabel": "密码",
@@ -111,7 +111,7 @@
     },
     "devicePicker": {
         "title": "选择设备",
-        "defaultName": "ToothPaste 设备",
+        "defaultName": "ToothBridge 设备",
         "cancel": "取消"
     },
     "ecdh": {
@@ -122,9 +122,9 @@
         "mismatch": "配对码不匹配：它与设备公开的身份信息不一致。请长按设备按钮 10 秒，然后使用它输出的配对码。",
         "rejected": "设备没有接受这个配对码。请确认设备已进入配对模式：长按它的按钮 10 秒，直到 LED 开始闪烁。",
         "capsLock": "大写锁定已开启——配对仍可正常进行（配对码会自动纠正），但建议在设备输出配对码前先关闭大写锁定。",
-        "howToTitle": "如何配对你的 ToothPaste 设备：",
+        "howToTitle": "如何配对你的 ToothBridge 设备：",
         "step1": "1. 点击上方的“配对码”输入框。",
-        "step2": "2. 长按 ToothPaste 上的按钮 10 秒，直到 LED 开始闪烁。",
+        "step2": "2. 长按 ToothBridge 上的按钮 10 秒，直到 LED 开始闪烁。",
         "step3": "设备会把配对码自动输入到文本框里，等它输完，配对就完成了。"
     },
     "update": {
@@ -151,8 +151,8 @@
         "enterBootMode": "进入刷写模式",
         "noBoardSelected": "尚未选择板型",
         "errorTitle": "更新失败",
-        "pairingInstructions": "按住 ToothPaste 上的 BOOT 按钮不放，同时将它插入 USB 口，即可进入刷写模式。然后点击「连接设备」，在弹出的列表中选择它。",
-        "success": "固件写入完成。拔下 ToothPaste 再重新插上，即可开始使用。"
+        "pairingInstructions": "按住 ToothBridge 上的 BOOT 按钮不放，同时将它插入 USB 口，即可进入刷写模式。然后点击「连接设备」，在弹出的列表中选择它。",
+        "success": "固件写入完成。拔下 ToothBridge 再重新插上，即可开始使用。"
     },
     "editor": {
         "editScript": "编辑脚本",
@@ -224,7 +224,7 @@
         "navMenuTitle": "导航菜单",
         "navMenuDesc": "打开菜单，即可在实时捕获、批量发送等功能之间切换。",
         "connectTitle": "连接按钮",
-        "connectDesc1": "点击即可通过 BLE 连接 ToothPaste 设备。",
+        "connectDesc1": "点击即可通过 BLE 连接 ToothBridge 设备。",
         "connectDescColors": "边框颜色不同，代表不同的连接状态：",
         "colorGreen": "绿色",
         "colorOrange": "橙色",
@@ -249,7 +249,7 @@
     },
     "about": {
         "hero": {
-            "eyebrow": "ToothPaste 桌面客户端",
+            "eyebrow": "ToothBridge 桌面客户端",
             "taglineInstall": "安装",
             "taglinePair": "配对",
             "taglineType": "输入",
@@ -263,11 +263,11 @@
             "heading": "为什么需要一个桌面客户端？",
             "card1Title": "原生应用，不是浏览器标签页",
             "card1Body": "ToothBrush 是 Tauri 2 桌面程序，不挑 Chromium 内核，也不赌 Web BLE 的支持运气，蓝牙链路直接跑在 Rust 里。",
-            "card2Body": "与 ToothPaste 接收器配对，通过 BLE 安全发送按键。",
+            "card2Body": "与 ToothBridge 接收器配对，通过 BLE 安全发送按键。",
             "card3Body": "抗量子身份配对与密钥交换，数据以 AES-256 加密；ATECC 版本上，经典密钥永不离开加密芯片。",
             "card4Body": "密钥保存在操作系统钥匙串中，本地脚本库用 Argon2 加密落盘。",
             "card5Body": "可选的全局键鼠捕获：无需聚焦窗口，直接把输入发往目标机（X11）。",
-            "card6Body": "经加密链路把文件发送到 ToothPaste 磁盘，目标机上看到的只是一块普通 U 盘。",
+            "card6Body": "经加密链路把文件发送到 ToothBridge 磁盘，目标机上看到的只是一块普通 U 盘。",
             "card7Body": "应用内即可通过 Web Serial 刷写固件，支持同样的 ESP32-S3 板卡。",
             "card8Body": "在目标机上，它就是一副普通的 USB 键盘和鼠标：无需驱动、无需安装、不留痕迹。",
             "card9Body": "内置 Duckyscript 编辑器：在本地加密库中编写、保存并运行脚本。",
@@ -276,10 +276,10 @@
         "lineage": {
             "title": "构建在 ToothPaste 之上",
             "originalMeta": "Brisk4t 出品 · 固件 / 硬件 / 协议",
-            "forkMeta": "本 fork · Tauri 2 桌面客户端",
+            "forkMeta": "本 fork · 固件 + ToothBrush 客户端",
             "forkLabel": "fork",
-            "attribution": "ToothBrush 构建在 Brisk4t 创建的 ToothPaste 之上，一个以硬件为信任根的 BLE 加密剪贴板。ESP32-S3 固件、硬件设计与加密协议均来自原项目，本仓库的贡献是原生桌面客户端。原版网页应用仍在 toothpasteapp.com 运行。",
-            "toothbrushRepo": "GitHub 上的 ToothBrush",
+            "attribution": "ToothBridge 构建在 Brisk4t 创建的 ToothPaste 之上，一个以硬件为信任根的 BLE 加密剪贴板。ESP32-S3 固件、硬件设计与加密协议源自原项目；本 fork 继续开发固件，并提供原生桌面客户端 ToothBrush。原版网页应用仍在 toothpasteapp.com 运行。",
+            "toothbrushRepo": "GitHub 上的 ToothBridge",
             "upstreamRepo": "ToothPaste（原项目）",
             "website": "toothpasteapp.com",
             "license": "遵循 AGPL-3.0，与原项目一致。",
@@ -298,7 +298,7 @@
     },
     "files": {
         "title": "文件",
-        "subtitle": "把图片、文档发送到 ToothPaste 磁盘。",
+        "subtitle": "把图片、文档发送到 ToothBridge 磁盘。",
         "drop": "拖入文件",
         "dropHint": "也可以选择文件或粘贴图片",
         "choose": "选择文件",
@@ -314,7 +314,7 @@
         "chunk": "分片大小",
         "selected": "已选择 {{count}} 个文件",
         "remove": "移除",
-        "notReady": "请先连接并验证 ToothPaste 设备。",
+        "notReady": "请先连接并验证 ToothBridge 设备。",
         "connectAction": "连接设备",
         "unsupported": "文件传输需要 0.11.0 或更新固件。",
         "refresh": "重试",
@@ -322,7 +322,7 @@
         "noStorage": "设备没有 PSRAM 缓冲区或剩余空间不足。",
         "sending": "发送中…",
         "storing": "正在写入目标机磁盘…",
-        "done": "传输完成。在目标机打开 ToothPaste 磁盘，文件在 UPLOADS 目录。",
+        "done": "传输完成。在目标机打开 ToothBridge 磁盘，文件在 UPLOADS 目录。",
         "error": "传输失败：{{message}}",
         "cleared": "已清空上传文件。",
         "clearFailed": "设备没有确认清空请求。",

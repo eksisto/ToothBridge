@@ -1,5 +1,5 @@
 /**
- * i18n/index.ts - i18next setup for ToothPaste
+ * i18n/index.ts - i18next setup for ToothBridge
  *
  * Language resolution order:
  *   1. User override persisted in localStorage ("toothpaste.language")

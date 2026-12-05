@@ -1,7 +1,7 @@
 # 文件传输
 
 文件传输的目标：在 ToothBrush 里拖入/粘贴/选择文件，经现有 AES-GCM BLE 通道传到
-ToothPaste，落到只读 MSC 卷的 `UPLOADS/` 目录，目标机打开磁盘即可取用。
+ToothBridge，落到只读 MSC 卷的 `UPLOADS/` 目录，目标机打开磁盘即可取用。
 
 > 状态：**断线复位、取消、256 KB / 1 MB 端到端已在 0.11.1 上板验收通过**（2026-11-26，
 > SuperMini + Linux，P0 修复后 6/6 项 PASS，吞吐 14.2 KiB/s）。
@@ -31,7 +31,7 @@ ESP32-S3
   ├─ END：校验 SHA → tud_disconnect() → 写 FAT16 UPLOADS/<name> → tud_connect()
   └─ 回 FILE_OK
   ▼
-目标机：ToothPaste 磁盘 / UPLOADS/<name>
+目标机：ToothBridge 磁盘 / UPLOADS/<name>
 ```
 
 - 写入期间 USB 复合设备会短暂断开，HID 键盘/鼠标也会消失几秒；BLE 连接不受影响。
@@ -47,7 +47,7 @@ ESP32-S3
   空闲 **2.17 MB**、总容量 **2.4 MB**。
 - 测试文件：256 KB 随机数据，源 SHA-256
   `2e43d21a3448f3fa522d55900abedb5f3f95412fb64451cfcba0afa2465c2f13`。
-- 目标机：文件出现在 ToothPaste 卷的 `UPLOADS/toothpaste_send_256k.bin`，
+- 目标机：文件出现在 ToothBridge 卷的 `UPLOADS/toothpaste_send_256k.bin`，
   大小 262144 B，SHA-256 与源文件一致。
 - USB：传输后重新枚举为 4 接口，HID `event-kbd`/`event-mouse`/consumer 恢复；
   BLE 连接保持；根目录兼容性测试文件完好；卷剩余约 1.8 MB。
@@ -131,7 +131,7 @@ tools/flash_supermini.sh --erase-storage --watch 600
 ```
 
 `--erase-storage` 会擦除 0x190000 起的 2.4 MB FAT 分区。**建议本次使用**：这样
-0.11.0 首次启动会重新格式化，写入 `TOOTHPASTE` 卷标、UTF-8 测试文件名和
+0.11.0 首次启动会重新格式化，写入 `TOOTHBRIDGE` 卷标、UTF-8 测试文件名和
 `UPLOADS/`。不擦除也能用，但旧卷标/旧 CP437 测试文件会保留。
 
 App：
@@ -153,7 +153,7 @@ npm run dev     # 或 npm run build
 2. 首次进入会请求 FILE_CAPS；显示容量、单文件上限、MTU/PHY/分片大小。
 3. 拖入、选择或 Ctrl/⌘+V 粘贴图片；点“发送到设备”。
 4. 进度先“发送中”，最后“正在写入目标机磁盘…”（USB 重新枚举）。
-5. 目标机打开 ToothPaste 磁盘 → `UPLOADS/` 取文件。
+5. 目标机打开 ToothBridge 磁盘 → `UPLOADS/` 取文件。
 6. “清空已上传文件”删除 `UPLOADS/` 下的内容；根目录测试文件不动。
 
 ## 测试计划

@@ -18,7 +18,7 @@
 | `sdkconfig.defaults.4mb_mbedtls_led10` | 4 MB | 软件 | GPIO 10 |
 | `sdkconfig.defaults.4mb_mbedtls_led48` | 4 MB | 软件 | GPIO 48 |
 
-Release 产物（`ToothPasteFirmware_*.bin`，命名如 `4MB_MBEDTLS_LED48`）与变体文件的对应关系按命名推断，发布流水线不在本仓库（见 [PROJECT_SUMMARY.md](../PROJECT_SUMMARY.md) 待确认节）。
+Release 产物（`ToothBridgeFirmware_*.bin`，命名如 `4MB_MBEDTLS_LED48`）与变体文件的对应关系按命名推断，发布流水线见 `.github/workflows/firmware-release.yml`。
 
 构建命令（以 4 MB LED48 变体为例）：
 

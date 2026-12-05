@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ToothPaste file-transfer probe (independent of the UI).
+ToothBridge file-transfer probe (independent of the UI).
 
 Reuses the identity and device public key saved by tools/ble_probe.py:
     ~/.config/toothpaste-ble-probe/identity.pem
@@ -13,7 +13,7 @@ Usage:
 
 It connects, authenticates, requests FILE_CAPS, sends a file through the
 existing encrypted protocol, waits for FILE_OK, then reads the file back from
-the mounted ToothPaste volume and compares SHA-256.
+the mounted ToothBridge volume and compares SHA-256.
 """
 
 import argparse
@@ -99,13 +99,13 @@ def parse_error(fd: bytes) -> tuple[int, int, str]:
 
 def find_mount() -> Path | None:
     # The auto-mount path is stable on this host; fall back to /proc/mounts.
-    candidate = Path("/media/linus/TOOTHPASTE")
+    candidate = Path("/media/linus/TOOTHBRIDGE")
     if (candidate / "UPLOADS").is_dir():
         return candidate
     try:
         for line in Path("/proc/mounts").read_text().splitlines():
             parts = line.split()
-            if len(parts) >= 2 and "TOOTHPASTE" in parts:
+            if len(parts) >= 2 and "TOOTHBRIDGE" in parts:
                 p = Path(parts[1].replace("\\040", " "))
                 if (p / "UPLOADS").is_dir():
                     return p
@@ -344,7 +344,7 @@ async def run(args) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="ToothPaste encrypted file-transfer probe")
+    ap = argparse.ArgumentParser(description="ToothBridge encrypted file-transfer probe")
     ap.add_argument("--address", default=None, help="BLE address (default: scan)")
     ap.add_argument("--file", default=None, help="file to send (default: random test file)")
     ap.add_argument("--size", type=int, default=256 * 1024, help="random test file size")

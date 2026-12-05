@@ -21,8 +21,8 @@ BUILD_DIR="$ROOT/firmware/build_supermini"
 IDF_EXPORT="${IDF_EXPORT:-/media/linus/本地磁盘/esp/esp-idf/export.sh}"
 export IDF_TOOLS_PATH="${IDF_TOOLS_PATH:-/media/linus/本地磁盘/esp/.espressif}"
 
-if [[ ! -f "$BUILD_DIR/ToothPaste.bin" ]]; then
-  echo "error: $BUILD_DIR/ToothPaste.bin not found; build first:" >&2
+if [[ ! -f "$BUILD_DIR/ToothBridge.bin" ]]; then
+  echo "error: $BUILD_DIR/ToothBridge.bin not found; build first:" >&2
   echo "  cd firmware && idf.py -B build_supermini -D SDKCONFIG=sdkconfig_supermini -D SDKCONFIG_DEFAULTS='sdkconfig.defaults;sdkconfig.defaults.4mb_mbedtls_led48;sdkconfig.defaults.4mb_mbedtls_led48_msc' build" >&2
   exit 1
 fi
@@ -91,8 +91,8 @@ while true; do
       sleep 12
       lsusb -d cafe:0001 -v 2>/dev/null | grep -E "bNumInterfaces|bInterfaceClass" || true
       echo
-      echo "Block devices with label TOOTHPASTE:"
-      lsblk -o NAME,LABEL,FSTYPE,SIZE,TRAN -p -n | grep -i toothpaste || true
+      echo "Block devices with label TOOTHBRIDGE:"
+      lsblk -o NAME,LABEL,FSTYPE,SIZE,TRAN -p -n | grep -i toothbridge || true
       echo
       echo "Next: tools/verify_msc.sh"
       exit 0

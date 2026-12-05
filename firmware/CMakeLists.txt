@@ -6,4 +6,4 @@ set(CMAKE_C_USE_RESPONSE_FILE_FOR_INCLUDES ON)
 set(CMAKE_CXX_USE_RESPONSE_FILE_FOR_INCLUDES ON)
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(ToothPaste)
+project(ToothBridge)

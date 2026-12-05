@@ -41,18 +41,18 @@ ESP32-S3 以 "hold BOOT + tap RESET" 进入 ROM 下载模式后，**没有任何
 
 | lsusb 看到的 | 含义 | 动作 |
 |---|---|---|
-| `cafe:0001`（本项目固件自定义 VID:PID，出处 `components/espHID/tudconfig.cpp`）+ TOOTHPASTE 卷 | 固件在运行 | 继续验证（`tools/verify_msc.sh`） |
+| `cafe:0001`（本项目固件自定义 VID:PID，出处 `components/espHID/tudconfig.cpp`）+ TOOTHBRIDGE 卷 | 固件在运行 | 继续验证（`tools/verify_msc.sh`） |
 | `Espressif USB JTAG/serial debug unit`（`303a:1001`，芯片固化身份） | **停在下载模式** | 立即请用户物理复位/拔插，不要软件复位 |
 | 两者都没有 | 没枚举出来 | 等几秒再查；仍没有则请用户检查线缆 |
 
-固件运行成功的进一步判据：`lsblk` 出现 `TOOTHPASTE` 卷（RO=1）；板子 BLE 广播 ToothPaste 服务 UUID（`components/ble/ble.h`）。
+固件运行成功的进一步判据：`lsblk` 出现 `TOOTHBRIDGE` 卷（RO=1）；板子 BLE 广播 ToothBridge 服务 UUID（`components/ble/ble.h`）。
 
 ## 其他实测经验
 
 - **刷机不破坏用户数据**：esptool 只写 bootloader / 分区表 / 应用三个区，NVS（配对）和 FAT 存储分区都不动。给用户讲清楚，减少顾虑。
 - **不要用 `idf.py monitor` 判断固件死活**：monitor 连接时主动复位目标，反而把芯片拉回下载模式打出 `waiting for download`；应用日志走 UART0（GPIO43/44），原生 USB 上没有控制台。
 - **烧录脚本里 `--before no_reset`**：芯片已在下载模式时无需再复位，`default_reset` 反而可能失败。
-- **单客户端 BLE 设备**：ToothPaste 固件同一时间只接受一个 BLE 连接，被占用时不广播。测试前先 `bluetoothctl info <addr>` 查连接状态；占用时可让 BlueZ 断开（App 侧会收到正常断开事件，之后可重连）。
+- **单客户端 BLE 设备**：ToothBridge 固件同一时间只接受一个 BLE 连接，被占用时不广播。测试前先 `bluetoothctl info <addr>` 查连接状态；占用时可让 BlueZ 断开（App 侧会收到正常断开事件，之后可重连）。
 - **等用户动作要挂后台**：按键/拔插没有精确时刻，用 `--watch`/轮询脚本后台等待，不要同步阻塞主流程。
 
 ## 自检清单

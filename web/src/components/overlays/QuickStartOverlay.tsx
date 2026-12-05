@@ -41,7 +41,7 @@ function buildStepsMap(t: (key: string) => string): Record<string, TourStep[]> {
         title: (
             <>
                 <div className="inline-flex items-center gap-1 mb-3">
-                    <img src={ToothPaste} alt="ToothPaste" className="h-12 w-12 mr-4" />
+                    <img src={ToothPaste} alt="ToothBrush" className="h-12 w-12 mr-4" />
                     <Typography type="h3" className="font-header">{t('quickStart.welcomeTitle')}</Typography>
                 </div>
             </>

@@ -48,14 +48,14 @@ uint8_t const desc_systemControl[] =
 const char *hid_string_descriptor[] = {
     // array of pointer to string descriptors
     (char[]){0x09, 0x04},     // 0: is supported language is English (0x0409)
-    "Brisk4t",                // 1: Manufacturer
-    "ToothPaste Receiver",    // 2: Product
-    "8008135",                // 3: Serials, should use chip ID
-    "ToothPaste Boot Keyboard",   // 4: HID
-    "ToothPaste Boot Mouse",      // 5: HID
-    "ToothPaste Generic Input",   // 6: HID
+    "ToothBridge",                // 1: Manufacturer
+    "ToothBridge Receiver",       // 2: Product
+    "8008135",                    // 3: Serials, should use chip ID
+    "ToothBridge Boot Keyboard",  // 4: HID
+    "ToothBridge Boot Mouse",     // 5: HID
+    "ToothBridge Generic Input",  // 6: HID
 #if CONFIG_TOOTHPASTE_MSC_SPIKE
-    "ToothPaste Storage",         // 7: MSC
+    "ToothBridge Storage",        // 7: MSC
 #endif
 };
 

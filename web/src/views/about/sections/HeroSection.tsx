@@ -164,7 +164,7 @@ export default function HeroSection() {
                     {/* CTA row */}
                     <div className="flex flex-wrap items-center gap-3 mt-5">
                         <a
-                            href="https://github.com/eksisto/ToothPaste"
+                            href="https://github.com/eksisto/ToothBridge"
                             target="_blank"
                             rel="noreferrer"
                             className="flex items-center gap-2.5 bg-primary hover:bg-primary/85 text-white font-header font-medium px-5 py-2.5 rounded-lg transition-colors"

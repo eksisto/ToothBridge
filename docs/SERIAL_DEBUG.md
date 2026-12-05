@@ -2,7 +2,7 @@
 
 ## 背景
 
-固件把原生 USB 占用为 HID 键盘（Brisk4t ToothPaste Receiver），日志不走 USB，板子本身不产生串口。调试输出在 UART0：ESP32-S3 默认 GPIO43 = TX，GPIO44 = RX，115200 8N1。用 USB 转串口适配器查看。
+固件把原生 USB 占用为 HID 键盘（ToothBridge Receiver），日志不走 USB，板子本身不产生串口。调试输出在 UART0：ESP32-S3 默认 GPIO43 = TX，GPIO44 = RX，115200 8N1。用 USB 转串口适配器查看。
 
 SuperMini 这类不带转串口芯片的板卡必须外接适配器；DevKitC 这类自带 CP2102/CH340 的板卡直接用板上串口，烧录和看日志共用一个口。
 
@@ -38,7 +38,7 @@ groups | grep dialout
 | CH9102 | `1a86:7522` | CH340 的后继型号 |
 | CP210x | `10c4:ea60` | Silicon Labs 转串口芯片 |
 | FT232 | `0403:6001` | FTDI 转串口芯片 |
-| 板子 | `cafe:0001` | 固件自定义的 VID:PID（定义在 `components/espHID/tudconfig.cpp`），含义是"在跑 ToothPaste 固件"，不是板子的硬件身份 |
+| 板子 | `cafe:0001` | 固件自定义的 VID:PID（定义在 `components/espHID/tudconfig.cpp`），含义是"在跑 ToothBridge 固件"，不是板子的硬件身份 |
 
 适配器换了芯片型号，编号和驱动会变，后面的步骤不变。要区分具体哪块板，看 `lsusb -v` 的 iSerialNumber 或 BLE MAC。
 
@@ -85,7 +85,7 @@ async def main():
     dev = await BleakScanner.find_device_by_filter(
         lambda d, ad: SERVICE_UUID in ad.service_uuids, timeout=10)
     if not dev:
-        print("未找到广播 ToothPaste 服务的设备（板子不在广播中？先拔插一次板子 USB）")
+        print("未找到广播 ToothBridge 服务的设备（板子不在广播中？先拔插一次板子 USB）")
         return
     async with BleakClient(dev) as client:
         print(f"已连接 {dev.address}，挂 4 秒")

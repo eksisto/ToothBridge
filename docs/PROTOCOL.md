@@ -164,7 +164,7 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
    每 8 片（或最后一片）回 FILE_ACK，App 以此做滑动窗口/背压。
 4. App 发 `fileEndPacket`；固件校验 SHA-256，断开 USB MSC、把整文件写入
    `UPLOADS/<name>`，再重新枚举 USB，回 FILE_OK。
-5. App 刷新 FILE_CAPS；目标机打开 ToothPaste 磁盘即可看到 `UPLOADS/` 下的文件。
+5. App 刷新 FILE_CAPS；目标机打开 ToothBridge 磁盘即可看到 `UPLOADS/` 下的文件。
 
 完整实现与限制见 [FILE_TRANSFER.md](FILE_TRANSFER.md)。
 

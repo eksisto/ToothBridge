@@ -48,19 +48,19 @@ jobs:
         run: |
           pip install esptool --quiet
           python -m esptool --chip esp32s3 merge_bin \
-            -o ToothPasteFirmware_${{ matrix.config }}.bin \
+            -o ToothBridgeFirmware_${{ matrix.config }}.bin \
             --flash_mode dio \
             --flash_freq 80m \
             --flash_size ${{ matrix.flash_size }} \
             0x0     firmware/build/bootloader/bootloader.bin \
             0x8000  firmware/build/partition_table/partition-table.bin \
-            0x10000 firmware/build/ToothPaste.bin
+            0x10000 firmware/build/ToothBridge.bin
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ToothPasteFirmware_${{ matrix.config }}
-          path: ToothPasteFirmware_${{ matrix.config }}.bin
+          name: ToothBridgeFirmware_${{ matrix.config }}
+          path: ToothBridgeFirmware_${{ matrix.config }}.bin
 
   release:
     name: Create GitHub Release

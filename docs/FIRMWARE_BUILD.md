@@ -84,7 +84,7 @@ idf.py -B build_supermini \
 
 首次编译要编完整个 IDF 和 Arduino 组件，耗时几分钟到十几分钟，取决于机器。构建成功后产物在 `build_supermini/`：
 
-- `ToothPaste.bin`：应用固件
+- `ToothBridge.bin`：应用固件
 - `bootloader/bootloader.bin`、`partition_table/partition-table.bin`：烧录时 idf.py 一并写入
 
 日志里的 `NOTICE: Processing 32 dependencies` 是组件管理器在核对依赖版本，不是错误。
@@ -149,7 +149,7 @@ esptool --chip esp32s3 -p <端口> -b 460800 \
   write_flash --flash_mode dio --flash_freq 80m --flash_size 4MB \
   0x0 bootloader/bootloader.bin \
   0x8000 partition_table/partition-table.bin \
-  0x10000 ToothPaste.bin
+  0x10000 ToothBridge.bin
 ```
 
 ## 烧完怎么确认
@@ -167,10 +167,10 @@ esptool --chip esp32s3 -p <端口> -b 460800 \
 
 ```bash
 lsusb | grep -i cafe
-# 应出现 Brisk4t ToothPaste Receiver。cafe:0001 是固件自定义的 USB 身份，
+# 应出现 ToothBridge Receiver。cafe:0001 是固件自定义的 USB 身份，
 # 来自 TinyUSB 描述符，与板卡硬件无关，换固件就可能变。
 ls /dev/hidraw*      # 应出现若干 hidraw 设备（HID 键盘功能）
-grep TOOTHPASTE /proc/mounts   # U 盘应挂载，选项含 ro（固件以只读方式暴露 MSC 卷）
+grep TOOTHBRIDGE /proc/mounts   # U 盘应挂载，选项含 ro（固件以只读方式暴露 MSC 卷）
 ```
 
 首次开机时，mscSpike 组件会把 storage 分区格式化为 FAT（来源 `partitions_4mb_storage.csv` 头部注释），之后插到电脑上才会出现这个 U 盘。

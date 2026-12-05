@@ -48,7 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     if found == 0 {
-        println!("no ToothPaste devices found (device powered on and advertising?)");
+        println!("no ToothBridge devices found (device powered on and advertising?)");
     }
     Ok(())
 }

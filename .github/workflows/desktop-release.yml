@@ -46,6 +46,6 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'ToothBrush ${{ github.ref_name }}'
-          releaseBody: 'ToothPaste 桌面客户端 ToothBrush 的 Linux 安装包（deb / rpm）。'
+          releaseBody: 'ToothBridge 桌面客户端 ToothBrush 的 Linux 安装包（deb / rpm）。'
           releaseDraft: false
           prerelease: false

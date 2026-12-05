@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Crypto policy guard for ToothPaste (PQC_PLAN.md, batch 0).
+"""Crypto policy guard for ToothBridge (PQC_PLAN.md, batch 0).
 
 Fails when first-party code introduces MD5, SHA-1, or RSA keys shorter than
 2048 bits. Existing uses that predate the policy are grandfathered in
@@ -207,7 +207,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if not (ROOT / "shared").is_dir():
-        print(f"error: {ROOT} does not look like the ToothPaste repository", file=sys.stderr)
+        print(f"error: {ROOT} does not look like the ToothBridge repository", file=sys.stderr)
         return 2
 
     allowlist = load_allowlist()

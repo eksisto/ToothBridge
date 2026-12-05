@@ -148,9 +148,9 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
         characteristics.insert(ch.uuid, ch);
     }
     if !characteristics.contains_key(&MAC_CHARACTERISTIC_UUID) {
-        // Not a ToothPaste device after all
+        // Not a ToothBridge device after all
         let _ = peripheral.disconnect().await;
-        return Err("ToothPaste service/characteristics not found on device".into());
+        return Err("ToothBridge service/characteristics not found on device".into());
     }
 
     // btleplug (0.11) does not expose MTU negotiation: BlueZ requests the

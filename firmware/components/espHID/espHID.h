@@ -3,8 +3,8 @@
 
 // #define CFG_TUD_CDC        
 // #define CONFIG_TINYUSB_CDC_ENABLED
-#define USB_MANUFACTURER   "Brisk4t"
-#define USB_PRODUCT        "ToothPaste Receiver"
+#define USB_MANUFACTURER   "ToothBridge"
+#define USB_PRODUCT        "ToothBridge Receiver"
 #define USB_SERIAL         "" // Empty string for MAC adddress
 
 #define SLOWMODE_DELAY_MS 5

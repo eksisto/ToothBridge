@@ -74,7 +74,7 @@
         "offlineTitle": "No device connected",
         "fixLink": "Follow the banner above to finish pairing or verification, then type here.",
         "offlineBody": "Bring up the encrypted link first and this window becomes a wireless keyboard: every key you press here appears on the target host.",
-        "offlineStep1": "Click Connect and pick your ToothPaste",
+        "offlineStep1": "Click Connect and pick your ToothBridge",
         "offlineStep2": "On first use, paste the pairing code the device types out",
         "offlineStep3": "Once the link is ready, come back and type",
         "connectAction": "Connect device",
@@ -92,7 +92,7 @@
         "setPasswordAndContinue": "Set Password and Continue",
         "orWithoutPassword": "Or continue without a password:",
         "usePasswordless": "Use Passwordless Mode",
-        "passwordlessNote": "Passwordless mode is faster, but doesn't encrypt data on this device. Your data is still End-to-End encrypted when communicating with ToothPaste.",
+        "passwordlessNote": "Passwordless mode is faster, but doesn't encrypt data on this device. Your data is still End-to-End encrypted when communicating with ToothBridge.",
         "unlockTitle": "Unlock ToothBrush",
         "enterPassword": "Your data is encrypted with a password. Enter it to continue.",
         "passwordLabel": "Password",
@@ -111,7 +111,7 @@
     },
     "devicePicker": {
         "title": "Select a device",
-        "defaultName": "ToothPaste device",
+        "defaultName": "ToothBridge device",
         "cancel": "Cancel"
     },
     "ecdh": {
@@ -122,9 +122,9 @@
         "mismatch": "Pairing code mismatch — it does not match this device's identity. Long-press the device button for 10 seconds and use the code it types out.",
         "rejected": "The device didn't accept this pairing code. Make sure it is in pairing mode: hold its button for 10 seconds until the LED starts blinking.",
         "capsLock": "Caps Lock is enabled — pairing still works (the code is corrected automatically), but turning it off before the device types its code is more reliable.",
-        "howToTitle": "How to Pair your ToothPaste Device:",
+        "howToTitle": "How to Pair your ToothBridge Device:",
         "step1": "1. Click the Pairing Code input above to highlight it.",
-        "step2": "2. Hold the Button on your ToothPaste for 10 seconds until the LED starts blinking.",
+        "step2": "2. Hold the Button on your ToothBridge for 10 seconds until the LED starts blinking.",
         "step3": "The device will type the pairing code into the box; wait for it to finish and pairing completes."
     },
     "update": {
@@ -151,8 +151,8 @@
         "enterBootMode": "Enter flash mode",
         "noBoardSelected": "No board selected",
         "errorTitle": "Update failed",
-        "pairingInstructions": "Hold the BOOT button on your ToothPaste while plugging it into a USB port to enter flash mode. Then click Connect device and pick it from the list.",
-        "success": "Firmware written. Unplug and replug your ToothPaste to start using it."
+        "pairingInstructions": "Hold the BOOT button on your ToothBridge while plugging it into a USB port to enter flash mode. Then click Connect device and pick it from the list.",
+        "success": "Firmware written. Unplug and replug your ToothBridge to start using it."
     },
     "editor": {
         "editScript": "Edit Script",
@@ -225,7 +225,7 @@
         "navMenuTitle": "Navigation Menu",
         "navMenuDesc": "Toggle the menu to switch between Live Capture, Bulk Send, and other features.",
         "connectTitle": "Connect Button",
-        "connectDesc1": "Click to connect to a ToothPaste device via BLE.",
+        "connectDesc1": "Click to connect to a ToothBridge device via BLE.",
         "connectDescColors": "Different border colors indicate connection status:",
         "colorGreen": "Green",
         "colorOrange": "Orange",
@@ -250,7 +250,7 @@
     },
     "about": {
         "hero": {
-            "eyebrow": "Desktop client for ToothPaste",
+            "eyebrow": "Desktop client for ToothBridge",
             "taglineInstall": "Install.",
             "taglinePair": "Pair.",
             "taglineType": "Type.",
@@ -264,11 +264,11 @@
             "heading": "Why a desktop client?",
             "card1Title": "Native, not a browser tab",
             "card1Body": "ToothBrush is a Tauri 2 desktop app. No Chromium requirement, no Web BLE support lottery. The link runs through Rust.",
-            "card2Body": "Pairs with your ToothPaste receiver and sends keystrokes securely over BLE.",
+            "card2Body": "Pairs with your ToothBridge receiver and sends keystrokes securely over BLE.",
             "card3Body": "Quantum-resistant identity pairing and key exchange; data is protected with AES-256. On the ATECC build, classic keys never leave the crypto chip.",
             "card4Body": "Secrets live in your OS keyring, and the local script library is encrypted at rest with Argon2.",
             "card5Body": "Optional system-wide capture: keep typing into the target without focusing the app window (X11).",
-            "card6Body": "Send files to the ToothPaste disk over the encrypted link. The target just sees a USB drive.",
+            "card6Body": "Send files to the ToothBridge disk over the encrypted link. The target just sees a USB drive.",
             "card7Body": "Flash new firmware in-app over Web Serial, on the same ESP32-S3 boards.",
             "card8Body": "On the target, it's a plain USB keyboard and mouse. No drivers, no installs, no trace.",
             "card9Body": "A Duckyscript editor is built in: write, store and run payloads from the encrypted local library.",
@@ -277,10 +277,10 @@
         "lineage": {
             "title": "Built on ToothPaste",
             "originalMeta": "by Brisk4t · firmware, hardware, protocol",
-            "forkMeta": "this fork · Tauri 2 desktop client",
+            "forkMeta": "this fork · firmware + ToothBrush client",
             "forkLabel": "fork",
-            "attribution": "ToothBrush builds on ToothPaste, the hardware-backed BLE clipboard created by Brisk4t. The ESP32-S3 firmware, the hardware design and the encrypted protocol all come from the original project; this fork contributes the native desktop client. The original web app still lives at toothpasteapp.com.",
-            "toothbrushRepo": "ToothBrush on GitHub",
+            "attribution": "ToothBridge builds on ToothPaste, the hardware-backed BLE clipboard created by Brisk4t. The ESP32-S3 firmware, the hardware design and the encrypted protocol started as the original project; this fork continues the firmware and ships ToothBrush, the native desktop client. The original web app still lives at toothpasteapp.com.",
+            "toothbrushRepo": "ToothBridge on GitHub",
             "upstreamRepo": "ToothPaste (original)",
             "website": "toothpasteapp.com",
             "license": "Licensed AGPL-3.0, like the original.",
@@ -299,7 +299,7 @@
     },
     "files": {
         "title": "Files",
-        "subtitle": "Send images and documents to the ToothPaste disk.",
+        "subtitle": "Send images and documents to the ToothBridge disk.",
         "drop": "Drop files here",
         "dropHint": "or choose files / paste an image",
         "choose": "Choose files",
@@ -315,7 +315,7 @@
         "chunk": "Chunk size",
         "selected": "{{count}} file(s) selected",
         "remove": "Remove",
-        "notReady": "Connect and verify a ToothPaste device first.",
+        "notReady": "Connect and verify a ToothBridge device first.",
         "connectAction": "Connect device",
         "unsupported": "File transfer needs firmware 0.11.0 or newer.",
         "refresh": "Refresh",
@@ -323,7 +323,7 @@
         "noStorage": "The device has no PSRAM staging buffer or free space.",
         "sending": "Sending…",
         "storing": "Writing to the target disk…",
-        "done": "Transfer complete. Open the ToothPaste disk on the target machine; files are under UPLOADS.",
+        "done": "Transfer complete. Open the ToothBridge disk on the target machine; files are under UPLOADS.",
         "error": "Transfer failed: {{message}}",
         "cleared": "Uploaded files cleared.",
         "clearFailed": "The device did not confirm the clear request.",

@@ -1,10 +1,10 @@
-# ToothPaste
+# ToothBridge
 
 > For build variants, Kconfig options, logging modes, and LED states, see [docs/FIRMWARE.md](../docs/FIRMWARE.md) (in Chinese).
 
 # What does it take to make one?
 
-In the interest of keeping the concept simple, a ToothPaste Receiver (I'm thinking of a more fun name) is **just** an ESP32-S3. The custom pcb only reduces the form-factor to a more dongle-y shape for convenience. 
+In the interest of keeping the concept simple, a ToothBridge Receiver (I'm thinking of a more fun name) is **just** an ESP32-S3. The custom pcb only reduces the form-factor to a more dongle-y shape for convenience.
 
 It has the bare minimum needed to get USB-C working in device mode and is probably not up to spec.
 
@@ -14,7 +14,7 @@ It has the bare minimum needed to get USB-C working in device mode and is probab
 ### Here's a no-nonsense BOM in case you were wondering what that chickenscratch handwriting actually says:
 
 
-- ESP32-S3-WROOM-1 / 1U *x1* (The specs dont matter **too** much as long as you can fit the ~1MB firmware image in flash, the [datasheet](https://documentation.espressif.com/esp32-s3-wroom-1_wroom-1u_datasheet_en.pdf) goes over the version differences well) 
+- ESP32-S3-WROOM-1 / 1U *x1* (The specs dont matter **too** much as long as you can fit the ~1MB firmware image in flash, the [datasheet](https://documentation.espressif.com/esp32-s3-wroom-1_wroom-1u_datasheet_en.pdf) goes over the version differences well)
 **If you get the 1U you will need a 50Ω antenna for the best performance.**
 - Some kind of SMD button *x1*
 - 3.3v linear voltage regulator *x1*
@@ -22,16 +22,16 @@ It has the bare minimum needed to get USB-C working in device mode and is probab
 - 5.1k resistor *x1* (0805 size for this version of the PCB)
 - 22uf capacitor *x1*
 - 0.1uf capacitor *x1*
-- 3D Printed ToothPaste Case
-- A ToothPaste PCB (you could always hand wire one on a perfboard, although you'll need your own case)
+- 3D Printed ToothBridge Case
+- A ToothBridge PCB (you could always hand wire one on a perfboard, although you'll need your own case)
 
-Other than the frustration of hand-soldering SMD components while shaking like an alcoholic in withdrawal, assembling a ToothPaste is relatively straightforward.
+Other than the frustration of hand-soldering SMD components while shaking like an alcoholic in withdrawal, assembling a ToothBridge is relatively straightforward.
 
 ### My desk is not this clean, for illustration purposes only...
 ![ToothPaste_Build](images/ToothPaste_BOM.jpg)
 
 
-### Voila! - A Completed ToothPaste (My Personal ToothPaste Actually)
+### Voila! - A Completed ToothBridge (My Personal ToothBridge Actually)
 ![ToothPaste_Build](images/ToothPaste_Finished.jpg)
 
 
@@ -39,14 +39,14 @@ Other than the frustration of hand-soldering SMD components while shaking like a
 
 # Generating nanopb packet files
 
-For consistency and readability ToothPaste uses Protobuf packets. These are generated for embedded devices using [Nanopb](https://github.com/nanopb/nanopb).
+For consistency and readability ToothBridge uses Protobuf packets. These are generated for embedded devices using [Nanopb](https://github.com/nanopb/nanopb).
 
 The JS frontend files can be generated with the standard protobufJS package.
 
 ## Setup
 
-1. Install Protoc 
-2. Install nanopb 
+1. Install Protoc
+2. Install nanopb
 3. Run ```"protoc -I. --nanopb_out=${workspaceFolder}/components/toothPacket toothpacket.proto```  [from the shared ```./shared``` folder](#note-on-the-generate-command)
 
 
@@ -54,7 +54,7 @@ The JS frontend files can be generated with the standard protobufJS package.
 
 
 #### Note on the generate command
-It seems like the nanopb generation command cannot specify the location of the .options file that compiles into static sized arrays rather than iterators so the command must be run from within 
+It seems like the nanopb generation command cannot specify the location of the .options file that compiles into static sized arrays rather than iterators so the command must be run from within
 that folder.
 
 I haven't had a chance to look into it and its just an aesthetic thing so idc too much but someday I'll figure that out.

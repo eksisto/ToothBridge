@@ -29,10 +29,10 @@ export interface Transport {
 
     // Web: opens the browser's device picker and resolves with 0 or 1 device.
     // Tauri: runs a scan for `timeoutMs` and resolves with every device
-    // advertising the ToothPaste service found in that window.
+    // advertising the ToothBridge service found in that window.
     scan(serviceUUID: string, timeoutMs?: number): Promise<DiscoveredDevice[]>;
 
-    // Connect, discover the ToothPaste service/characteristics and read the MAC
+    // Connect, discover the ToothBridge service/characteristics and read the MAC
     // characteristic. Throws on failure.
     connect(id: DeviceId): Promise<ConnectedDevice>;
 

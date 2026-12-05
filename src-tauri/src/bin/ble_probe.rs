@@ -44,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    let peripheral = peripheral.ok_or("no ToothPaste device found")?;
+    let peripheral = peripheral.ok_or("no ToothBridge device found")?;
     println!("device: {:?}", peripheral.properties().await.ok().flatten().and_then(|p| p.local_name));
 
     peripheral.connect().await?;

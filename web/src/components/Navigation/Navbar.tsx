@@ -580,7 +580,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
             <div className="relative flex justify-between h-14 items-stretch px-5">
                 {/* Left: Logo */}
                 <div className="flex items-center gap-2.5 cursor-pointer select-none" onClick={() => setIsOpen(false)}>
-                    <img src={ToothPaste} alt="ToothPaste" className="h-8 w-8" />
+                    <img src={ToothPaste} alt="ToothBrush" className="h-8 w-8" />
                     <span className="hidden md:block font-display font-semibold text-[17px] tracking-[0.02em] text-text">
                         ToothBrush
                     </span>

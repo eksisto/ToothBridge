@@ -316,7 +316,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     const packet = await packetQueue.dequeue();
                     if (packet === null) break;
 
-                    // Each packet is a ToothPaste DataPacket object with encryptedData component
+                    // Each packet is a ToothBridge DataPacket object with encryptedData component
                     await tp.write(
                         PACKET_CHARACTERISTIC_UUID,
                         toBinary(ToothPacketPB.DataPacketSchema, packet)

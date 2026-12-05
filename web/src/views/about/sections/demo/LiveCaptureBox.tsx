@@ -185,7 +185,7 @@ export default function LiveCaptureBox({ value, onValueChange, onCursorDelta, on
                         isFocused={isFocused}
                         setIsFocused={setIsFocused}
                         status={SIMULATED_STATUS}
-                        deviceName="ToothPaste V2"
+                        deviceName="ToothBridge V2"
                         minHeightClassName="min-h-0"
                         showStatusReadout={false}
                         compactTools

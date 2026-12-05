@@ -594,11 +594,11 @@ CONFIG_PARTITION_TABLE_MD5=y
 # end of Partition Table
 
 #
-# ToothPaste
+# ToothBridge
 #
 # CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO is not set
 CONFIG_TOOTHPASTE_RGB_LED_PIN=12
-# end of ToothPaste
+# end of ToothBridge
 
 #
 # Arduino Configuration

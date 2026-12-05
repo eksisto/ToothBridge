@@ -15,16 +15,16 @@ import { mkdir, rm, writeFile, access } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const REPO = "Brisk4t/ToothPaste";
-const ASSET_PREFIX = "ToothPasteFirmware_";
+const REPO = "eksisto/ToothBridge";
+const ASSET_PREFIX = "ToothBridgeFirmware_";
 
 const firmwareDir = join(dirname(fileURLToPath(import.meta.url)), "..", "public", "firmware");
 const manifestPath = join(firmwareDir, "manifest.json");
 
-const headers = { Accept: "application/vnd.github+json", "User-Agent": "toothpaste-web-build" };
+const headers = { Accept: "application/vnd.github+json", "User-Agent": "toothbridge-web-build" };
 if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
 
-// "ToothPasteFirmware_4MB_MBEDTLS_LED10.bin" -> "4MB MBEDTLS LED10"
+// "ToothBridgeFirmware_4MB_MBEDTLS_LED10.bin" -> "4MB MBEDTLS LED10"
 function labelFor(name) {
     return name.slice(ASSET_PREFIX.length).replace(/\.bin$/, "").replaceAll("_", " ");
 }

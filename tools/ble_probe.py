@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ToothPaste 板侧自检探针(独立于手机/网页,直接扮演 BLE 发射端)
+ToothBridge 板侧自检探针(独立于手机/网页,直接扮演 BLE 发射端)
 
 用途:验证 板子固件整条链路 —— BLE 写入 → protobuf 解析 → ECDH 认证 →
 HKDF 会话密钥派生 → AES-256-GCM 解密 → USB HID 键盘/消费控制输出。
@@ -14,7 +14,7 @@ HKDF 会话密钥派生 → AES-256-GCM 解密 → USB HID 键盘/消费控制�
     python3 tools/ble_probe.py
 
     # 首次对某块新板子使用(需要配对):
-    #   1. 手机 ToothPaste 网页断开(板子单客户端)
+    #   1. 手机 ToothBridge 网页断开(板子单客户端)
     #   2. 新开终端运行(并保持该终端聚焦,别点其他窗口):
     #        rm -f /tmp/toothpaste_pubkey.txt && cat > /tmp/toothpaste_pubkey.txt
     #   3. 运行本脚本,长按板子 BOOT 键 10 秒进入配对模式;
@@ -1316,7 +1316,7 @@ async def run(args) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description="ToothPaste 板侧自检探针(详见脚本头部文档)",
+        description="ToothBridge 板侧自检探针(详见脚本头部文档)",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     ap.add_argument("--address", default=None,
                     help="板子蓝牙地址(不给则按服务 UUID/名称扫描)")

@@ -4,7 +4,7 @@
 
 ## 项目定位
 
-ToothPaste 是一个硬件级 BLE 剪贴板，解决「在不装任何软件的设备上输入密码」的问题。用户在 ToothBrush 客户端（本仓库的 Tauri 桌面应用）里打字或控制鼠标，输入经 BLE 传给一个 ESP32-S3 小设备，设备再以 USB 键盘 + 鼠标的身份把内容「敲」进目标主机。BIOS、物理隔离（air-gapped）系统、公用电脑等只有键盘可用的场景都能用。
+ToothBridge 是一个硬件级 BLE 剪贴板，解决「在不装任何软件的设备上输入密码」的问题。它是 Brisk4t 的 ToothPaste 的大幅修改分支；本仓库继续开发 ESP32-S3 固件，并提供 ToothBrush 桌面客户端。用户在 ToothBrush 客户端（本仓库的 Tauri 桌面应用）里打字或控制鼠标，输入经 BLE 传给一个 ESP32-S3 小设备，设备再以 USB 键盘 + 鼠标的身份把内容「敲」进目标主机。BIOS、物理隔离（air-gapped）系统、公用电脑等只有键盘可用的场景都能用。
 
 数据全程用 AES-256-GCM 加密。密钥经 ECDH（P-256）与带外公钥交换协商，公钥不经 BLE 明文传输。V2.0 硬件把 ECDH 私钥放进 ATECC608B 安全芯片，私钥不落 ESP32 flash。
 

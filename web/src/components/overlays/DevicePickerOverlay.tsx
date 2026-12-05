@@ -1,4 +1,4 @@
-// Desktop-only device picker: when the native scan finds several ToothPaste
+// Desktop-only device picker: when the native scan finds several ToothBridge
 // devices the user picks one here (the web host uses the browser's own picker,
 // so this overlay never shows there).
 

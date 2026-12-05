@@ -303,7 +303,7 @@ static bool writePattern(const char* path, size_t len)
 static void createTestFiles()
 {
   static const char readme[] =
-      "ToothPaste MSC spike\r\n"
+      "ToothBridge MSC spike\r\n"
       "====================\r\n"
       "\r\n"
       "This disk is a read-only test volume exposed by an ESP32-S3.\r\n"
@@ -317,7 +317,7 @@ static void createTestFiles()
       "\r\n";
 
   // FatFS label syntax is "<drive>:<label>", not a path.
-  FRESULT lr = f_setlabel("0:TOOTHPASTE");
+  FRESULT lr = f_setlabel("0:TOOTHBRIDGE");
   if (lr != FR_OK) {
     ESP_LOGW(TAG, "f_setlabel failed: %d", (int)lr);
   }

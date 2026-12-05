@@ -1,7 +1,7 @@
 [package]
 name = "toothbrush"
 version = "0.1.0"
-description = "ToothPaste desktop client"
+description = "ToothBrush desktop client for ToothBridge"
 license = "AGPL-3.0-only"
 edition = "2021"
 default-run = "toothbrush"

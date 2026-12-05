@@ -14,8 +14,8 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.ico', 'ToothPaste.png', 'ToothPaste.svg', 'ToothPaste.glb', 'ToothPaste_GLB.glb'],
       manifest: {
-        name: 'ToothPaste Copy-Paste Web Application',
-        short_name: 'ToothPaste App',
+        name: 'ToothBridge Copy-Paste Web Application',
+        short_name: 'ToothBridge App',
         description: 'Wireless clipboard synchronization via Bluetooth Low Energy',
         theme_color: '#000000',
         background_color: '#ffffff',
