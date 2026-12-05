@@ -4,7 +4,7 @@
 
 #include "esp_random.h"
 extern "C" {
-#include "kem.h"
+#include "mlkem768/kem.h"
 }
 
 namespace {
