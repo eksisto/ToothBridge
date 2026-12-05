@@ -17,8 +17,11 @@
 | 数据写入 | `6856e119-2c7b-455a-bf42-cf7ddd2c5907` | 发射端 → 板子，write-without-response，载荷为 `DataPacket` |
 | 响应通知 | `6856e119-2c7b-455a-bf42-cf7ddd2c5908` | 板子 → 发射端，notify，载荷为 `ResponsePacket` |
 | MAC 读取 | `19b10002-e8f2-537e-4f6c-d104768a1214` | 返回真实 MAC。Web BLE 对 MAC 做混淆，本地存储键需要真实 MAC |
+| 身份分片 0–12 | `19b10003` … `19b1000f`（后缀同服务） | suite 2 只读身份包，每片 160 B（固件 ≥ 0.15.0） |
 
 UUID 在固件 `ble.h` 与网页 `BLEContext.tsx` 各定义一份，必须同步。
+
+身份分片是**只读**特征值，按 0–12 拼接后是 `IdentityPackage`（见「Suite 2」）。单特征值上限 512 B，身份包约 1964 B；选 160 B 是为了让常见的低 MTU（185/256）主机一次读响应就能取完一片，不依赖 Read Blob。旧固件没有这些特征值，发射端读不到就回退到 v1/v2 配对。
 
 ## 密钥协商
 
@@ -34,6 +37,8 @@ UUID 在固件 `ble.h` 与网页 `BLEContext.tsx` 各定义一份，必须同步
 
 **配对标签（固件 ≥ 0.14.0）**：标签是 `SHA-256(base64(对端未压缩公钥))` 的前 16 字节，转成 32 个小写十六进制字符。0.13.0 及更早使用 48 位旧标签，升级后旧登记无法换算，固件会丢弃整张配对表，发射端必须重新配对。`ResponsePacket.caps` 的 `PAIRING_LABEL_SHA256` 位表示设备使用新标签，发射端据此区分「从未配对」和「旧配对已失效」。
 
+**Suite 2 配对（固件 ≥ 0.15.0）**：新配对不再生成或传输 P-256 公钥。板子把 ML-DSA-65 身份包放在只读身份分片里，经 HID 只打出 `base64(SHA-256(身份包))` 的 44 字符承诺值。发射端读分片、自己算哈希、与用户输入的承诺值比对（Caps Lock 导致的大小写翻转仍做反转重试），一致后生成自己的 ML-DSA-65 身份并开始 suite 2 握手。身份包格式与握手见「Suite 2 纯 PQC 身份」。旧发射端仍可按上面的 P-256 流程连接 0.15.0 之前的登记，但 0.15.0 起不再接受 v1/v2 **新配对**。
+
 ### 重连（已配对）
 
 1. 网页端从本地存储读出 SelfPublicKey，原样作为 AUTH 包发送。
@@ -41,11 +46,13 @@ UUID 在固件 `ble.h` 与网页 `BLEContext.tsx` 各定义一份，必须同步
 3. 固件经 CHALLENGE 通知下发 32 字节随机盐——**每次连接都重新生成**。
 4. 双方各自派生会话密钥，之后正常收发。
 
+**Suite 2 重连（固件 ≥ 0.15.0）**：AUTH 的 `cryptoSuite=2`，`encryptedData` 是 32 个小写十六进制字符的身份标签（`SHA-256(身份包)` 前 16 字节），不是 base64 公钥。固件查 `SlotManager`，未命中回 PEER_UNKNOWN；命中后发 CHALLENGE，随后走「Suite 2」的签名握手。发射端不发送静态公钥；完整 ML-DSA 身份包在 `CLIENT_IDENTITY` 里，固件用 AUTH 标签校验它。
+
 ### 连接验证（VERIFY/PONG，固件 ≥ 0.10.0）
 
 派生出会话密钥不等于双方派生出**同一个**密钥。公钥粘错、NVS 损坏都会让两侧各算各的，之后所有加密包在板子上 GCM 认证失败。连接验证在握手时刻暴露这种不一致：
 
-1. 发射端收到 CHALLENGE（或 PEER_KNOWN）后派生密钥，随即发一个加密 VERIFY 包，载荷为 16 字节随机 nonce（`VerifyPacket`，oneof 分支 8）。
+1. 发射端收到 CHALLENGE（或 PEER_KNOWN）后派生密钥，随即发一个加密 VERIFY 包，载荷为 16 字节随机 nonce（`VerifyPacket`，oneof 分支 8）。v2 与 suite 2 还会携带 32 字节 `transcriptHash`，板子比对自身算出的 transcript 后才回 PONG。
 2. 板子解密成功则回 PONG 通知，nonce 原样放在 `challengeData` 回传。回传不加密：板子能解开 VERIFY 已证明两侧密钥一致，明文回传不减少证明力。
 3. 发射端 3 秒内收到 nonce 一致的 PONG 才把连接置为可用（ready）。超时或收到 DECRYPT_FAILED 都判定密钥不匹配，界面引导重新配对。
 4. 固件版本低于 0.10.0 时发射端不发 VERIFY，收到 CHALLENGE 直接可用（旧行为）。
@@ -83,6 +90,11 @@ VERIFY 包很小：明文约 22 字节，加密后连 DataPacket 外层约 60 �
 `packetNumber`/`totalPackets` 只在 HANDSHAKE_PACKET 上有语义。分片重组以
 `HandshakePacket.fragIndex/fragCount` 为准，外层字段是给抓包和旧实现看的提示，
 两者不一致时按内层处理。
+
+suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `HandshakePacket`，
+`dataLen` 等于序列化长度，`iv`/`tag` 为空，`cryptoSuite=2`。此时还没有共享密钥，
+消息由 CHALLENGE 盐和 ML-DSA 签名保护；板子发出的明文分片放在
+`ResponsePacket.handshakeData` 里。
 
 固件优先协商 ATT MTU 517，此时整个 DataPacket 上限约 514 字节，接收缓冲
 `BLE_MAX_RAW_PACKET` 为 600 字节（`ble.h`）。中心设备只支持 MTU 256 时，发射端
@@ -158,7 +170,7 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 
 ## 握手分片传输（固件 ≥ 0.12.0）
 
-这一层把任意长度的握手消息切成有上限的分片，接收端在单连接内重组。0.12.0 只实现传输（重组后记日志丢弃）；0.13.0 起 KEM_PUB / KEM_CT 通过它完成 v2 混合握手。
+这一层把任意长度的握手消息切成有上限的分片，接收端在单连接内重组。0.12.0 只实现传输（重组后记日志丢弃）；0.13.0 起 KEM_PUB / KEM_CT 通过它完成 v2 混合握手；0.15.0 起 suite 2 的五个握手消息也走这里，但**明文**承载（尚未有共享密钥，消息由签名和 salt 保护，见「Suite 2」）。
 
 ### 线格式
 
@@ -178,7 +190,7 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| type | uint32 | 消息类型。1 = KEM_PUB（板子 → 发射端），2 = KEM_CT（发射端 → 板子）。0 保留。传输层只校验 ≤ 255，0 与未知类型在重组完成后由消费方丢弃 |
+| type | uint32 | 消息类型。1 = KEM_PUB（板子 → 发射端），2 = KEM_CT（发射端 → 板子），3 = CLIENT_IDENTITY（suite 2，发射端 → 板子），4 = BOARD_SIG（suite 2，板子 → 发射端），5 = CLIENT_SIG（suite 2，发射端 → 板子）。0 保留。传输层只校验 ≤ 255，0 与未知类型在重组完成后由消费方丢弃 |
 | fragIndex | uint32 | 0 基分片序号 |
 | fragCount | uint32 | 分片总数，同一条消息的所有分片重复该值 |
 | data | bytes | 分片载荷，≤ 430 B |
@@ -210,8 +222,9 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 | 0 | HANDSHAKE_FRAGMENT | 接收端支持 `HANDSHAKE_PACKET` 分片传输（0.12.0 起） |
 | 1 | HANDSHAKE_V2 | 支持 v2 混合密钥交换握手（0.13.0 软件加密构建起置位；ATECC 构建不置位） |
 | 2 | PAIRING_LABEL_SHA256 | 配对标签为 SHA-256 截断 128 位（0.14.0 起，两种加密构建都置位）。置位表示旧配对登记已失效，发射端应提示重新配对 |
-| 3–7 | — | 保留给握手流程 |
-| 8–15 | SUITE_* | 套件支持位：位 8 = suite 1（hybrid-mlkem768），位 9 = suite 2，依此类推 |
+| 3 | PQC_IDENTITY | 支持 suite 2：ML-DSA-65 身份签名 + ML-KEM-1024（0.15.0 起，两种加密构建都置位） |
+| 4–7 | — | 保留给握手流程 |
+| 8–15 | SUITE_* | 套件支持位：位 8 = suite 1（hybrid-mlkem768），位 9 = suite 2（pqc-mlkem1024-mldsa65），依此类推 |
 | 16–31 | — | 未来扩展 |
 
 套件支持位与 `cryptoSuite` 数值的对应关系：`caps & (1 << (7 + suite))`，suite 取 1–8。
@@ -226,8 +239,9 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 |---|---|---|
 | 0 | legacy | P-256 ECDH 派生会话密钥 + AES-256-GCM |
 | 1 | hybrid-mlkem768 | v2 混合握手；0.13.0 软件加密构建实现。AUTH 上表示“请求 v2” |
+| 2 | pqc-mlkem1024-mldsa65 | suite 2 纯 PQC 身份与密钥交换；0.15.0 两种构建都实现。AUTH 上表示“请求 suite 2” |
 
-未知 suite 必须回 `UNSUPPORTED_SUITE` 并丢弃，不允许降级。v1 连接只认 0；v2 会话建立后只认 1。握手分片在 v2 完成前用 suite 0 保护（密钥是 K0）。
+未知 suite 必须回 `UNSUPPORTED_SUITE` 并丢弃，不允许降级。v1 连接只认 0；v2 会话建立后只认 1；suite 2 会话建立后只认 2。握手分片在 v2 完成前用 suite 0 保护（密钥是 K0）；suite 2 的握手分片用 `cryptoSuite=2` 标记，但载荷是明文。
 
 ## v2 混合密钥交换（固件 ≥ 0.13.0）
 
@@ -291,6 +305,99 @@ K_sess = HKDF-SHA256(salt=salt0 || transcript_hash,
 
 该方案抗「先收集、后解密」，不抗连接时在线的量子攻击者：后者可以先破 ECDH 得到 K0，再替换 KEM_PUB。身份的抗量子化在批次 5。UI 和文档不得把本批次描述成「已经量子安全」。
 
+## Suite 2 纯 PQC 身份（固件 ≥ 0.15.0）
+
+Suite 2 不再使用 ECDH：身份是 ML-DSA-65（FIPS 204）签名，密钥交换是临时 ML-KEM-1024（FIPS 203）。AUTH 的 `cryptoSuite=2` 表示请求本套件；两种加密构建都支持（身份私钥存 NVS，会话密钥在 RAM，不依赖 ATECC 的 ECDH 能力）。
+
+### 身份包
+
+板子首次启动生成 ML-DSA-65 密钥对并存入 NVS。身份包是公开数据，按小端布局：
+
+| 偏移 | 长度 | 内容 |
+|---|---|---|
+| 0 | 4 | 魔数 `"TPQ1"` |
+| 4 | 1 | 版本 `1` |
+| 5 | 1 | 签名算法 `1`（ML-DSA-65） |
+| 6 | 1 | KEM 算法 `2`（ML-KEM-1024） |
+| 7 | 1 | flags，保留 0 |
+| 8 | 2 | ML-DSA 公钥长度（u16le，1952） |
+| 10 | 2 | 保留 0 |
+| 12 | 1952 | ML-DSA-65 公钥 |
+
+- **配对标签** = `SHA-256(身份包)` 的前 16 字节，32 个小写十六进制字符。与批次 3 的 ECDH 标签共用 `SlotManager` 的 32 字符格式。
+- **配对承诺值** = `base64(SHA-256(身份包))`，44 字符（含末尾 `=`）。板子经 HID 打出，用户输入到发射端；发射端读 13 个身份分片、拼接、算同一哈希并比对。Caps Lock 翻转仍做大小写反转重试。
+- 板子身份包经只读 GATT 分片读取；发射端的身份包在握手消息 `CLIENT_IDENTITY` 里发送。板子只保存发射端的标签，不保存其公钥。
+
+### 握手时序
+
+```
+发射端                                                  板子
+  |--- AUTH(cryptoSuite=2, 32-hex 身份标签)------------>|   配对或查表
+  |<-- CHALLENGE(salt0, caps) --------------------------|   caps 含 PQC_IDENTITY + suite 2
+  |--- CLIENT_IDENTITY（type=3，明文，1964 B）--------->|
+  |<-- KEM_PUB（type=1，明文，ML-KEM-1024 pk 1568 B）---|
+  |<-- BOARD_SIG（type=4，明文，ML-DSA-65 签名 3309 B）--|
+  |    VERIFY BOARD_SIG; encaps(ss_kem, kem_ct)         |
+  |--- KEM_CT（type=2，明文，1568 B）------------------>|
+  |--- CLIENT_SIG（type=5，明文，3309 B）-------------->|
+  |    K_sess = HKDF(salt0||transcript_hash, ss_kem)    |
+  |--- VERIFY(nonce, transcript_hash), suite=2 -------->|
+  |<-- PONG(nonce) -------------------------------------|
+  |    后续 DATA_PACKET 使用 cryptoSuite=2               |
+```
+
+顺序是固定的：板子必须收到 `CLIENT_IDENTITY` 才能把客户端身份写进 BOARD_SIG。所有 suite 2 握手分片都是明文 `HandshakePacket`，装在 `HANDSHAKE_PACKET`（发射端 → 板子）或 `HANDSHAKE_FRAGMENT`（板子 → 发射端）里，`cryptoSuite=2`。此时还没有共享密钥，消息由 salt 和签名保护。
+
+整套 suite 2 握手有 15 秒总时限（固件 `v3Poll`），单条消息仍受 5000 ms 重组超时限制；超时后固件进入失败状态并拒绝数据，断开或新的 AUTH 才能重来。
+
+Suite 2 要求 ATT MTU ≥ 256：ML-DSA-65 签名 3309 B，在 32 片上限下每片至少要 104 B，160 B 的推荐分片正好是 MTU 256 的 `mtu - 96`。MTU 185 的链路无法在现有分片上限内传完签名，连接会停在 suite 2 握手；这类主机应继续使用 v1/v2，直到分片上限或签名参数调整。网页端不知道 MTU，固定用 160 B 分片。
+
+### 签名与 transcript
+
+所有长度前缀小端，`salt0` 是 CHALLENGE 的 32 字节盐，`id_t`/`id_b` 是发射端/板子的完整身份包（含 12 B 头）：
+
+```
+board_sig_data  = "toothpaste-v3 board" || salt0 ||
+                  u16le(len(id_t)) || id_t ||
+                  u16le(len(id_b)) || id_b ||
+                  u32le(len(kem_pub)) || kem_pub
+
+client_sig_data = "toothpaste-v3 client" || salt0 ||
+                  u16le(len(id_t)) || id_t ||
+                  u16le(len(id_b)) || id_b ||
+                  u32le(len(kem_pub)) || kem_pub ||
+                  u32le(len(kem_ct)) || kem_ct
+
+transcript      = "toothpaste-v3 transcript" || salt0 ||
+                  u16le(len(id_t)) || id_t ||
+                  u16le(len(id_b)) || id_b ||
+                  u32le(len(kem_pub)) || kem_pub ||
+                  u32le(len(kem_ct)) || kem_ct
+
+transcript_hash = SHA-256(transcript)
+
+K_sess = HKDF-SHA256(salt = salt0 || transcript_hash,
+                     ikm  = ss_kem,
+                     info = "toothpaste-v3 aead",
+                     len  = 32)
+```
+
+- BOARD_SIG 绑定板子身份、发射端身份、本次 salt 和临时 KEM 公钥。替换 KEM_PUB、重放旧 KEM_PUB 或换掉任一身份包都会让签名验证失败。
+- CLIENT_SIG 绑定到 KEM_CT，板子验证通过后才把发射端标签写入配对槽。因此中途失败不会留下可用的登记。
+- 签名是 FIPS 204 的纯 ML-DSA-65（无 context 字符串），签名与 noble / cryptography 的实现互通。
+- VERIFY 的 `transcriptHash` 必须与板子算出的值一致，否则不回 PONG。
+
+### 降级防护与兼容
+
+- 发射端按 MAC 固化 `caps`：见过 suite 2 后本次没有 `PQC_IDENTITY` 或 suite 2 位，判定降级并拒绝连接。用户重新配对会清除固化。
+- 固件在 AUTH 声明 suite 2 后，KEM_CT/CLIENT_SIG 完成前拒绝数据包；完成后只接受 `cryptoSuite=2`。suite 0/1 会被当作降级丢弃。
+- 旧登记（v1/v2）仍可重连；0.15.0 起不再生成新的 ECDH 密钥，**新配对只支持 suite 2**。旧发射端要重新配对时必须先升级。
+- ATECC 构建也支持 suite 2，但 v2 仍不可用（见上一节）。
+
+### 安全边界
+
+Suite 2 的握手不依赖任何经典公钥：被动录制的流量在 ML-KEM-1024 被破前不可解，身份替换由 ML-DSA-65 签名阻止。它仍不保护「配对时被完全冒充」的场景——发射端只有板子的 HID 承诺值作为带外锚点；如果用户跳过承诺值比对，安全性退化为 TOFU。UI 必须把承诺值比对做成配对流程的必经步骤。
+
 ## 加密算法参数
 
 - AES-256-GCM，IV 12 字节（每包随机），tag 16 字节，无 AAD。
@@ -299,6 +406,6 @@ K_sess = HKDF-SHA256(salt=salt0 || transcript_hash,
 
 ## 验证工具
 
-`tools/ble_probe.py` 是独立于浏览器的发射端实现（Python，bleak + cryptography），用于验证板子整条链路：BLE 写入 → protobuf 解析 → 认证 → 密钥派生 → 解密 → USB HID 输出。首次使用需配对（`--pubkey-file` 配合长按 BOOT），之后一条命令自检，音量变化作为自动判据。
+`tools/ble_probe.py` 是独立于浏览器的发射端实现（Python，bleak + cryptography），用于验证板子整条链路：BLE 写入 → protobuf 解析 → 身份认证 → 密钥派生 → 解密 → USB HID 输出。首次使用需配对（`--pubkey-file` 配合长按 BOOT），之后一条命令自检，音量变化作为自动判据。固件 ≥ 0.15.0 默认走 suite 2：探针读取身份分片、校验 44 字符承诺值、生成 ML-DSA-65 身份；`--v2` / `--v1` 强制旧路径，`--re-pair` 清除整套身份重来。
 
 不敲键盘的验证模式：`--verify-only` 只做 AUTH → CHALLENGE → VERIFY/PONG 并打印固件版本与 `caps`；`--handshake-dummy N` 发送 N 字节假握手消息验证分片重组；`--handshake-partial` 只发第一片、保持连接 6.5 秒验证超时释放；`--test-unsupported-suite` 验证未知 `cryptoSuite` 被明确拒绝。后三项可和 `--verify-only` 组合，判据在固件 UART 日志（见 [SERIAL_DEBUG.md](SERIAL_DEBUG.md)）。

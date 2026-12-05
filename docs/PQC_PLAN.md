@@ -7,7 +7,8 @@
 - 唯一暴露在量子风险下的是静态 ECDH。AES-256-GCM 与 SHA-256 不需要更换，AES-256 正是 CNSA 2.0 指定的对称算法。
 - 目标是混合密钥交换：每次连接生成临时 ML-KEM 密钥对，会话密钥由「静态 ECDH 共享秘密 + 临时 KEM 共享秘密」共同派生。这样即使 ECDH 将来被破解，已录制的流量也解不开。
 - 第一步不是写密码代码，而是给协议加握手分片和能力协商。ML-KEM 公钥 1184 字节，装不进现在 460 字节的 `encryptedData`，没有分片就无从谈起。
-- 本轮范围是批次 0 到 3。固件签名（批次 4）暂缓，风险接受条件和重启条件写在风险表。
+- 批次 5 已把新配对切到 suite 2：ML-KEM-1024 密钥交换 + ML-DSA-65 身份签名，握手不含 ECDH。静态 ECDH 只保留给升级前已配对的设备，直到兼容窗口关闭。
+- 本轮范围是批次 0 到 3 与批次 5。固件签名（批次 4）暂缓，风险接受条件和重启条件写在风险表。批次 5 用 ML-DSA-65 身份 + ML-KEM-1024 取代 ECDH 握手；旧套件只为已配对设备保留兼容窗口，新配对只走 suite 2。
 
 ## 背景
 
@@ -55,11 +56,11 @@ NSA 公告要求 NSS 的运营方立即加速向量子抗性算法迁移，并�
 | 芯片 | ESP32-S3，8 MB flash，八线 PSRAM | RAM 和 flash 足够跑 ML-KEM-768 |
 | ROM 安全启动 | 只验 RSA-3072 与 ECDSA P-256 | 这代芯片做不出抗量子的启动根 |
 | 默认构建 | `CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO=y` | 私钥已存在 NVS，PQC 继续走软件 |
-| ATECC608B（可选构建） | 只支持 ECC P-256、AES-128-GCM、SHA-256 | 无法承载 ML-KEM，硬件模式的 PQC 私钥只能放 RAM |
+| ATECC608B（可选构建） | 只支持 ECC P-256、AES-128-GCM、SHA-256 | 无法承载 ML-KEM/ML-DSA；suite 2 的板子 ML-DSA 私钥存 NVS（软件保护），ATECC 只继续承载旧 ECDH 槽位 |
 | ATT MTU | 固件请求 517，单包载荷 514 字节 | ML-KEM-768 公钥 1184 字节，必须分片 |
 | 现有包上限 | `encryptedData` 460 字节，响应 `challengeData` 150 字节 | 握手消息需要新包类型，不能复用数据包 |
 
-ATECC 这一条要写明：采用硬件模式并不等于 PQC 私钥受保护。ML-KEM 私钥会落在 RAM 里，这是在本代硬件上做 PQC 的固有代价。
+ATECC 这一条要写明：采用硬件模式并不等于 PQC 私钥受保护。suite 2 的临时 ML-KEM-1024 私钥会落在 RAM 里（用完擦除），长期 ML-DSA-65 身份私钥在 NVS，ATECC 都不保护；这是在本代硬件上做 PQC 的固有代价。
 
 ## 目标架构
 
@@ -154,6 +155,16 @@ KEM_PUB 用 K0 加密，目的是让主动攻击者无法替换它。没有这�
 | 配对身份标签 | `SecureSession::hashKey` | 0 | 换算法后旧登记失效，需重新配对 |
 
 握手分片的重组状态只在单连接内有效，断开即丢。要设三道上限：单次握手总字节数、分片数、重组超时。否则半包堆积会变成新的内存耗尽入口。
+批次 5 追加的协议面（不新增 protobuf 字段）：
+
+| 变更 | 位置 | 兼容性 |
+|---|---|---|
+| `cryptoSuite=2` | `DataPacket.cryptoSuite` | 旧固件回 `UNSUPPORTED_SUITE`，不降级 |
+| caps `PQC_IDENTITY`（位 3）与 suite 2 位（位 9） | `ResponsePacket.caps` | 旧发射端忽略未知位 |
+| 只读身份分片 13 × 160 B | GATT `19b10003`–`19b1000f` | 旧发射端不读；旧固件没有这些特征 |
+| `HandshakePacket.type` 3/4/5 | CLIENT_IDENTITY / BOARD_SIG / CLIENT_SIG | 传输层只校验 ≤255，未知类型在消费方丢弃 |
+| AUTH 载荷改为 32 字符身份标签 | `AUTH_PACKET.encryptedData` | 仅 `cryptoSuite=2` 时生效；旧路径不变 |
+
 
 ## 实施批次
 
@@ -176,6 +187,7 @@ KEM_PUB 用 K0 加密，目的是让主动攻击者无法替换它。没有这�
 | 1 | 已实施，真机回归通过 | proto 扩展；固件 `handshake_reassembly.{h,cpp}` + caps + suite 校验；`web/src/services/packetService/handshake.ts` + vitest；`tools/ble_probe.py` 的 caps/分片/重组/`--selftest`，以及无 HID 的 `--verify-only` 验证模式 |
 | 2 | 已实施，真机 v2 通过 | `firmware/components/pqc`（PQClean ML-KEM-768）；`ble_v2.{h,cpp}` + K0/K_sess/transcript；分片传输复用；noble / cryptography 客户端；caps 固化与降级拒绝 |
 | 3 | 已实施，真机通过 | 配对标签改 SHA-256 截断 128 位；`SlotManager` 标签版本迁移；新配对在 v2 完成前不落盘；caps 增加 `PAIRING_LABEL_SHA256`；网页端旧配对状态与重配提示；探针 `--re-pair`；固件 0.14.0 |
+| 5 | 已实施，真机通过 | suite 2：ML-DSA-65 身份签名 + ML-KEM-1024；身份包经只读 GATT 分片读取、HID 输出 44 字符承诺值；新配对不再生成 ECDH 密钥；固件 0.15.0 |
 
 相对本文原草案，批次 0/1 补了两处协议字段：
 
@@ -267,7 +279,60 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
   - 中断 v2：新身份请求 v2，收到 CHALLENGE 后在 KEM_CT 前断开；同身份 v1 重连得到 `PEER_UNKNOWN`，证明没有留下 v1 可用登记；原有探针配对不受影响，随后 v2 重连仍 PASS。
 - 未完成：网页端通过 Web Bluetooth 的真机端到端（浏览器原生设备选择器无法自动操作）；v1 **新配对**（只验证了 v1 重连）；多设备 LRU 淘汰的真机覆盖。
 
+### 批次 5 实施记录（2026-12-05）
+
+范围：`cryptoSuite=2`（pqc-mlkem1024-mldsa65），固件 0.15.0。该套件不含 ECDH，两种加密构建都支持。
+
+协议：
+
+- 身份是 ML-DSA-65（FIPS 204）。选 65 而不是 87：公钥 1952 B、签名 3309 B，已经足够覆盖 BLE 一次握手的预算；87 的公钥 2592 B、签名 4627 B，在 32 片上限下会把最小 MTU 推得更高，收益不明显。将来需要 CNSA 2.0 级别时按算法 ID 升 87，不改传输层。身份包 = 12 B 头（`TPQ1`、版本、算法 ID、公钥长度）+ 1952 B 公钥。配对标签 = `SHA-256(身份包)` 截断 128 位，沿用 32 字符十六进制格式，因此和批次 3 的 ECDH 标签共用 `SlotManager`，不需要再迁移表。
+- 带外信道改成承诺制：板子经 HID 输出 `base64(SHA-256(身份包))` 的 44 字符；身份包本体走 13 个 160 B 只读 GATT 特征值（`19b10003`–`19b1000f`），发射端拼接后自己算哈希比对。选 160 B 而不是 512 B，是为了让 MTU 185/256 的主机一次读响应取完一片，不依赖 Read Blob；160 B 也是网页端 suite-2 握手分片的大小。
+- 握手（全部明文 `HandshakePacket`，由 salt 和签名保护）：AUTH（32 字符标签）→ CHALLENGE(salt0) → CLIENT_IDENTITY（type 3）→ KEM_PUB（type 1，ML-KEM-1024，1568 B）+ BOARD_SIG（type 4）→ KEM_CT（type 2）+ CLIENT_SIG（type 5）→ VERIFY/PONG（suite 2）。BOARD_SIG 绑定 salt、双方身份包和 KEM_PUB；CLIENT_SIG 再绑定 KEM_CT。替换任一环节都会验签失败。
+- `K_sess = HKDF-SHA256(salt0 || transcript_hash, ikm = ss_kem, info = "toothpaste-v3 aead")`。transcript 布局和签名载荷见 [PROTOCOL.md](PROTOCOL.md)「Suite 2」。
+- 固件在 CLIENT_SIG 验证通过后才把发射端标签写入配对槽；失败、超时、断连都不留登记。新配对不再生成 ECDH 密钥，配对模式只打印承诺值。
+- suite 2 要求 ATT MTU ≥ 256：ML-DSA-65 签名 3309 B 在 32 片上限下需要每片 ≥104 B。网页端固定 160 B 分片，探针按协商 MTU 取 `min(420, mtu-96)`。MTU 185 的链路会停在握手，继续使用旧套件。
+- 旧登记仍可按 v1/v2 重连；`--v1` 探针路径保留。旧发射端无法再做 v1/v2 新配对，这是「退役 ECDH」的兼容边界。
+
+实现：
+
+- `firmware/components/pqc` 增加 PQClean ML-KEM-1024 与 ML-DSA-65（同一提交 `0586a82`）。ML-KEM-768/1024 的 `KYBER_*` 宏冲突，分到独立翻译单元 `pqc.cpp` / `pqc_kem1024.cpp` / `pqc_mldsa65.cpp`。
+- 板子身份私钥（4032 B）与公钥存 NVS `pqcident`。ML-DSA 的实际栈需求（主机 `-fstack-usage`：keypair 59.7 KiB、sign 78.3 KiB、verify 56.4 KiB）远超最初的 48 KiB 估算，因此新增 `PqcWorker`：96 KiB 栈从 PSRAM 分配，只做 ML-DSA 纯计算。PSRAM 栈不能执行 NVS/flash 操作（`esp_task_stack_is_sane_cache_disabled()` 断言），所以身份 NVS 读写留在 24 KiB 内部栈任务上，PacketWorker 保持 32 KiB 内部栈并负责 NVS、FatFS/MSC。
+- `ble_v3.{h,cpp}`：suite 2 状态机。`v3_transcript.{h,cpp}` 与 `identity_package.{h,cpp}` 是纯编码模块，主机测试直接编译。
+- `SecureSession` 增加 `isLabelEnrolled` / `enrollPeerLabel`，不触碰 ECDH 材料。
+- 网页新增 `web/src/services/packetService/v3.ts`；`ECDHContext` 保存 ML-DSA seed 与钉扎的板子身份包；`BLEContext` 负责读身份分片、承诺值比对、明文握手与降级拒绝。配对弹窗先尝试 suite 2，读不到身份分片才回退旧 P-256 流程。
+- 探针新增 `identity_v3.json` / `board_identity.bin`，默认检测身份分片并走 suite 2；`--v1` / `--v2` 强制旧路径，`--re-pair` 清除全部身份。
+
+验证：
+
+- `tools/test_v3_transcript.sh`：identity package 编解码 + 三个签名/transcript 编码向量，与 Python/TypeScript 独立生成的 SHA-256 一致。
+- `tools/test_pq_interop.sh`：C ↔ noble、C ↔ Python 的 ML-KEM-1024 确定性 keygen/encaps 逐字节一致；ML-DSA-65 keygen 一致，签名双向互验，篡改消息双方都拒绝。
+- `tools/test_mlkem1024_kat.sh`：PQClean NIST KAT 哈希 `f580d851...` 与 `META.yml` 一致。
+- 网页 `v3.test.ts` 覆盖身份包解析、transcript 向量、KEM 会话密钥，以及活跃量子攻击模型下的替换测试：替换 KEM_PUB / 板子身份 / 客户端身份 / salt / KEM_CT 全部验签失败；caps 协商对 suite 2 降级返回 `downgrade`。
+- 构建：默认 8 MB、SuperMini 4 MB、ATECC 8 MB 三种配置编译通过。默认构建应用 0xBE280 B（26% 空闲），SuperMini 0xC8050 B，ATECC 0xC1AA0 B（24% 空闲）。
+- 真机（SuperMini，0.15.0，4 MB，MTU 517，2026-12-05）：
+  - 身份包：13 个 160 B 分片完整读出，共 1964 B；承诺值与探针本地计算一致。
+  - suite 2 首次配对：caps `0x0000030f`（fragment/v2/label-sha256/pqc-identity/suite-1/suite-2），KEM_PUB + BOARD_SIG 验证通过，握手约 762 ms，VERIFY 往返 225.6 ms。
+  - suite 2 重连：握手约 809 ms，VERIFY 往返 182.9 ms。
+  - 未知 suite：suite 3 收到 `UNSUPPORTED_SUITE`。
+  - 数据路径：suite 2 会话中发送音量+，系统音量 19656 → 22932。
+  - 旧 v1 重连：板上没有该探针的旧登记，返回 `PEER_UNKNOWN`；这是迁移边界，不是 0.15.0 回归。
+- 未完成：网页端通过 Web Bluetooth 的真机端到端（浏览器原生选择器无法自动操作）；三端同板互通（C 固件 ↔ 网页 ↔ 探针）只完成了固件 ↔ 探针；PacketWorker/PqcWorker 峰值栈高水位未打印。
+
 ## 验收标准
+
+批次 2/3 的指标（上表沿用）之外，批次 5 追加：
+
+| 指标 | 目标 | 现状 |
+|---|---|---|
+| 无 ECC 互操作 | suite 2 握手不出现 P-256 运算 | 协议与实现路径无 ECDH；主机、网页、探针三端互通测试通过 |
+| 身份替换 | 替换 KEM_PUB / 板子身份 / 客户端身份 / salt / KEM_CT 均失败 | `v3.test.ts` 自动化覆盖 |
+| 身份包带外绑定 | 用户输入承诺值与 GATT 身份包哈希一致才配对 | 网页与探针实现；探针真机配对通过 |
+| 新配对强制 suite 2 | 0.15.0 不再生成 ECDH 配对密钥 | 固件配对模式只输出承诺值 |
+| ML-KEM-1024 正确性 | NIST KAT 与 PQClean META 一致 | `tools/test_mlkem1024_kat.sh` 通过 |
+| ML-DSA-65 互通 | C/TS/Python 双向验签 | `tools/test_pq_interop.sh` 通过 |
+| 固件体积 | 应用分区留足 20% | 默认 0xBE280（26% 空闲）、SuperMini 0xC8050、ATECC 0xC1AA0（24% 空闲） |
+| 真机耗时 | ML-KEM-1024 decaps + ML-DSA 验签在 500 ms 预算内 | 握手 762–809 ms（含双方 ML-DSA 签名/验签与分片），VERIFY 183–226 ms；端到端可用 |
+
 
 | 指标 | 目标 | 说明 |
 |---|---|---|
@@ -287,8 +352,9 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 | 风险 | 影响 | 对策 |
 |---|---|---|
 | 引入的 ML-KEM C 实现有内存安全或侧信道问题 | 密钥泄露、崩溃 | 用参考实现。常数时间检查。组件隔离。KAT 加 fuzz。后续换官方实现 |
+| ML-DSA 栈需求被低估 | 启动时身份初始化失败、身份分片为空、或栈溢出重启 | 实测 keygen 59.7 KiB / sign 78.3 KiB / verify 56.4 KiB；PqcWorker 96 KiB PSRAM 栈只做纯计算，NVS/flash 留在内部栈任务 |
 | JavaScript 实现没有 FIPS 验证 | 合规场景不可用 | 消费级接受，文档标注。有合规需求时改用经过验证的 WASM 实现 |
-| 活跃量子攻击者仍可中间人 | 批次 2 不能宣称「量子安全」 | 明确边界。批次 5 补 ML-DSA 身份 |
+| 活跃量子攻击者仍可中间人 | 批次 2 不能宣称「量子安全」 | 批次 2 明确边界；批次 5 的 suite 2 用 ML-DSA-65 身份阻止替换，但配对仍需用户核对承诺值 |
 | 握手分片引入 DoS 面 | 内存耗尽 | 单连接状态、总字节上限、分片数上限、超时释放 |
 | 协议破坏导致旧设备变砖 | 用户设备不可用 | 双栈保留一个版本周期。`caps` 位域协商。不满足时回退并提示 |
 | 公告细节未知，选型反复 | 返工 | 只跟 NIST 已发布标准。传闻不改变路线 |
@@ -302,7 +368,7 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 - 不用 SLH-DSA 做在线握手或常规签名。签名从 7856 字节起步，验签慢，只可能用于离线固件签名备份。
 - 不自研算法，不自研组合器。组合方式对齐 hybrid TLS 的既有做法。
 - 不把 BLE 链路层当安全边界。`SM_LVL=0` 保持不变，安全仍在应用层。
-- 不声称 CNSA 2.0 合规，也不承诺 2033 年前完成纯 PQC 身份。
+- 不声称 CNSA 2.0 合规。纯 PQC 身份路径（suite 2）已实现，但旧套件的兼容窗口尚未关闭。
 - 本轮不引入固件签名与安全启动。风险接受，重启条件见风险表。
 - 不为旧配对保留无限期的弱模式。给一个版本周期的弃用窗口，之后强制重配。
 
@@ -310,13 +376,13 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 
 | 要求 | 现状 | 差距 | 计划 |
 |---|---|---|---|
-| ML-KEM-1024 密钥建立 | P-256 ECDH | 缺 | 批次 2 默认 768，1024 作为 suite 选项 |
-| ML-DSA-87 签名 | 无固件签名 | 缺 | 批次 4 暂缓，恢复时用 ML-DSA-65，按需升 87 |
+| ML-KEM-1024 密钥建立 | suite 2 已实现（0.15.0） | 旧登记仍可用 hybrid-768 / ECDH | 兼容窗口结束后只保留 suite 2 |
+| ML-DSA-87 签名 | 身份用 ML-DSA-65；固件签名仍无 | 缺 | 批次 4 暂缓，恢复时用 ML-DSA-65，按需升 87 |
 | AES-256 | 已有 | 无 | 保留 |
 | 固件签名用 LMS 或 XMSS | 无 | 缺 | 批次 4 暂缓。ROM 不支持，恢复时只能软件验签 |
-| 2033 年前退出经典公钥 | 全部依赖 ECC | 大 | 批次 5，且依赖硬件更新 |
+| 2033 年前退出经典公钥 | suite 2 已无 ECC；旧套件仅兼容 | 兼容窗口未关闭 | 停止接受 v1/v2 重连后完成 |
 
-默认 suite 的选择依据：768 是 NIST 3 类强度，对本项目的数据敏感度足够。1024 的公钥和密文各 1568 字节，握手流量增加约 40%，在 BLE 上的收益不明显。需要对齐 CNSA 2.0 时用 suite 切换，不改协议。
+默认 suite 的选择依据：768 是 NIST 3 类强度，对本项目的数据敏感度足够。1024 的公钥和密文各 1568 字节，握手流量增加约 40%，在 BLE 上的收益不明显。需要对齐 CNSA 2.0 时用 suite 切换，不改协议。批次 5 已把默认身份路径切到 suite 2（ML-KEM-1024 + ML-DSA-65）；768 只保留给已配对设备的兼容窗口。
 
 ## 术语
 

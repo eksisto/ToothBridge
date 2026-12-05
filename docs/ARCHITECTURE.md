@@ -107,7 +107,9 @@ stateManager  → rgbRMT
 - **软件路径**（选项为 y）：mbedTLS PSA 在 ESP32 上生成与保存私钥，私钥导出后按**物理槽位**存入 NVS（命名空间 `swpkeys`，键 `pk0`…`pk7`）。不能按 32 字符的配对标签存：ESP-IDF 的 NVS 键名上限是 15 字符。开发板默认走这条路径。
 - **硬件路径**（选项为 n，V2.0 PCB）：ATECC608B 在芯片内生成并保存私钥，ESP32 拿不到私钥本体。I2C 引脚等芯片配置在 `sdkconfig.defaults.*` 的 `CONFIG_ATCA_*` 项。
 
-`SlotManager` 在两条路径下都工作：把配对标签（SHA-256 截断 128 位，固件 ≥ 0.14.0）映射到 ATECC key slot 或 NVS 条目，容量满时按 LRU 淘汰。标签表带 `labelver` 版本，升级后旧表整张丢弃，旧配对必须重配。容量与常量见 `SlotManager.h`。
+`SlotManager` 在两条路径下都工作：把配对标签（SHA-256 截断 128 位，固件 ≥ 0.14.0；suite 2 起标签来自 ML-DSA 身份包，格式相同）映射到 ATECC key slot 或 NVS 条目，容量满时按 LRU 淘汰。标签表带 `labelver` 版本，升级后旧表整张丢弃，旧配对必须重配。容量与常量见 `SlotManager.h`。
+
+Suite 2 不依赖 ATECC 的 ECDH：板子 ML-DSA-65 私钥存 NVS `pqcident`，会话密钥用 ML-KEM-1024 临时密钥派生，两种构建都能运行。ATECC 构建仍不支持 v2（v2 的组合器需要 ECDH 共享秘密在 RAM）。
 
 改 `SecureSession` 时两条路径都要验证，没有硬件 ATECC 时至少要保证软件路径可编译可运行。
 

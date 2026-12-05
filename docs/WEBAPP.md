@@ -69,7 +69,7 @@
 
 ## 本地加密存储
 
-- 每台设备按真实 MAC 存三项：SelfPublicKey、PeerPublicKey、sharedSecret（`services/Storage.ts` 提供裸 IndexedDB 读写，`EncryptedStorage.ts` 在其上加解密）。
+- 每台设备按真实 MAC 存三项：SelfPublicKey、PeerPublicKey、sharedSecret（`services/Storage.ts` 提供裸 IndexedDB 读写，`EncryptedStorage.ts` 在其上加解密）。suite 2 配对额外存 `PqcIdentitySeed`（32 B ML-DSA 种子）和 `BoardIdentity`（钉扎的板子身份包），以及 `IdentityScheme`。
 - EncryptedStorage 两种解锁模式：
   - 密码模式：Argon2id 派生 AES-GCM 会话密钥（参数 time=3、mem=64 MiB，见源码）。
   - 无密码模式：固定开发密钥，仅开发用，不安全。
@@ -91,6 +91,14 @@ Web 侧生成物是 `src/services/packetService/toothpacket/toothpacket_pb.js`�
 - 设备能力按 MAC 存在 `localStorage`（`toothpaste.caps.<mac>`）。见过 v2 后再收到 v1 caps 会置 `ConnectionStatus.downgrade` 并提示重新配对；重新配对会清除该记录。
 - 算法向量与 k0/K_sess/transcript 的单测在 `v2.test.ts`；ML-KEM 与固件的字节级互通由 `tools/test_mlkem_interop.sh` 覆盖。
 - ATECC 构建不声明 v2，网页端会按首次接触回退 v1。
+
+## Suite 2 纯 PQC 身份（固件 ≥ 0.15.0）
+
+- `services/packetService/v3.ts` 实现身份包编解码、ML-DSA-65 签名载荷、transcript 与 K_sess 派生；noble 提供 ML-KEM-1024 封装和 ML-DSA-65 签名。
+- 配对弹窗先调 `BLEContext.pairPqcDevice()`：读 13 个只读身份分片（`19b10003`–`19b1000f`）→ 与用户输入的 44 字符承诺值比对（含 Caps Lock 反转重试）→ 生成 ML-DSA 身份并保存 → AUTH 带 32 字符标签。读不到分片时返回 false，弹窗回退旧的 P-256 粘贴流程。
+- 连接时若本地有 `PqcIdentitySeed`，AUTH 直接请求 `cryptoSuite=2`；`chooseHandshake()` 优先返回 `v3`，见过 suite 2 后再缺失则 `downgrade`。
+- 握手消息是明文 `HandshakePacket`：客户端发 CLIENT_IDENTITY，收 KEM_PUB + BOARD_SIG 并验签，再发 KEM_CT + CLIENT_SIG，最后发带 transcript hash 的 VERIFY。BOARD_SIG 失败会按「身份或 KEM_PUB 被替换」中止。
+- `v3.test.ts` 覆盖身份包、transcript 向量、KEM 会话密钥和主动替换测试。C ↔ noble 的字节级互通由 `tools/test_pq_interop.sh` 覆盖。
 
 ## 配对标签迁移（固件 ≥ 0.14.0）
 
