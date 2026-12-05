@@ -52,6 +52,12 @@ jobs:
         run: tools/test_mlkem_kat.sh
       - name: ML-KEM cross-implementation interop
         run: tools/test_mlkem_interop.sh
+      - name: Suite-2 identity/transcript vectors
+        run: tools/test_v3_transcript.sh
+      - name: Suite-2 ML-KEM-1024 KAT
+        run: tools/test_mlkem1024_kat.sh
+      - name: Suite-2 ML-KEM-1024 / ML-DSA-65 interop
+        run: tools/test_pq_interop.sh
 
   python-probe:
     name: Python probe transport selftest
