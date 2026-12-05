@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { RefObject, ReactNode } from "react";
 import i18n from "../i18n";
-import { keyExists, loadBase64 } from "../services/localSecurity/EncryptedStorage";
+import { keyExists, loadBase64, saveBase64 } from "../services/localSecurity/EncryptedStorage";
 import { ECDHContext } from "./ECDHContext";
 import {
     createUnencryptedPacket,
@@ -24,8 +24,17 @@ import {
     createFileClearRequest,
 } from "../services/packetService/packetFunctions";
 import { PacketQueue } from "../services/packetService/PacketQueue";
-import { HandshakeReassembler, HANDSHAKE_TYPE } from "../services/packetService/handshake";
-import { chooseHandshake, clearKnownCaps, encapsulate, loadKnownCaps, saveKnownCaps } from "../services/packetService/v2";
+import { CAPS, HandshakeReassembler, HANDSHAKE_TYPE, hasCapability } from "../services/packetService/handshake";
+import {
+    chooseHandshake,
+    classifyPairingLabel,
+    clearKnownCaps,
+    encapsulate,
+    loadKnownCaps,
+    saveKnownCaps,
+    PAIRING_LABEL_LEGACY,
+    PAIRING_LABEL_SCHEME,
+} from "../services/packetService/v2";
 import {
     createTransport,
     SERVICE_UUID,
@@ -57,6 +66,7 @@ export const ConnectionStatus = {
     mismatch: 5,  // DECRYPT_FAILED received or verification timed out
     scanning: 6,  // desktop: scanning for advertising devices (no UI feedback from a native picker)
     downgrade: 7, // device previously advertised v2 but no longer does; refuse v1
+    legacyPairing: 8, // pairing predates the device's SHA-256 label migration; re-pair
 } as const;
 export type ConnectionStatus = typeof ConnectionStatus[keyof typeof ConnectionStatus];
 
@@ -805,7 +815,23 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
                 else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.PEER_UNKNOWN) {
                     console.log("Peer declined auth, authentication failed");
-                    setStatus(ConnectionStatus.connected);
+                    // Batch 3: firmware >= 0.14.0 registers transmitters under
+                    // SHA-256 labels, so a pairing from before the upgrade is
+                    // not recognized. Tell the user to re-pair instead of
+                    // showing the generic "pair this device" prompt.
+                    let labelScheme: string | null = null;
+                    try {
+                        const stored = await loadBase64(deviceObj.macAddress, "LabelScheme");
+                        labelScheme = typeof stored === "string" ? stored : null;
+                    } catch {
+                        labelScheme = null;
+                    }
+                    if (classifyPairingLabel(labelScheme, responsePacket.caps) === "legacy") {
+                        console.warn("[label] saved pairing predates the SHA-256 label migration");
+                        setStatus(ConnectionStatus.legacyPairing);
+                    } else {
+                        setStatus(ConnectionStatus.connected);
+                    }
                 }
 
                 else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.PONG) {
@@ -822,6 +848,17 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                             v2StateRef.current = "idle";
                             console.log("[v2] hybrid handshake complete");
                         }
+                        // The device proved it can use the pairing, so record
+                        // which label scheme it registered us under. A later
+                        // PEER_UNKNOWN from the same firmware can then be told
+                        // apart from a pre-migration pairing: firmware without
+                        // the cap bit stores "legacy", which becomes a
+                        // migration prompt after it upgrades.
+                        const labelScheme = hasCapability(responsePacket.caps, CAPS.PAIRING_LABEL_SHA256)
+                            ? PAIRING_LABEL_SCHEME
+                            : PAIRING_LABEL_LEGACY;
+                        void saveBase64(deviceObj.macAddress, "LabelScheme", labelScheme)
+                            .catch((error) => console.warn("[label] failed to record scheme", error));
                         setStatus(ConnectionStatus.ready);
                     }
                 }

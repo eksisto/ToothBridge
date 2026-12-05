@@ -7,7 +7,7 @@ import { create, toBinary } from "@bufbuild/protobuf";
 import * as ToothPacketPB from '../services/packetService/toothpacket/toothpacket_pb.js';
 import type { DataPacket, DataPacket_PacketID, EncryptedData } from '../services/packetService/toothpacket/toothpacket_pb.js';
 import { fragmentHandshakeMessage, HANDSHAKE_TRANSPORT, HANDSHAKE_TYPE } from '../services/packetService/handshake';
-import { deriveHandshakeKey, deriveSessionKey, encodeTranscript, sha256, V2_PROTOCOL } from '../services/packetService/v2';
+import { deriveHandshakeKey, deriveSessionKey, encodeTranscript, sha256, PAIRING_LABEL_PENDING, V2_PROTOCOL } from '../services/packetService/v2';
 
 const ec = new EC("p256"); // Define the elliptic curve (secp256r1)
 
@@ -612,6 +612,14 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
 
             // Save all keys (self public key and shared secret)
             await saveKeys(deviceMacAddress, sharedSecret);
+            // The pairing is not confirmed until CHALLENGE/VERIFY succeeds.
+            // Mark it pending so a failed attempt is not mistaken for a
+            // pre-migration pairing on the next connection.
+            try {
+                await saveBase64(deviceMacAddress, "LabelScheme", PAIRING_LABEL_PENDING);
+            } catch (error) {
+                console.warn("[ECDHContext] Failed to record pending label scheme", error);
+            }
             console.log("[ECDHContext] Saved all keys");
 
             return b64SelfPublic;

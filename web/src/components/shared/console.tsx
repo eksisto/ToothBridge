@@ -18,6 +18,7 @@ export function linkTone(status: ConnectionStatus): LinkTone {
             return "verifying";
         case ConnectionStatus.mismatch:
         case ConnectionStatus.downgrade:
+        case ConnectionStatus.legacyPairing:
             return "mismatch";
         default:
             return "offline";
@@ -40,6 +41,8 @@ export function useLinkLabel(status: ConnectionStatus): string {
             return t('link.mismatch');
         case ConnectionStatus.downgrade:
             return t('link.downgrade');
+        case ConnectionStatus.legacyPairing:
+            return t('link.legacyPairing');
         default:
             return t('link.offline');
     }

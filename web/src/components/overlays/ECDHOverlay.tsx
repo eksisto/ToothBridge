@@ -24,7 +24,8 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
     // PEER_UNKNOWN reply (device not in pairing mode) from the initial
     // "not paired yet" state the overlay opens in
     const [authSent, setAuthSent] = useState(false);
-    const deviceRejected = authSent && status === ConnectionStatus.connected;
+    const deviceRejected = authSent
+        && (status === ConnectionStatus.connected || status === ConnectionStatus.legacyPairing);
 
     const [isLoading, setisLoading] = useState(false);
 

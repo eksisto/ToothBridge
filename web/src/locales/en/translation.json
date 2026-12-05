@@ -25,7 +25,8 @@
             "downgrade": "This device previously offered the post-quantum handshake but no longer does. Re-pair or update its firmware.",
             "retryVerify": "Retry verification",
             "repair": "Re-pair",
-            "notRecognized": "This device doesn't recognize this browser. Pair the device to continue."
+            "notRecognized": "This device doesn't recognize this browser. Pair the device to continue.",
+            "legacyPairing": "This pairing was saved before the device switched to SHA-256 identity labels. Re-pair to continue."
         }
     },
     "bulkSend": {
@@ -53,6 +54,7 @@
         "verifying": "Verifying",
         "mismatch": "Key mismatch",
         "downgrade": "Security downgrade",
+        "legacyPairing": "Re-pair required",
         "unpaired": "Not paired",
         "scanning": "Scanning",
         "noDevice": "No device",

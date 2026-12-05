@@ -25,7 +25,8 @@
             "downgrade": "该设备此前提供后量子握手，现在不再提供。可能正被降级，请重新配对或更新固件。",
             "retryVerify": "重试验证",
             "repair": "重新配对",
-            "notRecognized": "设备无法识别当前浏览器，请先配对后再继续。"
+            "notRecognized": "设备无法识别当前浏览器，请先配对后再继续。",
+            "legacyPairing": "此配对建立于设备切换到 SHA-256 身份标签之前，需要重新配对才能继续。"
         }
     },
     "bulkSend": {
@@ -53,6 +54,7 @@
         "verifying": "验证中",
         "mismatch": "密钥不匹配",
         "downgrade": "安全降级",
+        "legacyPairing": "需要重新配对",
         "unpaired": "未配对",
         "scanning": "扫描中",
         "noDevice": "无设备",

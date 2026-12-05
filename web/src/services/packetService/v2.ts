@@ -129,6 +129,38 @@ export function decapsulate(cipherText: Uint8Array, secretKey: Uint8Array): Uint
     return ml_kem768.decapsulate(cipherText, secretKey);
 }
 
+// Pairing-label migration (PQC_PLAN.md batch 3). Firmware >= 0.14.0 registers
+// a transmitter under SHA-256/128 instead of the old 48-bit label, so every
+// pairing created before the upgrade is no longer recognized by the device.
+export const PAIRING_LABEL_SCHEME = "sha256-128";
+/** Written while a pairing is being attempted, before PONG confirms it. */
+export const PAIRING_LABEL_PENDING = "pending";
+/** A confirmed pairing made with firmware that predates the SHA-256 label. */
+export const PAIRING_LABEL_LEGACY = "legacy";
+
+export type PairingLabelState = "current" | "pending" | "legacy" | "unknown";
+
+/**
+ * Compare the label scheme recorded locally with the device capability.
+ *
+ * - current: local pairing already uses the SHA-256 label scheme.
+ * - pending: a pairing attempt was started but never confirmed; this is not
+ *            the post-upgrade "old pairing" case, so do not claim it is.
+ * - legacy:  device uses SHA-256 labels, local pairing predates them; the
+ *            device will answer PEER_UNKNOWN and the user must re-pair.
+ * - unknown: device does not advertise the new scheme (old firmware), so a
+ *            local pairing can still be valid.
+ */
+export function classifyPairingLabel(
+    localScheme: string | null | undefined,
+    caps: number | null | undefined
+): PairingLabelState {
+    if (!hasCapability(caps, CAPS.PAIRING_LABEL_SHA256)) return "unknown";
+    if (localScheme === PAIRING_LABEL_SCHEME) return "current";
+    if (localScheme === PAIRING_LABEL_PENDING) return "pending";
+    return "legacy";
+}
+
 export type HandshakeChoice = "v2" | "v1" | "downgrade";
 
 /**

@@ -3,11 +3,15 @@ import { describe, it, expect } from "vitest";
 import {
     V2_PROTOCOL,
     chooseHandshake,
+    classifyPairingLabel,
     decapsulate,
     deriveHandshakeKey,
     deriveSessionKey,
     encodeTranscript,
     encapsulate,
+    PAIRING_LABEL_LEGACY,
+    PAIRING_LABEL_PENDING,
+    PAIRING_LABEL_SCHEME,
     sha256,
 } from "./v2";
 import { CAPS, capsSuiteBit } from "./handshake";
@@ -115,6 +119,55 @@ describe("noble ML-KEM-768 against the C KAT", () => {
         const { cipherText, sharedSecret } = encapsulate(publicKey);
         expect(cipherText).toHaveLength(V2_PROTOCOL.ciphertextBytes);
         expect(sharedSecret).toHaveLength(V2_PROTOCOL.sharedSecretBytes);
+    });
+});
+
+describe("pairing label migration", () => {
+    const shaCaps = CAPS.HANDSHAKE_FRAGMENT | CAPS.PAIRING_LABEL_SHA256;
+    const oldFirmwareCaps = CAPS.HANDSHAKE_FRAGMENT;
+
+    it("keeps the new capability bit clear of the existing caps bits", () => {
+        expect(CAPS.PAIRING_LABEL_SHA256).toBe(1 << 2);
+        expect(CAPS.PAIRING_LABEL_SHA256 & CAPS.HANDSHAKE_FRAGMENT).toBe(0);
+        expect(CAPS.PAIRING_LABEL_SHA256 & CAPS.HANDSHAKE_V2).toBe(0);
+        expect(CAPS.PAIRING_LABEL_SHA256 & capsSuiteBit(1)).toBe(0);
+    });
+
+    it("flags a pre-migration pairing only when the device uses SHA-256 labels", () => {
+        expect(classifyPairingLabel(null, shaCaps)).toBe("legacy");
+        expect(classifyPairingLabel(undefined, shaCaps)).toBe("legacy");
+        expect(classifyPairingLabel(PAIRING_LABEL_LEGACY, shaCaps)).toBe("legacy");
+        expect(classifyPairingLabel("legacy-48", shaCaps)).toBe("legacy");
+    });
+
+    it("treats a confirmed SHA-256 pairing and an unconfirmed attempt differently", () => {
+        expect(classifyPairingLabel(PAIRING_LABEL_SCHEME, shaCaps)).toBe("current");
+        // A first pairing that never reached PONG is not the upgrade case.
+        expect(classifyPairingLabel(PAIRING_LABEL_PENDING, shaCaps)).toBe("pending");
+    });
+
+    it("does not judge a device that predates the label scheme", () => {
+        expect(classifyPairingLabel(null, oldFirmwareCaps)).toBe("unknown");
+        expect(classifyPairingLabel(null, 0)).toBe("unknown");
+    });
+
+    it("classifies the caps observed on 0.14.0 hardware", () => {
+        // SuperMini 0.14.0: fragment | v2 | label-sha256 | suite 1.
+        const hardwareCaps = 0x00000107;
+        expect(classifyPairingLabel(null, hardwareCaps)).toBe("legacy");
+        expect(classifyPairingLabel(PAIRING_LABEL_SCHEME, hardwareCaps)).toBe("current");
+        expect(classifyPairingLabel(PAIRING_LABEL_PENDING, hardwareCaps)).toBe("pending");
+    });
+
+    it("matches the firmware's known label vector", async () => {
+        // Same input as tools/host_tests/pairing_label_test.cpp: the 88-char
+        // base64 AUTH carries the transmitter's uncompressed P-256 key
+        // (0x04 || X=0..31 || Y=32..63). The label is the first 128 bits of
+        // SHA-256, as 32 lowercase hex chars.
+        const key = "BAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=";
+        expect(key).toHaveLength(88);
+        const digest = await sha256(new TextEncoder().encode(key));
+        expect(hex(digest).slice(0, 32)).toBe("b252c1eb124170e89b9d425b459d22ad");
     });
 });
 

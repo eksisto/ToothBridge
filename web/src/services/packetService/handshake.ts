@@ -35,6 +35,11 @@ export const CAPS = {
     HANDSHAKE_FRAGMENT: 1 << 0,
     /** Receiver supports the v2 hybrid key exchange handshake (batch 2). */
     HANDSHAKE_V2: 1 << 1,
+    /**
+     * Receiver registers transmitters under a 128-bit SHA-256 pairing label
+     * instead of the retired 48-bit legacy label (batch 3, firmware >= 0.14.0).
+     */
+    PAIRING_LABEL_SHA256: 1 << 2,
 } as const;
 
 /**

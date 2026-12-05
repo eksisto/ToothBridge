@@ -128,6 +128,7 @@ function statusBorderClass(status: ConnectionStatus): string {
             [ConnectionStatus.verifying]: "border-blueish animate-pulse",
             [ConnectionStatus.mismatch]: "border-secondary",
             [ConnectionStatus.downgrade]: "border-secondary",
+            [ConnectionStatus.legacyPairing]: "border-secondary",
             [ConnectionStatus.scanning]: "border-blueish animate-pulse",
         }[status] || "border-orange"
     );
@@ -239,6 +240,29 @@ function ConnectionBanner({ onChangeOverlay }: ConnectionBannerProps) {
                     <ExclamationTriangleIcon className="h-5 w-5 text-secondary shrink-0" />
                     <span className="text-text text-sm font-body break-words">
                         {t('navbar.banner.downgrade')}
+                    </span>
+                </div>
+                <button
+                    onClick={() => onChangeOverlay("pair")}
+                    className="bg-secondary text-white font-medium text-sm px-3 py-1.5 rounded-md hover:bg-secondary/85 transition-colors cursor-pointer shrink-0"
+                >
+                    <LinkIcon className="h-4 w-4 mr-1.5 inline" />
+                    {t('navbar.banner.repair')}
+                </button>
+            </div>
+        );
+    }
+
+    // Firmware >= 0.14.0 registers transmitters under SHA-256 labels. A
+    // pairing saved before that upgrade is no longer recognized; this is a
+    // migration prompt, not a device that was never paired.
+    if (status === ConnectionStatus.legacyPairing) {
+        return (
+            <div className="w-full bg-secondary/20 border-b border-secondary px-5 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                    <ExclamationTriangleIcon className="h-5 w-5 text-secondary shrink-0" />
+                    <span className="text-text text-sm font-body break-words">
+                        {t('navbar.banner.legacyPairing')}
                     </span>
                 </div>
                 <button
@@ -523,7 +547,8 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
         || status === ConnectionStatus.unsupported
         || status === ConnectionStatus.verifying
         || status === ConnectionStatus.mismatch
-        || status === ConnectionStatus.downgrade;
+        || status === ConnectionStatus.downgrade
+        || status === ConnectionStatus.legacyPairing;
 
     // Auto-close the pair overlay when pairing just succeeded or the device
     // dropped — but NOT when it was opened while already ready (Re-pair
