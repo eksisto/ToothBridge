@@ -1,4 +1,5 @@
 #include "ble.h"
+#include "ble_v2.h"
 #include "StateManager.h"
 
 static const char* TAG = "BLE_AUTH";
@@ -32,7 +33,11 @@ bool generateSharedSecret(toothpaste_DataPacket* packet, SecureSession* session)
   }
   ESP_LOGD(TAG, "Base64 decoded, peer public key, length: %d", peerKeyLen);
 
-  if (session->computeSharedSecret(peerKeyArray, peerKeyLen, base64Input) != 0) {
+  // A new pairing over v2 is enrolled only after KEM_CT is accepted (batch 3).
+  // v1-only clients and ATECC builds keep the immediate-commit behavior.
+  const bool deferCommit = (packet->cryptoSuite == 1) && toothpaste::v2Supported();
+  if (session->computeSharedSecret(peerKeyArray, peerKeyLen, base64Input,
+                                   deferCommit) != 0) {
     ESP_LOGE(TAG, "Shared secret computation failed");
     stateManager->setState(ERROR);
     return false;
@@ -54,6 +59,10 @@ bool generateSharedSecret(toothpaste_DataPacket* packet, SecureSession* session)
 bool authenticateClient(toothpaste_DataPacket* packet, SecureSession* session)
 {
   ESP_LOGD(TAG, "Entered authenticateClient");
+
+  // Reconnecting supersedes any pairing that never completed v2. Its
+  // registration and ephemeral key must not survive into this session.
+  session->abortDeferredPairing();
 
   // Decode the base64 peer public key from the packet
   uint8_t peerKeyArray[65];

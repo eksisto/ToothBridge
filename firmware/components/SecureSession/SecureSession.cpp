@@ -26,7 +26,7 @@ static void swPrivateKeyName(uint8_t slot, char out[8])
 #endif
 
 // Class constructor
-SecureSession::SecureSession() : sharedReady(false), aesKeyReady(false)
+SecureSession::SecureSession() : sharedReady(false), pairingCommitDeferred_(false), aesKeyReady(false)
 {
     // PSA Crypto initialization handled in init() method
     private_key_id = 0;
@@ -34,6 +34,7 @@ SecureSession::SecureSession() : sharedReady(false), aesKeyReady(false)
     memset(sharedSecret, 0, ENC_KEYSIZE);
     memset(aesKey, 0, ENC_KEYSIZE);
     memset(peerPublicKeyRaw, 0, sizeof(peerPublicKeyRaw));
+    memset(deferredLabel_, 0, sizeof(deferredLabel_));
     peerPublicKeyLen = 0;
 }
 
@@ -202,6 +203,9 @@ static void sendPublicKey(void* arg) {
 // Enter pairing mode, generate a keypair, and send the public key to the transmitter
 void SecureSession::enterPairingMode() {
   ESP_LOGI(TAG, "Entering pairing mode");
+  // A new pairing supersedes any registration left pending by an interrupted
+  // v2 handshake, and the old ephemeral key must not be reused.
+  abortDeferredPairing();
   stateManager->setState(PAIRING);
 
   uint8_t pubKey[PUBKEY_SIZE];
@@ -242,7 +246,9 @@ void SecureSession::enterPairingMode() {
 
 // Compute shared secret given the peer's public key.
 // Stores the peer key mapping to NVS and derives the session AES key.
-int SecureSession::computeSharedSecret(const uint8_t peerPublicKey[PUBKEY_SIZE * 2], size_t peerPubLen, const char* base64pubKey)
+int SecureSession::computeSharedSecret(const uint8_t peerPublicKey[PUBKEY_SIZE * 2],
+                                       size_t peerPubLen, const char* base64pubKey,
+                                       bool deferCommit)
 {
     ESP_LOGD(TAG, "Computing shared secret, peer key len=%u", (unsigned)peerPubLen);
 
@@ -304,18 +310,29 @@ int SecureSession::computeSharedSecret(const uint8_t peerPublicKey[PUBKEY_SIZE *
         return -1;
     }
 
-    // Store PeerPubKey : Slot mapping in NVS for later retrieval
-    int ret = commitPeerKey(label.c_str());
-    if (ret != 0) {
-        ESP_LOGE(TAG, "Failed to save peer key to NVS: %d", ret);
-        return ret;
+    if (deferCommit) {
+        // New pairing over v2: do not enroll until KEM_CT has been accepted.
+        // An interrupted or v2-stripped pairing must not leave a v1-usable
+        // registration behind.
+        memcpy(deferredLabel_, label.c_str(), SlotManager::LABEL_LEN);
+        deferredLabel_[SlotManager::LABEL_LEN] = '\0';
+        pairingCommitDeferred_ = true;
+        ESP_LOGI(TAG, "Pairing registration deferred until v2 completes");
+    } else {
+        // Store PeerPubKey : Slot mapping in NVS for later retrieval
+        int ret = commitPeerKey(label.c_str());
+        if (ret != 0) {
+            ESP_LOGE(TAG, "Failed to save peer key to NVS: %d", ret);
+            return ret;
+        }
     }
 
     // Derive the session AES key from the shared secret using HKDF. This also
     // generates sessionSalt, which CHALLENGE and the v2 combiner need.
-    ret = deriveAESKeyFromSecret(base64pubKey);
+    int ret = deriveAESKeyFromSecret(base64pubKey);
     if (ret != 0) {
         ESP_LOGE(TAG, "Failed to derive AES key from shared secret: %d", ret);
+        if (deferCommit) abortDeferredPairing();
         return ret;
     }
 
@@ -404,6 +421,50 @@ int SecureSession::commitPeerKey(const char* label)
 #endif
 
     return 0;
+}
+
+bool SecureSession::commitDeferredPairing()
+{
+    if (!pairingCommitDeferred_) return true;
+
+    char label[SlotManager::LABEL_LEN + 1];
+    memcpy(label, deferredLabel_, sizeof(label));
+    label[SlotManager::LABEL_LEN] = '\0';
+    pairingCommitDeferred_ = false;
+
+    if (commitPeerKey(label) != 0) {
+        ESP_LOGE(TAG, "Deferred pairing commit failed");
+        slotManager_.release();
+        memset(deferredLabel_, 0, sizeof(deferredLabel_));
+        return false;
+    }
+
+    memset(deferredLabel_, 0, sizeof(deferredLabel_));
+    ESP_LOGI(TAG, "Deferred pairing committed after v2");
+    return true;
+}
+
+void SecureSession::abortDeferredPairing()
+{
+    if (!pairingCommitDeferred_) return;
+
+    pairingCommitDeferred_ = false;
+    memset(deferredLabel_, 0, sizeof(deferredLabel_));
+    slotManager_.release();
+
+#ifdef USE_SOFTWARE_CRYPTO
+    // The key was generated for the abandoned pairing; it must not survive as
+    // a usable v1 credential.
+    if (private_key_id != 0) {
+        psa_destroy_key(private_key_id);
+        private_key_id = 0;
+    }
+#endif
+    memset(sharedSecret, 0, sizeof(sharedSecret));
+    sharedReady = false;
+    memset(aesKey, 0, sizeof(aesKey));
+    aesKeyReady = false;
+    ESP_LOGW(TAG, "Deferred pairing aborted; key material discarded");
 }
 
 // Derive AES key from the session's shared secret

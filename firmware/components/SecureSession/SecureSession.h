@@ -47,8 +47,21 @@ public:
     // Trigger pairing: generate keypair, encode, set device state, and schedule HID transmission
     void enterPairingMode();
 
-    // Compute shared secret given peer public key bytes
-    int computeSharedSecret(const uint8_t peerPublicKey[PUBKEY_SIZE], size_t peerPubLen, const char* base64pubKey);
+    // Compute shared secret given peer public key bytes.
+    // deferCommit: do not persist the pairing registration yet. Batch 3 uses
+    // this for new pairings that requested v2; commitDeferredPairing() runs
+    // after the hybrid handshake completes.
+    int computeSharedSecret(const uint8_t peerPublicKey[PUBKEY_SIZE], size_t peerPubLen,
+                            const char* base64pubKey, bool deferCommit = false);
+
+    // Finalize a pairing whose registration was deferred. Returns true when
+    // there was nothing pending or the commit succeeded.
+    bool commitDeferredPairing();
+
+    // Drop a deferred pairing (v2 failed, AUTH restarted, or the connection
+    // never completed). Also releases the reserved slot and the ephemeral
+    // ECDH key so a half-finished v2 pairing cannot be used over v1.
+    void abortDeferredPairing();
 
     // Encrypt plaintext buffer, outputs ciphertext and auth tag
     int encrypt(
@@ -129,6 +142,10 @@ private:
     // Shared secret and session key management
     String hashKey(const char* longKey);
     bool sharedReady;
+
+    // Pairing registration waiting for the v2 handshake to finish.
+    char deferredLabel_[SlotManager::LABEL_LEN + 1];
+    bool pairingCommitDeferred_;
 
     // Raw peer public key from the AUTH packet; part of the v2 transcript.
     uint8_t peerPublicKeyRaw[65];

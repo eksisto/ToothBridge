@@ -49,6 +49,19 @@ void secureZero(void* p, size_t n)
     while (n--) *v++ = 0;
 }
 
+// A failed v2 handshake is terminal for the connection. If this connection
+// was also enrolling a new pairing, its deferred registration is discarded:
+// a v2-capable transmitter must not end up with a v1-usable pairing after
+// v2 fails (PQC_PLAN.md batch 3).
+bool failV2(SecureSession* session)
+{
+    if (session != nullptr) session->abortDeferredPairing();
+    secureZero(s_kemSk, sizeof(s_kemSk));
+    secureZero(s_k0, sizeof(s_k0));
+    s_state = V2State::kFailed;
+    return false;
+}
+
 size_t fragmentPayloadForMtu(uint16_t mtu)
 {
     if (mtu <= 96) return 0;
@@ -130,13 +143,11 @@ bool v2Offer(SecureSession* session)
     }
     if (!session->sharedSecretInRam()) {
         ESP_LOGE(TAG, "v2 requires the ECDH shared secret in RAM");
-        s_state = V2State::kFailed;
-        return false;
+        return failV2(session);
     }
     if (!session->isSharedSecretReady()) {
         ESP_LOGE(TAG, "v2 offered before the shared secret is ready");
-        s_state = V2State::kFailed;
-        return false;
+        return failV2(session);
     }
 
     v2Reset();
@@ -144,9 +155,7 @@ bool v2Offer(SecureSession* session)
     int64_t t0 = esp_timer_get_time();
     if (pqc_keypair(s_kemPk, s_kemSk) != 0) {
         ESP_LOGE(TAG, "ML-KEM keygen failed");
-        secureZero(s_kemSk, sizeof(s_kemSk));
-        s_state = V2State::kFailed;
-        return false;
+        return failV2(session);
     }
     int64_t keygenUs = esp_timer_get_time() - t0;
 
@@ -154,30 +163,21 @@ bool v2Offer(SecureSession* session)
                             session->sharedSecretBytes(), SecureSession::ENC_KEYSIZE,
                             kKexInfo, s_k0, sizeof(s_k0)) != 0) {
         ESP_LOGE(TAG, "K0 derivation failed");
-        secureZero(s_kemSk, sizeof(s_kemSk));
-        secureZero(s_k0, sizeof(s_k0));
-        s_state = V2State::kFailed;
-        return false;
+        return failV2(session);
     }
 
     uint16_t mtu = (bleConnId != 0) ? ble_att_mtu(bleConnId) : 0;
     const size_t payload = fragmentPayloadForMtu(mtu);
     if (payload < kMinFragmentPayload) {
         ESP_LOGE(TAG, "ATT MTU %u too small for KEM_PUB fragments", mtu);
-        secureZero(s_kemSk, sizeof(s_kemSk));
-        secureZero(s_k0, sizeof(s_k0));
-        s_state = V2State::kFailed;
-        return false;
+        return failV2(session);
     }
     const uint32_t fragCount =
         static_cast<uint32_t>((kKemPkLen + payload - 1) / payload);
     if (fragCount > 32) {
         ESP_LOGE(TAG, "KEM_PUB needs %lu fragments (max 32)",
                  static_cast<unsigned long>(fragCount));
-        secureZero(s_kemSk, sizeof(s_kemSk));
-        secureZero(s_k0, sizeof(s_k0));
-        s_state = V2State::kFailed;
-        return false;
+        return failV2(session);
     }
 
     t0 = esp_timer_get_time();
@@ -197,10 +197,7 @@ bool v2Offer(SecureSession* session)
         pb_ostream_t stream = pb_ostream_from_buffer(plaintext, sizeof(plaintext));
         if (!pb_encode(&stream, toothpaste_HandshakePacket_fields, &fragment)) {
             ESP_LOGE(TAG, "KEM_PUB fragment encode failed: %s", PB_GET_ERROR(&stream));
-            secureZero(s_kemSk, sizeof(s_kemSk));
-            secureZero(s_k0, sizeof(s_k0));
-            s_state = V2State::kFailed;
-            return false;
+            return failV2(session);
         }
 
         uint8_t iv[SecureSession::IV_SIZE];
@@ -209,10 +206,7 @@ bool v2Offer(SecureSession* session)
         if (session->encryptWithKey(s_k0, plaintext, stream.bytes_written,
                                     ciphertext, iv, tag) != 0) {
             ESP_LOGE(TAG, "KEM_PUB fragment encryption failed");
-            secureZero(s_kemSk, sizeof(s_kemSk));
-            secureZero(s_k0, sizeof(s_k0));
-            s_state = V2State::kFailed;
-            return false;
+            return failV2(session);
         }
 
         notifyHandshakeFragment(iv, ciphertext, stream.bytes_written, tag);
@@ -255,20 +249,14 @@ bool v2HandleMessage(SecureSession* session, uint8_t type,
     if (type != kHandshakeKemCt || len != kKemCtLen) {
         ESP_LOGW(TAG, "unexpected v2 message type=%u len=%u",
                  static_cast<unsigned>(type), static_cast<unsigned>(len));
-        s_state = V2State::kFailed;
-        secureZero(s_kemSk, sizeof(s_kemSk));
-        secureZero(s_k0, sizeof(s_k0));
-        return false;
+        return failV2(session);
     }
 
     int64_t t0 = esp_timer_get_time();
     uint8_t ssKem[kSsLen];
     if (pqc_decaps(ssKem, data, s_kemSk) != 0) {
         ESP_LOGE(TAG, "ML-KEM decapsulation failed");
-        secureZero(s_kemSk, sizeof(s_kemSk));
-        secureZero(s_k0, sizeof(s_k0));
-        s_state = V2State::kFailed;
-        return false;
+        return failV2(session);
     }
     int64_t decapsUs = esp_timer_get_time() - t0;
     // The ephemeral secret is single-use; erase it before any further work.
@@ -295,17 +283,21 @@ bool v2HandleMessage(SecureSession* session, uint8_t type,
     if (!ok) {
         ESP_LOGE(TAG, "v2 session key derivation failed");
         secureZero(kSess, sizeof(kSess));
-        secureZero(s_k0, sizeof(s_k0));
-        s_state = V2State::kFailed;
-        return false;
+        return failV2(session);
+    }
+
+    // A new pairing is enrolled only now, after the hybrid handshake proved
+    // that both sides completed it. v1 reconnects have nothing pending.
+    if (!session->commitDeferredPairing()) {
+        ESP_LOGE(TAG, "v2 pairing registration failed");
+        secureZero(kSess, sizeof(kSess));
+        return failV2(session);
     }
 
     if (session->setSessionKey(kSess) != 0) {
         ESP_LOGE(TAG, "v2 setSessionKey failed");
         secureZero(kSess, sizeof(kSess));
-        secureZero(s_k0, sizeof(s_k0));
-        s_state = V2State::kFailed;
-        return false;
+        return failV2(session);
     }
     secureZero(kSess, sizeof(kSess));
     secureZero(s_k0, sizeof(s_k0));
