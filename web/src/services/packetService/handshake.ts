@@ -40,6 +40,8 @@ export const CAPS = {
      * instead of the retired 48-bit legacy label (batch 3, firmware >= 0.14.0).
      */
     PAIRING_LABEL_SHA256: 1 << 2,
+    /** Receiver supports suite 2: ML-DSA-65 identity + ML-KEM-1024 (batch 5). */
+    PQC_IDENTITY: 1 << 3,
 } as const;
 
 /**

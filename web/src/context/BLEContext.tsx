@@ -9,7 +9,7 @@ import {
 import type { RefObject, ReactNode } from "react";
 import i18n from "../i18n";
 import { keyExists, loadBase64, saveBase64 } from "../services/localSecurity/EncryptedStorage";
-import { ECDHContext } from "./ECDHContext";
+import { ECDHContext, invertKeyCase } from "./ECDHContext";
 import {
     createUnencryptedPacket,
     unpackResponsePacket,
@@ -35,6 +35,14 @@ import {
     PAIRING_LABEL_LEGACY,
     PAIRING_LABEL_SCHEME,
 } from "../services/packetService/v2";
+import {
+    IDENTITY_CHUNK_UUIDS,
+    identityCommitment,
+    parseIdentityPackage,
+    supportsPqcIdentity,
+    V3_HANDSHAKE_TYPE,
+    V3_PROTOCOL,
+} from "../services/packetService/v3";
 import {
     createTransport,
     SERVICE_UUID,
@@ -151,6 +159,9 @@ export interface BLEContextValue {
     sendUnencrypted: (inputString: string, cryptoSuite?: number) => Promise<void>;
     // Forget the v2 capability pin after a user-initiated re-pair.
     forgetKnownCaps: (macAddress: string) => void;
+    // Suite-2 pairing. Resolves false when the device exposes no identity
+    // chunks (pre-batch-5 firmware); the caller then uses the legacy flow.
+    pairPqcDevice: (commitment: string) => Promise<boolean>;
     retryVerify: () => void;
     lastSendError: string | null;
     dismissSendError: () => void;
@@ -198,6 +209,12 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         loadKeys,
         createEncryptedPackets,
         resetSession,
+        hasPqcIdentity,
+        createPqcIdentity,
+        loadPqcIdentity,
+        pqcIdentityLabel,
+        createPlaintextHandshakePackets,
+        finishV3Handshake,
         prepareV2Handshake,
         decryptHandshakeBytes,
         createV2KemCtPackets,
@@ -222,6 +239,17 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     const v2ReadyRef = useRef<Promise<void>>(Promise.resolve());
     const v2TimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+    // Suite-2 handshake state. The board's KEM_PUB and BOARD_SIG arrive as
+    // plaintext HANDSHAKE_FRAGMENT notifications; KEM_CT and CLIENT_SIG go out
+    // as plaintext HANDSHAKE_PACKETs. No ECDH material is involved.
+    const v3IntentRef = useRef(false);
+    const v3StateRef = useRef<"idle" | "waiting-board" | "waiting-pong">("idle");
+    const v3SaltRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+    const v3KemPubRef = useRef<Uint8Array | null>(null);
+    const v3BoardSigRef = useRef<Uint8Array | null>(null);
+    const v3KemPubFragmentSizeRef = useRef(0);
+    const v3TimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
     // File transfer state. Only one transfer is active at a time; the Files
     // view serializes uploads. Waiter refs are resolved by the notify handler.
     const [fileCaps, setFileCaps] = useState<FileCaps | null>(null);
@@ -240,10 +268,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // cryptoSuite is the handshake intent (0 = v1, 1 = request v2).
     const sendUnencrypted = async (inputString: string, cryptoSuite = 0): Promise<void> => {
         try {
-            // cryptoSuite=1 on AUTH means "request v2"; the CHALLENGE handler
-            // uses this flag to decide between the v2 and v1 paths. This also
-            // covers the pairing overlay, which sends AUTH directly.
+            // cryptoSuite on AUTH is the handshake intent: 0 = v1,
+            // 1 = request v2, 2 = request suite 2.
             if (cryptoSuite === 1) v2IntentRef.current = true;
+            if (cryptoSuite === 2) v3IntentRef.current = true;
             const packetData = createUnencryptedPacket(inputString, cryptoSuite);
             await transportRef.current!.write(PACKET_CHARACTERISTIC_UUID, packetData);
         } catch (error) {
@@ -606,6 +634,33 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         v2KemPubFragmentSizeRef.current = 0;
     };
 
+    const clearV3Timer = () => {
+        if (v3TimerRef.current) {
+            clearTimeout(v3TimerRef.current);
+            v3TimerRef.current = null;
+        }
+    };
+
+    const resetV3Runtime = () => {
+        clearV3Timer();
+        handshakeReassembler.reset();
+        v3StateRef.current = "idle";
+        v3SaltRef.current = null;
+        v3KemPubRef.current = null;
+        v3BoardSigRef.current = null;
+        v3KemPubFragmentSizeRef.current = 0;
+    };
+
+    // A suite-2 failure is fatal for this connection: the identity handshake
+    // is the only authentication on this path, so there is nothing to fall
+    // back to.
+    const failV3 = (message: string) => {
+        console.error("[v3]", message);
+        resetV3Runtime();
+        resetSession();
+        setStatus(ConnectionStatus.mismatch);
+    };
+
     // A v2 failure is fatal for this connection: do not fall back to v1,
     // otherwise an active attacker could strip the handshake.
     const failV2 = (message: string) => {
@@ -654,12 +709,20 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     const dismissSendError = useCallback(() => setLastSendError(null), []);
 
     // Try to load the self public key from storage and send it unencrypted.
-    // cryptoSuite=1 asks for the v2 hybrid handshake; old firmware ignores the
-    // field and answers with v1 caps.
+    // A stored ML-DSA identity selects suite 2; otherwise cryptoSuite=1 asks
+    // for the v2 hybrid handshake and old firmware ignores the field.
     const sendAuth = async (device: ClipboardDevice): Promise<void> => {
         if (!transportRef.current) return;
 
         try {
+            if (await hasPqcIdentity(device.macAddress)) {
+                await loadPqcIdentity(device.macAddress);
+                const label = await pqcIdentityLabel();
+                v3IntentRef.current = true;
+                v2IntentRef.current = false;
+                await sendUnencrypted(label, V3_PROTOCOL.suite);
+                return;
+            }
             const selfPublicKey = await loadBase64(device.macAddress, "SelfPublicKey");
             if (selfPublicKey) {
                 v2IntentRef.current = true;
@@ -761,6 +824,181 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         }
     };
 
+    // ---------------------------------------------------- suite 2 (batch 5)
+
+    // Read the board identity package from the 13 read-only chunks and
+    // return the trimmed package. Returns null on pre-batch-5 firmware, where
+    // the first characteristic does not exist.
+    const readBoardIdentityPackage = async (tp: Transport): Promise<Uint8Array | null> => {
+        const chunks: Uint8Array[] = [];
+        // The first chunk answers "does this firmware have suite 2?". A later
+        // read failure is an error, not a reason to fall back and discard a
+        // valid suite-2 identity.
+        try {
+            chunks.push(await tp.read(IDENTITY_CHUNK_UUIDS[0]));
+        } catch {
+            return null;
+        }
+        for (const uuid of IDENTITY_CHUNK_UUIDS.slice(1)) {
+            chunks.push(await tp.read(uuid));
+        }
+        const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+        if (total < V3_PROTOCOL.identityHeaderBytes) {
+            throw new Error("Device identity chunks are empty");
+        }
+        const all = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+            all.set(chunk, offset);
+            offset += chunk.length;
+        }
+        const pkLen = all[8] | (all[9] << 8);
+        const packageLen = V3_PROTOCOL.identityHeaderBytes + pkLen;
+        if (packageLen > all.length) {
+            throw new Error("Device identity package is truncated");
+        }
+        const packageBytes = all.slice(0, packageLen);
+        parseIdentityPackage(packageBytes);
+        return packageBytes;
+    };
+
+    // The pairing code is base64(SHA-256(package)); a Caps Lock left on flips
+    // the letters, so accept the inverted form too.
+    const commitmentMatches = async (packageBytes: Uint8Array, input: string): Promise<boolean> => {
+        const expected = await identityCommitment(packageBytes);
+        const trimmed = input.trim();
+        return trimmed === expected || invertKeyCase(trimmed) === expected;
+    };
+
+    // Pair with a suite-2 device. Returns false when the device exposes no
+    // identity chunks; the caller then runs the legacy P-256 pairing flow.
+    const pairPqcDevice = async (commitment: string): Promise<boolean> => {
+        const tp = transportRef.current;
+        const dev = device;
+        if (!tp || !dev) throw new Error("Not connected");
+
+        const boardPackage = await readBoardIdentityPackage(tp);
+        if (!boardPackage) return false;
+
+        if (!(await commitmentMatches(boardPackage, commitment))) {
+            throw new Error("Pairing code does not match the device identity");
+        }
+
+        await createPqcIdentity(dev.macAddress, boardPackage);
+        await saveBase64(dev.macAddress, "IdentityScheme", "pending");
+        forgetKnownCaps(dev.macAddress);
+
+        const label = await pqcIdentityLabel();
+        v3IntentRef.current = true;
+        v2IntentRef.current = false;
+        await sendUnencrypted(label, V3_PROTOCOL.suite);
+        console.log("[v3] suite-2 pairing started");
+        return true;
+    };
+
+    // Suite 2 begins with the transmitter's identity package; the board answers
+    // with its ephemeral KEM key and a signature over the whole exchange.
+    const startV3Handshake = async (
+        deviceObj: ClipboardDevice,
+        salt: Uint8Array<ArrayBuffer>
+    ): Promise<void> => {
+        const tp = transportRef.current;
+        if (!tp) {
+            failV3("missing transport");
+            return;
+        }
+        clearVerifyTimer();
+        resetV3Runtime();
+        v3StateRef.current = "waiting-board";
+        v3SaltRef.current = salt;
+        setStatus(ConnectionStatus.verifying);
+
+        try {
+            const clientPackage = await loadPqcIdentity(deviceObj.macAddress);
+            // The web host has no MTU API. 160 B keeps every DataPacket under
+            // an ATT MTU of 256; the largest message (CLIENT_SIG) then needs
+            // 21 fragments, inside the 32-fragment reassembly cap.
+            for await (const packet of createPlaintextHandshakePackets(
+                V3_HANDSHAKE_TYPE.CLIENT_IDENTITY, clientPackage, 160)) {
+                await tp.write(PACKET_CHARACTERISTIC_UUID, toBinary(ToothPacketPB.DataPacketSchema, packet));
+            }
+        } catch (error) {
+            failV3(`CLIENT_IDENTITY failed: ${getErrorMessage(error)}`);
+            return;
+        }
+        v3TimerRef.current = setTimeout(() => failV3("KEM_PUB/BOARD_SIG timeout"), 10000);
+    };
+
+    const completeV3 = async (): Promise<void> => {
+        const salt = v3SaltRef.current;
+        const kemPub = v3KemPubRef.current;
+        const boardSig = v3BoardSigRef.current;
+        const tp = transportRef.current;
+        if (!salt || !kemPub || !boardSig || !tp) {
+            failV3("missing suite-2 handshake state");
+            return;
+        }
+        try {
+            const { kemCt, clientSig, transcriptHash } = await finishV3Handshake(kemPub, boardSig, salt);
+            // The board's fragment size reflects the negotiated MTU, but the
+            // web client is deliberately conservative: 160 B works at MTU 256.
+            const fragmentSize = Math.min(160, v3KemPubFragmentSizeRef.current || 160);
+            for await (const packet of createPlaintextHandshakePackets(
+                V3_HANDSHAKE_TYPE.KEM_CT, kemCt, fragmentSize)) {
+                await tp.write(PACKET_CHARACTERISTIC_UUID, toBinary(ToothPacketPB.DataPacketSchema, packet));
+            }
+            for await (const packet of createPlaintextHandshakePackets(
+                V3_HANDSHAKE_TYPE.CLIENT_SIG, clientSig, fragmentSize)) {
+                await tp.write(PACKET_CHARACTERISTIC_UUID, toBinary(ToothPacketPB.DataPacketSchema, packet));
+            }
+            v3StateRef.current = "waiting-pong";
+            clearV3Timer();
+            sendVerifyPacket(transcriptHash);
+        } catch (error) {
+            failV3(`KEM_CT/CLIENT_SIG failed: ${getErrorMessage(error)}`);
+        }
+    };
+
+    // Plaintext HANDSHAKE_FRAGMENT notify from a suite-2 board.
+    const handleV3Response = async (payload: Uint8Array): Promise<void> => {
+        if (v3StateRef.current !== "waiting-board") return;
+        try {
+            const fragment = fromBinary(ToothPacketPB.HandshakePacketSchema, payload);
+            if (v3KemPubFragmentSizeRef.current === 0 && fragment.data.length > 0) {
+                v3KemPubFragmentSizeRef.current = fragment.data.length;
+            }
+            const result = handshakeReassembler.push(fragment);
+            if (result.status === "error") {
+                failV3(`handshake fragment rejected: ${result.reason}`);
+                return;
+            }
+            if (result.status !== "complete") return;
+
+            const message = result.message;
+            if (message.type === V3_HANDSHAKE_TYPE.KEM_PUB) {
+                if (message.data.length !== V3_PROTOCOL.kemPublicKeyBytes) {
+                    failV3(`KEM_PUB length ${message.data.length}`);
+                    return;
+                }
+                v3KemPubRef.current = message.data;
+                console.log("[v3] KEM_PUB received");
+                return;
+            }
+            if (message.type === V3_HANDSHAKE_TYPE.BOARD_SIG) {
+                if (message.data.length !== V3_PROTOCOL.signatureBytes) {
+                    failV3(`BOARD_SIG length ${message.data.length}`);
+                    return;
+                }
+                v3BoardSigRef.current = message.data;
+                await completeV3();
+                return;
+            }
+            failV3(`unexpected suite-2 message type=${message.type}`);
+        } catch (error) {
+            failV3(`suite-2 response decode failed: ${getErrorMessage(error)}`);
+        }
+    };
+
         // Subscribe to the response notification and dispatch its packets
     const subscribeToResponse = async (tp: Transport, deviceObj: ClipboardDevice): Promise<void> => {
         try {
@@ -774,7 +1012,24 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     setCaps(deviceCaps);
                     const salt = responsePacket.challengeData as Uint8Array<ArrayBuffer>;
 
-                    if (v2IntentRef.current) {
+                    if (v3IntentRef.current) {
+                        const choice = chooseHandshake(knownCapsRef.current, deviceCaps);
+                        if (choice === "v3") {
+                            await startV3Handshake(deviceObj, salt);
+                        } else if (choice === "downgrade") {
+                            console.error(
+                                "[v3] capability downgrade detected: device previously offered a stronger handshake",
+                                `(known=0x${knownCapsRef.current.toString(16)}, now=0x${deviceCaps.toString(16)})`
+                            );
+                            resetV3Runtime();
+                            setStatus(ConnectionStatus.downgrade);
+                        } else {
+                            // A stored ML-DSA identity cannot be used without
+                            // suite 2, and falling back would defeat the
+                            // downgrade protection.
+                            failV3(`device does not offer suite 2 (caps=0x${deviceCaps.toString(16)})`);
+                        }
+                    } else if (v2IntentRef.current) {
                         const choice = chooseHandshake(knownCapsRef.current, deviceCaps);
                         if (choice === "v2") {
                             await startV2Handshake(deviceObj, salt);
@@ -826,7 +1081,24 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     } catch {
                         labelScheme = null;
                     }
-                    if (classifyPairingLabel(labelScheme, responsePacket.caps) === "legacy") {
+                    let identityScheme: string | null = null;
+                    try {
+                        const stored = await loadBase64(deviceObj.macAddress, "IdentityScheme");
+                        identityScheme = typeof stored === "string" ? stored : null;
+                    } catch {
+                        identityScheme = null;
+                    }
+                    if (identityScheme === "pqc-mldsa65") {
+                        console.warn("[v3] device no longer recognizes this ML-DSA identity");
+                        setStatus(ConnectionStatus.legacyPairing);
+                    } else if (hasCapability(knownCapsRef.current, CAPS.PQC_IDENTITY)
+                        && !supportsPqcIdentity(responsePacket.caps)) {
+                        // The device used to offer suite 2 but now cannot even
+                        // name it in PEER_UNKNOWN: do not let this pass as a
+                        // routine re-pair.
+                        console.error("[v3] suite-2 capability disappeared");
+                        setStatus(ConnectionStatus.downgrade);
+                    } else if (classifyPairingLabel(labelScheme, responsePacket.caps) === "legacy") {
                         console.warn("[label] saved pairing predates the SHA-256 label migration");
                         setStatus(ConnectionStatus.legacyPairing);
                     } else {
@@ -841,7 +1113,13 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     if (expected && echoed && expected.length === echoed.length
                         && expected.every((byte, i) => byte === echoed[i])) {
                         clearVerifyTimer();
-                        if (v2StateRef.current === "waiting-pong") {
+                        if (v3StateRef.current === "waiting-pong") {
+                            saveKnownCaps(deviceObj.macAddress, capsRef.current);
+                            v3StateRef.current = "idle";
+                            void saveBase64(deviceObj.macAddress, "IdentityScheme", "pqc-mldsa65")
+                                .catch((error) => console.warn("[v3] failed to record identity scheme", error));
+                            console.log("[v3] suite-2 pure-PQC handshake complete");
+                        } else if (v2StateRef.current === "waiting-pong") {
                             // Successful v2 connection: remember the device's
                             // capabilities so a later v1-only answer is refused.
                             saveKnownCaps(deviceObj.macAddress, capsRef.current);
@@ -863,9 +1141,26 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     }
                 }
 
+                else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.UNSUPPORTED_SUITE) {
+                    console.error("Device rejected the requested cryptoSuite");
+                    if (v3IntentRef.current) {
+                        // A stored suite-2 identity cannot fall back to ECDH.
+                        console.error("[v3] device does not support cryptoSuite=2");
+                        resetV3Runtime();
+                        resetSession();
+                        setStatus(ConnectionStatus.downgrade);
+                    } else if (v2IntentRef.current) {
+                        failV2("device rejected cryptoSuite=1");
+                    } else {
+                        setStatus(ConnectionStatus.unsupported);
+                    }
+                }
+
                 else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.DECRYPT_FAILED) {
                     console.error("Device reports decryption failure (key mismatch)");
-                    if (v2StateRef.current !== "idle") {
+                    if (v3StateRef.current !== "idle") {
+                        failV3("device reported DECRYPT_FAILED during the suite-2 handshake");
+                    } else if (v2StateRef.current !== "idle") {
                         failV2("device reported DECRYPT_FAILED during the v2 handshake");
                     } else {
                         clearVerifyTimer();
@@ -874,9 +1169,12 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                 }
 
                 else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.HANDSHAKE_FRAGMENT) {
-                    // Batch 1: decrypt/reassemble and log; batch 2 consumes KEM_PUB.
                     if (responsePacket.handshakeData && responsePacket.handshakeData.length > 0) {
-                        void handleHandshakeResponse(responsePacket.handshakeData);
+                        if (v3StateRef.current !== "idle") {
+                            void handleV3Response(responsePacket.handshakeData);
+                        } else {
+                            void handleHandshakeResponse(responsePacket.handshakeData);
+                        }
                     }
                 }
 
@@ -988,6 +1286,9 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         tp.onDisconnected(() => {
             clearVerifyTimer(); // Cancel any in-flight VERIFY exchange
             resetV2Runtime();
+            resetV3Runtime();
+            v3IntentRef.current = false;
+            v2IntentRef.current = false;
             resetSession(); // Wipe SS/K0/K_sess from this connection
             capsRef.current = 0;
             setCaps(0);
@@ -1014,7 +1315,9 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
         knownCapsRef.current = loadKnownCaps(connected.macAddress);
         v2IntentRef.current = false;
+        v3IntentRef.current = false;
         resetV2Runtime();
+        resetV3Runtime();
 
         setTransport(tp);
         setDevice(deviceObj);
@@ -1022,9 +1325,12 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         console.log("Connected to device:", deviceObj.name, "MAC:", deviceObj.macAddress);
         await subscribeToResponse(tp, deviceObj); // Subscribe to the BLE characteristic that notifies when a HID message has finished sending
 
-        // Get the MAC : PubKey mapping from storage, if we don't have it we need to pair first
-        if (!(await keyExists(deviceObj.macAddress))) {
-            console.error("ECDH keys not found for device", deviceObj.macAddress);
+        // Get the MAC : key mapping from storage. Suite-2 pairings store an
+        // ML-DSA identity instead of an ECDH key, so both count.
+        const legacyPaired = await keyExists(deviceObj.macAddress);
+        const pqcPaired = await hasPqcIdentity(deviceObj.macAddress);
+        if (!legacyPaired && !pqcPaired) {
+            console.error("No stored identity for device", deviceObj.macAddress);
             setStatus(ConnectionStatus.connected);
         }
 
@@ -1096,6 +1402,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         sendEncrypted,
         sendUnencrypted,
         forgetKnownCaps,
+        pairPqcDevice,
         retryVerify,
         lastSendError,
         dismissSendError,
@@ -1108,7 +1415,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         scanChoices,
         selectDevice,
         cancelDeviceSelection,
-    }), [device, transport, status, caps, forgetKnownCaps, connectToDevice, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, fileTransferActive, scanChoices]);
+    }), [device, transport, status, caps, forgetKnownCaps, pairPqcDevice, connectToDevice, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, fileTransferActive, scanChoices]);
 
     return (
         <BLEContext.Provider value={contextValue}>

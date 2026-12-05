@@ -21,12 +21,12 @@
         "connectTooltip": "Click to connect to a device, hold to rename it.",
         "holdToRename": "Hold to Rename",
         "banner": {
-            "keyMismatch": "Key mismatch — the device may have regenerated its keys. Please re-pair.",
-            "downgrade": "This device previously offered the post-quantum handshake but no longer does. Re-pair or update its firmware.",
+            "keyMismatch": "Security verification failed — the device may have reset its pairing. Please re-pair.",
+            "downgrade": "This device previously offered a stronger quantum-resistant connection but no longer does. Re-pair or update its firmware.",
             "retryVerify": "Retry verification",
             "repair": "Re-pair",
             "notRecognized": "This device doesn't recognize this browser. Pair the device to continue.",
-            "legacyPairing": "This pairing was saved before the device switched to SHA-256 identity labels. Re-pair to continue."
+            "legacyPairing": "This pairing is no longer recognized by the device (its security identity changed). Re-pair to continue."
         }
     },
     "bulkSend": {
@@ -75,7 +75,7 @@
         "fixLink": "Follow the banner above to finish pairing or verification, then type here.",
         "offlineBody": "Bring up the encrypted link first and this window becomes a wireless keyboard: every key you press here appears on the target host.",
         "offlineStep1": "Click Connect and pick your ToothPaste",
-        "offlineStep2": "On first use, paste the pairing key the device types out",
+        "offlineStep2": "On first use, paste the pairing code the device types out",
         "offlineStep3": "Once the link is ready, come back and type",
         "connectAction": "Connect device",
         "keyboardTitle": "On-screen keyboard",
@@ -116,16 +116,16 @@
     },
     "ecdh": {
         "title": "Pair Device - {{name}}",
-        "pairingKeyPlaceholder": "Pairing Key",
+        "pairingKeyPlaceholder": "Pairing Code",
         "pairButton": "Pair",
-        "keyHint": "Only use the key from the most recent long-press. If you have long-pressed more than once, long-press again and use the newest key it types out.",
-        "mismatch": "Key mismatch — this key doesn't belong to the device. Long-press the device button for 10 seconds and paste the key it types out.",
-        "rejected": "The device didn't accept this key. Make sure it is in pairing mode: hold its button for 10 seconds until the LED starts blinking.",
-        "capsLock": "Caps Lock is enabled - Pairing will still work (the key is corrected automatically), but turning it off before the device types its key is more reliable.",
+        "keyHint": "Use the 44-character code from the most recent long-press. The app compares it with the device's published identity before pairing.",
+        "mismatch": "Pairing code mismatch — it does not match this device's identity. Long-press the device button for 10 seconds and use the code it types out.",
+        "rejected": "The device didn't accept this pairing code. Make sure it is in pairing mode: hold its button for 10 seconds until the LED starts blinking.",
+        "capsLock": "Caps Lock is enabled — pairing still works (the code is corrected automatically), but turning it off before the device types its code is more reliable.",
         "howToTitle": "How to Pair your ToothPaste Device:",
-        "step1": "1. Click the Pairing Key text input above to highlight it.",
+        "step1": "1. Click the Pairing Code input above to highlight it.",
         "step2": "2. Hold the Button on your ToothPaste for 10 seconds until the LED starts blinking.",
-        "step3": "The device will input the pairing key into the text box, wait for it finish and the device will be paired."
+        "step3": "The device will type the pairing code into the box; wait for it to finish and pairing completes."
     },
     "update": {
         "title": "Update firmware",
@@ -265,7 +265,7 @@
             "card1Title": "Native, not a browser tab",
             "card1Body": "ToothBrush is a Tauri 2 desktop app. No Chromium requirement, no Web BLE support lottery. The link runs through Rust.",
             "card2Body": "Pairs with your ToothPaste receiver and sends keystrokes securely over BLE.",
-            "card3Body": "ECDH pairing, then AES-256-encrypted protobuf packets. On the ATECC build, keys never leave the crypto chip.",
+            "card3Body": "Quantum-resistant identity pairing and key exchange; data is protected with AES-256. On the ATECC build, classic keys never leave the crypto chip.",
             "card4Body": "Secrets live in your OS keyring, and the local script library is encrypted at rest with Argon2.",
             "card5Body": "Optional system-wide capture: keep typing into the target without focusing the app window (X11).",
             "card6Body": "Send files to the ToothPaste disk over the encrypted link. The target just sees a USB drive.",

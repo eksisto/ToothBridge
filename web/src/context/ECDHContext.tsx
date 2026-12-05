@@ -1,6 +1,6 @@
 import { createContext, useRef, useMemo } from "react";
 import type { ReactNode, RefObject } from "react";
-import { saveBase64, loadBase64 } from "../services/localSecurity/EncryptedStorage";
+import { saveBase64, loadBase64, deleteBase64 } from "../services/localSecurity/EncryptedStorage";
 import { ec as EC } from "elliptic";
 import { create, toBinary } from "@bufbuild/protobuf";
 
@@ -8,6 +8,22 @@ import * as ToothPacketPB from '../services/packetService/toothpacket/toothpacke
 import type { DataPacket, DataPacket_PacketID, EncryptedData } from '../services/packetService/toothpacket/toothpacket_pb.js';
 import { fragmentHandshakeMessage, HANDSHAKE_TRANSPORT, HANDSHAKE_TYPE } from '../services/packetService/handshake';
 import { deriveHandshakeKey, deriveSessionKey, encodeTranscript, sha256, PAIRING_LABEL_PENDING, V2_PROTOCOL } from '../services/packetService/v2';
+import {
+    base64ToBytes,
+    bytesToBase64,
+    deriveSessionKey as deriveV3SessionKey,
+    encodeBoardSigData,
+    encodeClientSigData,
+    encapsulate1024,
+    generateIdentity,
+    identityLabel,
+    parseIdentityPackage,
+    signClientData,
+    transcriptHash as v3TranscriptHash,
+    verifySignature,
+    V3_PROTOCOL,
+    type IdentityKeys,
+} from '../services/packetService/v3';
 
 const ec = new EC("p256"); // Define the elliptic curve (secp256r1)
 
@@ -40,10 +56,38 @@ export interface ECDHContextValue {
     decryptBytes: (payload: Uint8Array) => Promise<Uint8Array>;
 
     // --- v2 hybrid key exchange (PQC_PLAN.md batch 2) ---
-    /** 0 = legacy session, 1 = hybrid ML-KEM-768 session. */
+    /** 0 = legacy session, 1 = hybrid ML-KEM-768 session, 2 = suite 2. */
     sessionSuite: () => number;
     /** Drop all session secrets (disconnect). */
     resetSession: () => void;
+
+    // --- suite 2: pure-PQC identity (PQC_PLAN.md batch 5) ---
+    /** True when a stored ML-DSA identity exists for this device. */
+    hasPqcIdentity: (clientID: string) => Promise<boolean>;
+    /** Generate a fresh ML-DSA identity and persist it with the board package. */
+    createPqcIdentity: (clientID: string, boardPackage: Uint8Array) => Promise<Uint8Array>;
+    /** Load the stored identity and pinned board package; returns the client package. */
+    loadPqcIdentity: (clientID: string) => Promise<Uint8Array>;
+    /** Drop a stored suite-2 identity when the user falls back to legacy pairing. */
+    clearPqcIdentity: (clientID: string) => Promise<void>;
+    /** Pairing label for the loaded client identity package. */
+    pqcIdentityLabel: () => Promise<string>;
+    /** Encrypt-and-fragment replacement for suite 2: plaintext HandshakePackets. */
+    createPlaintextHandshakePackets: (
+        type: number,
+        payload: Uint8Array,
+        maxFragmentBytes?: number
+    ) => AsyncGenerator<DataPacket>;
+    /**
+     * Verify BOARD_SIG, encapsulate to the ephemeral KEM key, derive K_sess,
+     * and produce KEM_CT plus CLIENT_SIG. Board identity is pinned.
+     */
+    finishV3Handshake: (
+        kemPub: Uint8Array,
+        boardSig: Uint8Array,
+        salt: Uint8Array<ArrayBuffer>
+    ) => Promise<{ kemCt: Uint8Array; clientSig: Uint8Array; transcriptHash: Uint8Array }>;
+
     /** Derive K0 from the stored static ECDH secret and the CHALLENGE salt. */
     prepareV2Handshake: (salt: Uint8Array<ArrayBuffer>) => Promise<void>;
     /** Decrypt a KEM_PUB fragment with K0. */
@@ -111,6 +155,10 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
     const selfPublicKeyBytesRef = useRef<Uint8Array | null>(null);
     const handshakeKeyRef = useRef<Uint8Array | null>(null);
     const sessionSuiteRef = useRef(0);
+    // Suite 2: the transmitter's ML-DSA identity and the board identity
+    // package pinned during pairing.
+    const pqcIdentityRef = useRef<IdentityKeys | null>(null);
+    const pqcBoardIdentityRef = useRef<Uint8Array | null>(null);
 
     /**
      * Generate a new ECDH key pair using P-256 curve
@@ -467,6 +515,8 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
         selfPublicKeyBytesRef.current = null;
         handshakeKeyRef.current = null;
         sessionSuiteRef.current = 0;
+        pqcIdentityRef.current = null;
+        pqcBoardIdentityRef.current = null;
     };
 
     const prepareV2Handshake = async (salt: Uint8Array<ArrayBuffer>): Promise<void> => {
@@ -522,6 +572,113 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
         sessionSuiteRef.current = V2_PROTOCOL.suite;
         handshakeKeyRef.current = null;
         return transcriptHash;
+    };
+
+    // --- suite 2: pure-PQC identity (PQC_PLAN.md batch 5) ---
+
+    const hasPqcIdentity = async (clientID: string): Promise<boolean> => {
+        try {
+            return (await loadBase64(clientID, "PqcIdentitySeed")) != null;
+        } catch {
+            return false;
+        }
+    };
+
+    const createPqcIdentity = async (clientID: string, boardPackage: Uint8Array): Promise<Uint8Array> => {
+        parseIdentityPackage(boardPackage);  // reject malformed reads before storing
+        const seed = crypto.getRandomValues(new Uint8Array(32));
+        const identity = generateIdentity(seed);
+        await saveBase64(clientID, "PqcIdentitySeed", bytesToBase64(seed));
+        await saveBase64(clientID, "BoardIdentity", bytesToBase64(boardPackage));
+        pqcIdentityRef.current = identity;
+        pqcBoardIdentityRef.current = boardPackage;
+        sessionSuiteRef.current = 0;
+        return identity.packageBytes;
+    };
+
+    const loadPqcIdentity = async (clientID: string): Promise<Uint8Array> => {
+        const seedB64 = await loadBase64(clientID, "PqcIdentitySeed");
+        const boardB64 = await loadBase64(clientID, "BoardIdentity");
+        if (typeof seedB64 !== "string" || typeof boardB64 !== "string") {
+            throw new Error("Stored suite-2 identity is missing");
+        }
+        const seed = base64ToBytes(seedB64);
+        const boardPackage = base64ToBytes(boardB64);
+        parseIdentityPackage(boardPackage);
+        const identity = generateIdentity(seed);
+        pqcIdentityRef.current = identity;
+        pqcBoardIdentityRef.current = boardPackage;
+        sessionSuiteRef.current = 0;
+        return identity.packageBytes;
+    };
+
+    const pqcIdentityLabel = async (): Promise<string> => {
+        const identity = pqcIdentityRef.current;
+        if (!identity) throw new Error("No suite-2 identity loaded");
+        return identityLabel(identity.packageBytes);
+    };
+
+    const clearPqcIdentity = async (clientID: string): Promise<void> => {
+        pqcIdentityRef.current = null;
+        pqcBoardIdentityRef.current = null;
+        try {
+            await deleteBase64(clientID, "PqcIdentitySeed");
+            await deleteBase64(clientID, "BoardIdentity");
+            await deleteBase64(clientID, "IdentityScheme");
+        } catch (error) {
+            console.warn("[v3] failed to clear suite-2 identity", error);
+        }
+    };
+
+    /** Suite-2 handshake messages are plaintext; signatures bind them. */
+    const createPlaintextHandshakePackets = async function* (
+        type: number,
+        payload: Uint8Array,
+        maxFragmentBytes: number = HANDSHAKE_TRANSPORT.preferredFragmentBytes
+    ): AsyncGenerator<DataPacket> {
+        for (const fragment of fragmentHandshakeMessage(type, payload, maxFragmentBytes)) {
+            const plaintext = toBinary(ToothPacketPB.HandshakePacketSchema, fragment);
+            yield create(ToothPacketPB.DataPacketSchema, {
+                packetID: ToothPacketPB.DataPacket_PacketID.HANDSHAKE_PACKET,
+                cryptoSuite: V3_PROTOCOL.suite,
+                slowMode: false,
+                packetNumber: fragment.fragIndex + 1,
+                totalPackets: fragment.fragCount,
+                dataLen: plaintext.length,
+                encryptedData: plaintext,
+                iv: new Uint8Array(12),
+                tag: new Uint8Array(16),
+            });
+        }
+    };
+
+    const finishV3Handshake = async (
+        kemPub: Uint8Array,
+        boardSig: Uint8Array,
+        salt: Uint8Array<ArrayBuffer>
+    ): Promise<{ kemCt: Uint8Array; clientSig: Uint8Array; transcriptHash: Uint8Array }> => {
+        const identity = pqcIdentityRef.current;
+        const boardPackage = pqcBoardIdentityRef.current;
+        if (!identity || !boardPackage) throw new Error("Suite-2 identity not loaded");
+        if (kemPub.length !== V3_PROTOCOL.kemPublicKeyBytes) throw new Error("KEM public key length");
+        if (boardSig.length !== V3_PROTOCOL.signatureBytes) throw new Error("BOARD_SIG length");
+
+        const boardIdentity = parseIdentityPackage(boardPackage);
+        const boardSigData = encodeBoardSigData(salt, identity.packageBytes, boardPackage, kemPub);
+        if (!verifySignature(boardSig, boardSigData, boardIdentity.publicKey)) {
+            throw new Error("BOARD_SIG verification failed: board identity substitution or corrupted KEM_PUB");
+        }
+
+        const { cipherText: kemCt, sharedSecret: ssKem } = encapsulate1024(kemPub);
+        const tHash = await v3TranscriptHash(salt, identity.packageBytes, boardPackage, kemPub, kemCt);
+        const kSess = await deriveV3SessionKey(ssKem, salt, tHash);
+        aesKey.current = await importAesKeyBytes(kSess, ["encrypt", "decrypt"]);
+        sessionSuiteRef.current = V3_PROTOCOL.suite;
+        handshakeKeyRef.current = null;
+
+        const clientSigData = encodeClientSigData(salt, identity.packageBytes, boardPackage, kemPub, kemCt);
+        const clientSig = signClientData(clientSigData, identity.secretKey);
+        return { kemCt, clientSig, transcriptHash: tHash };
     };
 
     /**
@@ -647,6 +804,13 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
         decryptBytes,
         sessionSuite: () => sessionSuiteRef.current,
         resetSession,
+        hasPqcIdentity,
+        createPqcIdentity,
+        loadPqcIdentity,
+        clearPqcIdentity,
+        pqcIdentityLabel,
+        createPlaintextHandshakePackets,
+        finishV3Handshake,
         prepareV2Handshake,
         decryptHandshakeBytes,
         createV2KemCtPackets,

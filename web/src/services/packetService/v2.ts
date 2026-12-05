@@ -161,22 +161,32 @@ export function classifyPairingLabel(
     return "legacy";
 }
 
-export type HandshakeChoice = "v2" | "v1" | "downgrade";
+export type HandshakeChoice = "v3" | "v2" | "v1" | "downgrade";
 
 /**
  * Decide how to proceed after CHALLENGE.
  *
+ * - v3: the device advertises the suite-2 pure-PQC identity handshake.
  * - v2: the device advertises the hybrid handshake and suite 1.
- * - downgrade: the device previously advertised v2 but no longer does; refuse.
- * - v1: never seen v2 from this device; old firmware is still allowed.
+ * - downgrade: the device previously advertised v3 or v2 but no longer does;
+ *   refuse instead of falling back.
+ * - v1: never seen a stronger handshake from this device; old firmware is
+ *   still allowed.
  */
 export function chooseHandshake(knownCaps: number | null | undefined, currentCaps: number | null | undefined): HandshakeChoice {
     const current = currentCaps ?? 0;
     const known = knownCaps ?? 0;
+    const currentV3 = hasCapability(current, CAPS.PQC_IDENTITY) &&
+        hasCapability(current, capsSuiteBit(2));
+    const knownV3 = hasCapability(known, CAPS.PQC_IDENTITY) ||
+        hasCapability(known, capsSuiteBit(2));
+    if (currentV3) return "v3";
     if (supportsHybridHandshake(current) && supportsCryptoSuite(current, V2_PROTOCOL.suite)) {
-        return "v2";
+        // A device that used to offer suite 2 must not be allowed to settle
+        // for the weaker hybrid handshake.
+        return knownV3 ? "downgrade" : "v2";
     }
-    if (hasCapability(known, CAPS.HANDSHAKE_V2) || supportsCryptoSuite(known, V2_PROTOCOL.suite)) {
+    if (knownV3 || hasCapability(known, CAPS.HANDSHAKE_V2) || supportsCryptoSuite(known, V2_PROTOCOL.suite)) {
         return "downgrade";
     }
     return "v1";

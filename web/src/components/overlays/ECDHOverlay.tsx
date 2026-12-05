@@ -14,11 +14,11 @@ interface ECDHOverlayProps {
 
 const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
     const { t } = useTranslation();
-    const { processPeerKeyAndGenerateSharedSecret } = useContext(ECDHContext)!;
+    const { processPeerKeyAndGenerateSharedSecret, clearPqcIdentity } = useContext(ECDHContext)!;
     const [keyInput, setkeyInput] = useState("");
     const [error, setError] = useState<string | null>(null);
     const [capsLockEnabled, setCapsLockEnabled] = useState(false);
-    const { device, pktCharacteristic, status, sendUnencrypted, forgetKnownCaps } = useContext(BLEContext)!;
+    const { device, pktCharacteristic, status, sendUnencrypted, forgetKnownCaps, pairPqcDevice } = useContext(BLEContext)!;
     const keyRef = useRef<HTMLInputElement | null>(null);
     // Set once this overlay has sent an AUTH packet; distinguishes a fresh
     // PEER_UNKNOWN reply (device not in pairing mode) from the initial
@@ -58,24 +58,31 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
         }
     }
 
-    // Use the context function to handle entire key exchange
-    // This function will generate the shared secret and send the public key to the device
+    // Use the context function to handle entire key exchange.
+    // Suite-2 firmware exposes an ML-DSA identity package and the typed value
+    // is its SHA-256 commitment; pre-batch-5 firmware falls back to the old
+    // P-256 public-key paste.
     const computeSecret = async () => {
         try {
             setError(null);
             setisLoading(true);
 
-            // Use the comprehensive context function
-            const b64SelfPublic = await processPeerKeyAndGenerateSharedSecret(
-                keyInput.trim(),
-                device!.macAddress!
-            );
+            const usedPqc = await pairPqcDevice(keyInput.trim());
+            if (!usedPqc) {
+                // Pre-batch-5 firmware: drop any stale suite-2 identity so the
+                // next connect does not keep preferring suite 2.
+                await clearPqcIdentity(device!.macAddress!);
+                const b64SelfPublic = await processPeerKeyAndGenerateSharedSecret(
+                    keyInput.trim(),
+                    device!.macAddress!
+                );
 
-            await sleep(2000); // Wait for 2 seconds after generating the shared secret
-            // Re-pairing is the explicit way out of a capability pin, then ask
-            // for the v2 hybrid handshake (old firmware ignores the field).
-            forgetKnownCaps(device!.macAddress!);
-            await sendUnencrypted(b64SelfPublic, V2_PROTOCOL.suite);
+                await sleep(2000); // Wait for 2 seconds after generating the shared secret
+                // Re-pairing is the explicit way out of a capability pin, then ask
+                // for the v2 hybrid handshake (old firmware ignores the field).
+                forgetKnownCaps(device!.macAddress!);
+                await sendUnencrypted(b64SelfPublic, V2_PROTOCOL.suite);
+            }
             setAuthSent(true);
             setisLoading(false);
 
