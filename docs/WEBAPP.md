@@ -92,6 +92,13 @@ Web 侧生成物是 `src/services/packetService/toothpacket/toothpacket_pb.js`�
 - 算法向量与 k0/K_sess/transcript 的单测在 `v2.test.ts`；ML-KEM 与固件的字节级互通由 `tools/test_mlkem_interop.sh` 覆盖。
 - ATECC 构建不声明 v2，网页端会按首次接触回退 v1。
 
+## 配对标签迁移（固件 ≥ 0.14.0）
+
+- 固件把对端公钥的标签从 48 位旧哈希换成 SHA-256 截断 128 位（32 个小写十六进制字符）。升级固件会丢弃整张旧配对表，已配对过的设备必须重配。
+- 每个设备的本地记录多一个 `LabelScheme`：配对开始时写 `pending`，PONG 成功后按 `caps.PAIRING_LABEL_SHA256` 写 `sha256-128` 或 `legacy`。
+- 收到 PEER_UNKNOWN 时，`v2.ts` 的 `classifyPairingLabel()` 比较本地记录与设备 caps：设备已用新标签而本地不是 `sha256-128`，置 `ConnectionStatus.legacyPairing (8)`，横幅提示「配对早于 SHA-256 标签迁移，请重新配对」。`pending`（配对没完成）仍按普通未配对处理。
+- 重新配对会清除该设备的 v2 caps 钉扎，并重新写入标签方案；旧配对通过一次正常配对即可迁移。
+
 ## 固件版本兼容
 
 - 固件版本号定义在 `firmware/components/ble/ble.h`（`FIRMWARE_VERSION`），随响应通知下发。

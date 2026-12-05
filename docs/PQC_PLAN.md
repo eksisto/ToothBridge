@@ -175,6 +175,7 @@ KEM_PUB 用 K0 加密，目的是让主动攻击者无法替换它。没有这�
 | 0 | 已实施，评审待维护者确认 | 本文档；`tools/check_crypto_policy.py` + `.github/crypto-policy-allowlist.json` + `.github/workflows/ci.yml`；[PROTOCOL.md](PROTOCOL.md) 的「握手分片传输」「v2 密钥交换草案」两节 |
 | 1 | 已实施，真机回归通过 | proto 扩展；固件 `handshake_reassembly.{h,cpp}` + caps + suite 校验；`web/src/services/packetService/handshake.ts` + vitest；`tools/ble_probe.py` 的 caps/分片/重组/`--selftest`，以及无 HID 的 `--verify-only` 验证模式 |
 | 2 | 已实施，真机 v2 通过 | `firmware/components/pqc`（PQClean ML-KEM-768）；`ble_v2.{h,cpp}` + K0/K_sess/transcript；分片传输复用；noble / cryptography 客户端；caps 固化与降级拒绝 |
+| 3 | 已实施，真机通过 | 配对标签改 SHA-256 截断 128 位；`SlotManager` 标签版本迁移；新配对在 v2 完成前不落盘；caps 增加 `PAIRING_LABEL_SHA256`；网页端旧配对状态与重配提示；探针 `--re-pair`；固件 0.14.0 |
 
 相对本文原草案，批次 0/1 补了两处协议字段：
 
@@ -228,6 +229,43 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 - 选参考实现而不是手写。常数时间检查要覆盖解封装路径，KyberSlash 一类问题都出在除法与分支的编译结果上。
 - 临时密钥对在连接建立后立即擦除，断开时再擦一次。PSRAM 里不留副本。
 - 组合器只接受定长输入，长度不符直接失败，不做截断。
+
+### 批次 3 实施记录（2026-12-04）
+
+配对标签：
+
+- `SecureSession::hashKey` 改为 `SHA-256(base64(对端未压缩公钥))` 取前 16 字节，输出 32 个小写十六进制字符。截断与格式化抽成纯函数 `firmware/components/SecureSession/pairing_label.{h,cpp}`，主机测试 `tools/test_pairing_label.sh`（ASan + UBSan）覆盖 128 位截断、长度、大小写。
+- 同时修掉一个旧缺陷：AUTH 公钥的 base64 有 88 字符，旧代码把它拷进 70 字节缓冲再算标签，实际只哈希了前 69 字符。配对与重连都截断，所以表面上能用，但标签没有覆盖完整公钥。缓冲改为 96 字节（`BLE_CLIENT_PUBKEY_B64_SIZE`），新标签哈希完整 base64。旧标签本来就随本次迁移全部失效，不影响兼容。
+- `SlotManager::LABEL_LEN` 12 → 32，NVS 表加 `labelver=2`。旧表在 `load()` 时整张丢弃，软件模式同时清空 `swpkeys` 命名空间里无法再寻址的私钥。ATECC 芯片里的旧槽位不做批量擦除，新配对复用槽位时由 `atcab_genkey` 覆盖。
+- 软件模式私钥的 NVS 键改为按物理槽位命名（`pk0`…`pk7`）。ESP-IDF 的 NVS 键名上限是 15 字符，32 字符标签本身不能当键；标签仍然完整保存在 `SlotManager` 的表里。
+- LRU 容量与淘汰顺序未改。现有代码容量是 8 槽（`SlotManager::CAPACITY=8`，对应 ATECC slot 0–7）；`SecureSession::MAX_PAIRED_DEVICES=5` 是未被引用的常量。验收里写的「5 槽」与当前实现不一致，本批次按「行为不变」处理，没有改容量。
+
+新配对强制 v2：
+
+- PAIRING 状态下收到 `cryptoSuite=1` 的 AUTH 时，固件算完 ECDH、发出 CHALLENGE / KEM_PUB，但把登记写盘推迟到 KEM_CT 解封装成功之后（`SecureSession::commitDeferredPairing`）。v2 失败、超时或连接中断都调用 `abortDeferredPairing`，释放预留槽位并擦除临时 ECDH 私钥，不留下可走 v1 的登记。
+- 旧客户端（AUTH 不带 suite 1）与 ATECC 构建保持立即登记，兼容窗口内仍可配对/连接。
+- 重连路径在 `authenticateClient` 入口清掉可能残留的 deferred 状态，避免把上一次配对的标签和本次加载的私钥拼在一起。
+
+发射端与探针：
+
+- `ResponsePacket.caps` 新增 `PAIRING_LABEL_SHA256 (1 << 2)`，两种固件构建都置位。旧发射端忽略未知位。
+- 网页端记录每个设备的配对标签方案：配对开始时写 `pending`，PONG 成功后按 caps 写 `sha256-128` 或 `legacy`。收到 PEER_UNKNOWN 且本地方案不是 `sha256-128`（旧固件升级前的配对）时进入新的 `ConnectionStatus.legacyPairing (8)`，横幅明确提示重新配对，而不是泛泛的「设备未识别」。
+- `tools/ble_probe.py` 新增 `--re-pair`：清除本地身份、设备公钥与 caps 钉扎，走首次配对流程；收到 PEER_UNKNOWN 且固件声明 SHA-256 标签时给出明确提示。
+- 固件版本 0.14.0。
+
+验证状态：
+
+- 主机：`tools/test_pairing_label.sh`、`tools/test_slot_manager.sh`（LRU 顺序、槽位复用、v1 表迁移）、`tools/test_handshake_reassembly.sh`、`tools/test_v2_transcript.sh` 通过；`tools/check_crypto_policy.py` 通过（旧哈希白名单已删除）。
+- 网页：`npm run typecheck`、`npm test`（58 项）通过。
+- 构建：默认软件加密构建、SuperMini 构建与 ATECC 构建编译通过。
+- 真机（SuperMini，0.13.0 → 0.14.0，4 MB，软件加密，2026-12-05）：
+  - 迁移：启动日志出现 `Dropping 160-byte pre-v2 pairing table`、`swpkeys` 擦除与 `Peer registrations were reset...`；caps 从 `0x103` 变为 `0x107`（新增 `PAIRING_LABEL_SHA256`）。
+  - 旧配对：0.13.0 配对的探针身份收到 `PEER_UNKNOWN`，探针打印 `fw=0.14.0` 与 SHA-256 标签迁移提示。
+  - 重新配对：`--re-pair` 后 v2 VERIFY/PONG 通过（caps `0x107`，握手增量约 106–157 ms）。
+  - 重启持久化：重启后 `labelver=2` 正常加载，迁移日志不再出现；探针 v2 重连 PASS（118.7 ms），说明 deferred commit 已落盘且 `pk<slot>` 私钥可读。
+  - v1 兼容：同一身份 `--v1` 重连 VERIFY/PONG PASS（固件仍接受旧客户端）。
+  - 中断 v2：新身份请求 v2，收到 CHALLENGE 后在 KEM_CT 前断开；同身份 v1 重连得到 `PEER_UNKNOWN`，证明没有留下 v1 可用登记；原有探针配对不受影响，随后 v2 重连仍 PASS。
+- 未完成：网页端通过 Web Bluetooth 的真机端到端（浏览器原生设备选择器无法自动操作）；v1 **新配对**（只验证了 v1 重连）；多设备 LRU 淘汰的真机覆盖。
 
 ## 验收标准
 

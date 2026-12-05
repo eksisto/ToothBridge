@@ -95,6 +95,8 @@ stateManager  → rgbRMT
 | unsupported (3) | 固件版本不兼容 | 橙框 |
 | verifying (4) | 密钥已派生，VERIFY 已发，等 PONG（3 秒超时） | 蓝框脉动 |
 | mismatch (5) | DECRYPT_FAILED 或验证超时，密钥不匹配 | 红框 + 重新配对横幅 |
+| downgrade (7) | 此前见过 v2，本次 caps 未声明 | 红框 + 重新配对横幅 |
+| legacyPairing (8) | 固件使用 SHA-256 配对标签，本地记录是升级前的旧配对 | 红框 + 重新配对横幅 |
 
 固件低于 0.10.0 时跳过验证：收到 CHALLENGE 直接 ready，避免老固件不回 PONG 被误判为 mismatch。
 
@@ -102,10 +104,10 @@ stateManager  → rgbRMT
 
 `CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO` 决定 ECDH 私钥放在哪，`SecureSession.cpp` 用 `USE_SOFTWARE_CRYPTO` 宏区分：
 
-- **软件路径**（选项为 y）：mbedTLS PSA 在 ESP32 上生成与保存私钥，私钥导出后按对端公钥哈希存入 NVS（命名空间 `swpkeys`）。开发板默认走这条路径。
+- **软件路径**（选项为 y）：mbedTLS PSA 在 ESP32 上生成与保存私钥，私钥导出后按**物理槽位**存入 NVS（命名空间 `swpkeys`，键 `pk0`…`pk7`）。不能按 32 字符的配对标签存：ESP-IDF 的 NVS 键名上限是 15 字符。开发板默认走这条路径。
 - **硬件路径**（选项为 n，V2.0 PCB）：ATECC608B 在芯片内生成并保存私钥，ESP32 拿不到私钥本体。I2C 引脚等芯片配置在 `sdkconfig.defaults.*` 的 `CONFIG_ATCA_*` 项。
 
-`SlotManager` 在两条路径下都工作：把对端公钥哈希映射到 ATECC key slot 或 NVS 条目，容量满时按 LRU 淘汰。容量与常量见 `SlotManager.h`。
+`SlotManager` 在两条路径下都工作：把配对标签（SHA-256 截断 128 位，固件 ≥ 0.14.0）映射到 ATECC key slot 或 NVS 条目，容量满时按 LRU 淘汰。标签表带 `labelver` 版本，升级后旧表整张丢弃，旧配对必须重配。容量与常量见 `SlotManager.h`。
 
 改 `SecureSession` 时两条路径都要验证，没有硬件 ATECC 时至少要保证软件路径可编译可运行。
 
