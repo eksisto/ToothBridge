@@ -12,7 +12,7 @@ bool generateSharedSecret(toothpaste_DataPacket* packet, SecureSession* session)
 
   // Copy the base64 key bytes into a null-terminated char array
   size_t base64InputLen = packet->dataLen;
-  char base64Input[70];
+  char base64Input[BLE_CLIENT_PUBKEY_B64_SIZE];
   size_t copyLen = (base64InputLen < sizeof(base64Input) - 1) ? base64InputLen : sizeof(base64Input) - 1;
   memcpy(base64Input, packet->encryptedData.bytes, copyLen);
   base64Input[copyLen] = '\0';

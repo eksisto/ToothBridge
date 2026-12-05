@@ -7,25 +7,58 @@ static const char* TAG = "SLOTMGR";
 
 constexpr uint8_t SlotManager::ATECC_SLOTS[SlotManager::CAPACITY];
 
-SlotManager::SlotManager() : counter_(0), pending_idx_(-1) {
+SlotManager::SlotManager() : counter_(0), pending_idx_(-1), migrated_(false) {
     memset(entries_, 0, sizeof(entries_));
 }
 
-// Load slot mapping and LRU counter from NVS
+// Load slot mapping and LRU counter from NVS.
+//
+// The table carries a format version. A firmware upgrade that changes the
+// label algorithm or the Entry layout must bump LABEL_VERSION: the old table
+// is dropped instead of being misinterpreted. Old labels cannot be recomputed
+// (the 48-bit legacy scheme is gone), so those transmitters have to re-pair.
 void SlotManager::load() {
+    memset(entries_, 0, sizeof(entries_));
+    counter_ = 0;
+    pending_idx_ = -1;
+    migrated_ = false;
+
     Preferences prefs;
     prefs.begin("slotmgr", true);
-    counter_ = prefs.getUInt("counter", 0);
-    size_t n = prefs.getBytesLength("entries");
-    if (n == sizeof(entries_)) {
-        prefs.getBytes("entries", entries_, sizeof(entries_));
-    } 
+    const uint32_t version = prefs.getUInt("labelver", 0);
+    const uint32_t storedCounter = prefs.getUInt("counter", 0);
+    const size_t n = prefs.getBytesLength("entries");
+    Entry loaded[CAPACITY];
+    bool haveCurrent = false;
+    if (version == LABEL_VERSION && n == sizeof(loaded) &&
+        prefs.getBytes("entries", loaded, sizeof(loaded)) == sizeof(loaded)) {
+        memcpy(entries_, loaded, sizeof(entries_));
+        counter_ = storedCounter;
+        haveCurrent = true;
+    }
     prefs.end();
+
+    if (haveCurrent) return;
+
+    // Anything else is either a pre-v2 table or a corrupt/partial write. Keep
+    // the old bytes out of the live table; a fresh device simply has no table.
+    if (n > 0) {
+        migrated_ = true;
+        ESP_LOGW(TAG, "Dropping %u-byte pre-v2 pairing table (now SHA-256/128 labels)",
+                 (unsigned)n);
+    } else {
+        ESP_LOGD(TAG, "No stored pairing table; starting empty");
+    }
+
+    memset(entries_, 0, sizeof(entries_));
+    counter_ = 0;
+    save();  // rewrite in the current format so the next boot loads cleanly
 }
 
 void SlotManager::save() {
     Preferences prefs;
     prefs.begin("slotmgr", false);
+    prefs.putUInt("labelver", LABEL_VERSION);
     prefs.putUInt("counter", counter_);
     prefs.putBytes("entries", entries_, sizeof(entries_));
     prefs.end();
@@ -59,8 +92,8 @@ int SlotManager::find_lru() const {
 }
 
 // Picks an entry index to use for a new label: free slot first, then LRU.
-// Fills evicted_label_out if an active entry is displaced.
-int SlotManager::pick_slot_idx(char* evicted_label_out) {
+// Fills evicted_label_out / evicted_slot_out if an active entry is displaced.
+int SlotManager::pick_slot_idx(char* evicted_label_out, uint8_t* evicted_slot_out) {
     int i = find_free();
     if (i >= 0) return i;
 
@@ -69,6 +102,8 @@ int SlotManager::pick_slot_idx(char* evicted_label_out) {
     ESP_LOGW(TAG, "Evicting '%s' from ATECC slot %u", entries_[i].label, entries_[i].slot);
     if (evicted_label_out)
         strncpy(evicted_label_out, entries_[i].label, LABEL_LEN + 1);
+    if (evicted_slot_out)
+        *evicted_slot_out = entries_[i].slot;
     return i;
 }
 
@@ -81,8 +116,10 @@ uint8_t SlotManager::lookup(const char* label) {
     return entries_[i].slot;
 }
 
-uint8_t SlotManager::assign(const char* label, bool* out_is_new, char* evicted_label_out) {
+uint8_t SlotManager::assign(const char* label, bool* out_is_new,
+                            char* evicted_label_out, uint8_t* evicted_slot_out) {
     if (evicted_label_out) evicted_label_out[0] = '\0';
+    if (evicted_slot_out) *evicted_slot_out = INVALID_SLOT;
 
     int i = find_label(label);
     if (i >= 0) {
@@ -92,7 +129,7 @@ uint8_t SlotManager::assign(const char* label, bool* out_is_new, char* evicted_l
         return entries_[i].slot;
     }
 
-    i = pick_slot_idx(evicted_label_out);
+    i = pick_slot_idx(evicted_label_out, evicted_slot_out);
     if (i < 0) return INVALID_SLOT;
 
     strncpy(entries_[i].label, label, LABEL_LEN);
@@ -122,8 +159,10 @@ uint8_t SlotManager::reserve() {
 
 // Finalize a pending reservation with the now-known label. Persists to NVS.
 // Returns the reserved slot, or INVALID_SLOT if no reservation is pending.
-uint8_t SlotManager::commit(const char* label, char* evicted_label_out) {
+uint8_t SlotManager::commit(const char* label, char* evicted_label_out,
+                            uint8_t* evicted_slot_out) {
     if (evicted_label_out) evicted_label_out[0] = '\0';
+    if (evicted_slot_out) *evicted_slot_out = INVALID_SLOT;
 
     if (pending_idx_ < 0) {
         ESP_LOGW(TAG, "commit() called with no pending reservation");
@@ -133,9 +172,13 @@ uint8_t SlotManager::commit(const char* label, char* evicted_label_out) {
     int i = pending_idx_;
     pending_idx_ = -1;
 
-    // Capture evicted label now, before overwriting the entry
-    if (evicted_label_out && entries_[i].label[0] != '\0')
-        strncpy(evicted_label_out, entries_[i].label, LABEL_LEN + 1);
+    // Capture the evicted label and slot now, before overwriting the entry
+    if (entries_[i].label[0] != '\0') {
+        if (evicted_label_out)
+            strncpy(evicted_label_out, entries_[i].label, LABEL_LEN + 1);
+        if (evicted_slot_out)
+            *evicted_slot_out = entries_[i].slot;
+    }
 
     strncpy(entries_[i].label, label, LABEL_LEN);
     entries_[i].label[LABEL_LEN] = '\0';

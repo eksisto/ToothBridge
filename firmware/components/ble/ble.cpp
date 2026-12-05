@@ -17,7 +17,7 @@ BLECharacteristic* macCharacteristic      = NULL;
 QueueHandle_t packetQueue  = xQueueCreate(32, sizeof(RawPacket));
 bool          manualDisconnect = false;
 
-char   clientPubKey[70];
+char   clientPubKey[BLE_CLIENT_PUBKEY_B64_SIZE];
 size_t clientPubKeyLen = 0;
 uint16_t bleConnId = 0;
 

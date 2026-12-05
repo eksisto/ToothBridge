@@ -8,12 +8,22 @@
 #include "StateManager.h"
 #include "NeoPixelRMT.h"
 #include "espHID.h"
+#include "pairing_label.h"
 
 // USE_SOFTWARE_CRYPTO is injected by CMakeLists.txt based on CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO
 static const char* TAG = "SESSION";
 
 psa_key_id_t private_key_id = 0;  // Stores the ECDH private key ID
 Preferences preferences; // Preferences for storing data
+
+#ifdef USE_SOFTWARE_CRYPTO
+// Software-mode private keys are addressed by physical slot, not by the
+// 32-char pairing label: ESP-IDF caps NVS key names at 15 characters.
+static void swPrivateKeyName(uint8_t slot, char out[8])
+{
+    snprintf(out, 8, "pk%u", (unsigned)slot);
+}
+#endif
 
 // Class constructor
 SecureSession::SecureSession() : sharedReady(false), aesKeyReady(false)
@@ -77,6 +87,20 @@ int SecureSession::init()
 
     // Initialize the LRU slot manager (used by both hardware and software paths)
     slotManager_.load();
+
+    if (slotManager_.tookLegacyLabelMigration()) {
+        // The pre-v2 table used 12-char legacy labels. Their private keys are
+        // unreachable now; drop them so flash is not held by dead material.
+        // ATECC slots cannot be bulk-erased safely; new pairings overwrite
+        // them when the slot is reused.
+#ifdef USE_SOFTWARE_CRYPTO
+        preferences.begin("swpkeys", false);
+        preferences.clear();
+        preferences.end();
+        ESP_LOGW(TAG, "Cleared orphaned software private keys (label migration)");
+#endif
+        ESP_LOGW(TAG, "Peer registrations were reset by the pairing-label migration; transmitters must re-pair");
+    }
 
 #ifdef USE_SOFTWARE_CRYPTO
     ESP_LOGI(TAG, "Crypto mode: SOFTWARE (mbedtls/PSA)");
@@ -274,14 +298,21 @@ int SecureSession::computeSharedSecret(const uint8_t peerPublicKey[PUBKEY_SIZE *
 
     sharedReady = true;
 
+    String label = hashKey(base64pubKey);
+    if (label.length() != SlotManager::LABEL_LEN) {
+        ESP_LOGE(TAG, "Pairing label derivation failed");
+        return -1;
+    }
+
     // Store PeerPubKey : Slot mapping in NVS for later retrieval
-    int ret = commitPeerKey(base64pubKey);
+    int ret = commitPeerKey(label.c_str());
     if (ret != 0) {
         ESP_LOGE(TAG, "Failed to save peer key to NVS: %d", ret);
         return ret;
     }
 
-    // Derive the session AES key from the shared secret using HKDF
+    // Derive the session AES key from the shared secret using HKDF. This also
+    // generates sessionSalt, which CHALLENGE and the v2 combiner need.
     ret = deriveAESKeyFromSecret(base64pubKey);
     if (ret != 0) {
         ESP_LOGE(TAG, "Failed to derive AES key from shared secret: %d", ret);
@@ -292,42 +323,66 @@ int SecureSession::computeSharedSecret(const uint8_t peerPublicKey[PUBKEY_SIZE *
 }
 
 // Store peer key mapping to NVS for persistence across reboots.
-// Software mode also persists the raw private key bytes (keyed by peer public key hash).
-int SecureSession::commitPeerKey(std::string base64Input)
+// Software mode also persists the raw private key bytes, addressed by slot.
+int SecureSession::commitPeerKey(const char* label)
 {
     if (!sharedReady){
         ESP_LOGD(TAG, "commitPeerKey called but shared secret is not ready");
         return -1;
     }
+    if (label == nullptr || strlen(label) != SlotManager::LABEL_LEN) {
+        ESP_LOGE(TAG, "commitPeerKey: invalid label");
+        return -1;
+    }
 
-    // Hash the base64-encoded public key to create a fixed-length label for slot management
-    String label = hashKey(base64Input.c_str());
+    // Re-pairing with the same transmitter key must replace the old
+    // registration instead of adding a duplicate. The reserved physical slot
+    // holds the new private key, so move the label there.
+    uint8_t previousSlot = slotManager_.lookup(label);
+    if (previousSlot != SlotManager::INVALID_SLOT) {
+        ESP_LOGW(TAG, "Re-pair replaces registration in slot %u", (unsigned)previousSlot);
+        slotManager_.remove(label);
+#ifdef USE_SOFTWARE_CRYPTO
+        char previousName[8];
+        swPrivateKeyName(previousSlot, previousName);
+        preferences.begin("swpkeys", false);
+        preferences.remove(previousName);
+        preferences.end();
+#endif
+    }
 
     // Finalize the slot reserved during generateKeypair().
     // Falls back to assign() if no reservation is pending.
     char evicted[SlotManager::LABEL_LEN + 1];
-    uint8_t slot = slotManager_.commit(label.c_str(), evicted);
+    uint8_t evictedSlot = SlotManager::INVALID_SLOT;
+    uint8_t slot = slotManager_.commit(label, evicted, &evictedSlot);
     if (slot == SlotManager::INVALID_SLOT) {
         ESP_LOGW(TAG, "No pending reservation; falling back to assign()");
         bool is_new = false;
-        slot = slotManager_.assign(label.c_str(), &is_new, evicted);
+        slot = slotManager_.assign(label, &is_new, evicted, &evictedSlot);
     }
 
     if (slot == SlotManager::INVALID_SLOT) {
         ESP_LOGE(TAG, "SlotManager commit/assign failed");
         return -1;
     }
+    if (evicted[0] != '\0') {
+        ESP_LOGW(TAG, "Evicted label '%s' from slot %u", evicted, (unsigned)evictedSlot);
+    }
 
 #ifdef USE_SOFTWARE_CRYPTO
-    // Remove evicted peer's private key from NVS before storing the new one
-    if (evicted[0] != '\0') {
-        ESP_LOGW(TAG, "Removing stale private key for evicted label: %s", evicted);
+    // Remove the evicted peer's private key before storing the new one.
+    if (evictedSlot != SlotManager::INVALID_SLOT) {
+        char evictedName[8];
+        swPrivateKeyName(evictedSlot, evictedName);
         preferences.begin("swpkeys", false);
-        preferences.remove(evicted);
+        preferences.remove(evictedName);
         preferences.end();
     }
 
-    // Export raw private key scalar (32 bytes) and persist to NVS keyed by peer's public key hash
+    // Export the raw private key scalar (32 bytes) and persist it under the
+    // slot-indexed name. NVS keys max out at 15 characters, so the 32-char
+    // pairing label itself cannot be the key.
     uint8_t privKeyBytes[ENC_KEYSIZE];
     size_t privKeyLen = 0;
     psa_status_t status = psa_export_key(private_key_id, privKeyBytes, sizeof(privKeyBytes), &privKeyLen);
@@ -335,17 +390,17 @@ int SecureSession::commitPeerKey(std::string base64Input)
         ESP_LOGE(TAG, "Failed to export private key for NVS storage: %ld", (long)status);
         return -1;
     }
+    char name[8];
+    swPrivateKeyName(slot, name);
     preferences.begin("swpkeys", false);
-    preferences.putBytes(label.c_str(), privKeyBytes, privKeyLen);
+    preferences.putBytes(name, privKeyBytes, privKeyLen);
     preferences.end();
     memset(privKeyBytes, 0, sizeof(privKeyBytes));
 
 #else
-    // ATECC: private key is already stored in ATECC EEPROM; only clean up stale NVS entries
-    if (evicted[0] != '\0') {
-        ESP_LOGW(TAG, "Removing stale secret for evicted label: %s", evicted);
-        preferences.remove(evicted);
-    }
+    // ATECC: the private key lives in EEPROM. A new pairing overwrites the
+    // slot on atcab_genkey(); there is no NVS secret to clean up here.
+    (void)slot;
 #endif
 
     return 0;
@@ -590,6 +645,10 @@ int SecureSession::hkdfSha256(const uint8_t *salt, size_t salt_len,
 bool SecureSession::loadIfEnrolled(const uint8_t* peerPublicKey, size_t peerPubLen, const char* base64pubKey)
 {
     String label = hashKey(base64pubKey);
+    if (label.length() != SlotManager::LABEL_LEN) {
+        ESP_LOGE(TAG, "Pairing label derivation failed");
+        return false;
+    }
 
     // Verify enrollment via LRU slot manager (both hardware and software paths)
     uint8_t slot = slotManager_.lookup(label.c_str());
@@ -614,12 +673,14 @@ bool SecureSession::loadIfEnrolled(const uint8_t* peerPublicKey, size_t peerPubL
 
 #ifdef USE_SOFTWARE_CRYPTO
     // Software: load stored private key from NVS, import into PSA, compute ECDH into RAM
+    char swName[8];
+    swPrivateKeyName(slot, swName);
     preferences.begin("swpkeys", true);
-    bool exists = preferences.isKey(label.c_str());
-    size_t storedLen = exists ? preferences.getBytesLength(label.c_str()) : 0;
+    bool exists = preferences.isKey(swName);
+    size_t storedLen = exists ? preferences.getBytesLength(swName) : 0;
     uint8_t privKeyBytes[ENC_KEYSIZE] = {0};
     if (exists && storedLen == ENC_KEYSIZE) {
-        preferences.getBytes(label.c_str(), privKeyBytes, ENC_KEYSIZE);
+        preferences.getBytes(swName, privKeyBytes, ENC_KEYSIZE);
     }
     preferences.end();
 
@@ -763,20 +824,19 @@ int SecureSession::hkdf_sha256(const uint8_t* salt, size_t salt_len,
     return 0;
 }
 
-// Hash a public key using MD5
+// Pairing identity label: SHA-256(base64 public key), truncated to 128 bits.
+// Matches pairing_label.h and PQC_PLAN.md batch 3. The previous 48-bit
+// label is retired; old registrations require re-pairing.
 String SecureSession::hashKey(const char* longKey) {
-  const mbedtls_md_info_t* mdInfo = mbedtls_md_info_from_type(MBEDTLS_MD_MD5);
-  if (!mdInfo) return "";
+  if (longKey == nullptr) return "";
 
-  unsigned char hash[16]; // 128-bit MD5 digest
-  int ret = mbedtls_md(mdInfo, (const unsigned char*)longKey, strlen(longKey), hash);
+  unsigned char digest[32];
+  int ret = mbedtls_sha256((const unsigned char*)longKey, strlen(longKey), digest, 0);
   if (ret != 0) return "";
 
-  char hex[33]; // 32 hex chars + null terminator
-  for (int i = 0; i < 16; ++i) {
-    sprintf(hex + i * 2, "%02x", hash[i]);
-  }
-  return String(hex).substring(0, 12); // Use 12-char hash for Preferences key
+  char hex[toothpaste::kPairingLabelHexLen + 1];
+  toothpaste::pairingLabelHex(digest, hex);
+  return String(hex);
 }
 
 // Get the device name from storage

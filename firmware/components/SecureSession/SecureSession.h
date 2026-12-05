@@ -144,7 +144,7 @@ private:
     // Internal helper functions
 
     // Persist peer key mapping (and private key in software mode) to NVS after ECDH
-    int commitPeerKey(std::string base64Input);
+    int commitPeerKey(const char* label);
     
 
     
