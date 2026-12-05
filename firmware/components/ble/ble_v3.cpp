@@ -1,0 +1,456 @@
+#include "ble_v3.h"
+
+#include <algorithm>
+#include <cstring>
+
+#include "ble.h"
+#include "SecureSession.h"
+#include "esp_log.h"
+#include "esp_random.h"
+#include "esp_timer.h"
+#include "host/ble_att.h"
+#include "identity_package.h"
+#include "mbedtls/sha256.h"
+#include "pb_encode.h"
+#include "pqc.h"
+#include "pqc_identity.h"
+#include "pqc_worker.h"
+#include "v3_transcript.h"
+
+namespace toothpaste {
+
+namespace {
+
+constexpr char TAG[] = "BLE_V3";
+
+constexpr uint8_t kTypeKemPub = 1;
+constexpr uint8_t kTypeKemCt = 2;
+constexpr uint8_t kTypeClientIdentity = 3;
+constexpr uint8_t kTypeBoardSig = 4;
+constexpr uint8_t kTypeClientSig = 5;
+
+constexpr size_t kKemPkLen = PQC_MLKEM1024_PUBLICKEYBYTES;
+constexpr size_t kKemSkLen = PQC_MLKEM1024_SECRETKEYBYTES;
+constexpr size_t kKemCtLen = PQC_MLKEM1024_CIPHERTEXTBYTES;
+constexpr size_t kSsLen = PQC_MLKEM1024_SHAREDSECRETBYTES;
+constexpr size_t kSigLen = PQC_MLDSA65_SIGNATUREBYTES;
+constexpr size_t kIdPkLen = PQC_MLDSA65_PUBLICKEYBYTES;
+
+constexpr size_t kMaxFragmentPayload = 430;
+constexpr size_t kPreferredFragmentPayload = 420;
+constexpr size_t kMinFragmentPayload = 50;
+
+V3State s_state = V3State::kIdle;
+bool s_pairing = false;
+char s_authLabel[kPairingLabelHexLen + 1];
+uint8_t s_salt[kV3SaltBytes];
+uint8_t s_clientPackage[kV3IdentityMaxPackageBytes];
+size_t s_clientPackageLen = 0;
+uint8_t s_kemPk[kKemPkLen];
+uint8_t s_kemSk[kKemSkLen];
+uint8_t s_kemCt[kKemCtLen];
+uint8_t s_ss[kSsLen];
+uint8_t s_transcript[32];
+uint32_t s_startedMs = 0;
+
+// A suite-2 handshake gets 15 s for all five messages. Each individual
+// fragment message already has the 5 s reassembly timeout; this is the
+// overall stall guard between messages.
+constexpr uint32_t kHandshakeTimeoutMs = 15000;
+
+// 8 KiB is enough for the largest signature payload (two ~1.9 KiB identity
+// packages + both KEM halves). Kept static so the packet task's stack is not
+// consumed by temporary buffers.
+uint8_t s_sigData[kV3TranscriptMaxBytes];
+
+void secureZero(void* p, size_t n)
+{
+    volatile uint8_t* v = static_cast<volatile uint8_t*>(p);
+    while (n--) *v++ = 0;
+}
+
+bool failV3(SecureSession* session)
+{
+    (void)session;
+    secureZero(s_kemSk, sizeof(s_kemSk));
+    secureZero(s_ss, sizeof(s_ss));
+    s_state = V3State::kFailed;
+    return false;
+}
+
+size_t fragmentPayloadForMtu()
+{
+    uint16_t mtu = (bleConnId != 0) ? ble_att_mtu(bleConnId) : 0;
+    if (mtu <= 96) return kPreferredFragmentPayload;
+    size_t payload = static_cast<size_t>(mtu) - 96;
+    if (payload > kPreferredFragmentPayload) payload = kPreferredFragmentPayload;
+    return payload;
+}
+
+// Board -> client: one plaintext HandshakePacket fragment per notification.
+bool sendBoardMessage(uint8_t type, const uint8_t* payload, size_t len)
+{
+    if (payload == nullptr && len != 0) return false;
+
+    const size_t fragmentSize = fragmentPayloadForMtu();
+    if (fragmentSize < kMinFragmentPayload) {
+        ESP_LOGE(TAG, "MTU too small for suite-2 fragments");
+        return false;
+    }
+    const uint32_t fragCount = static_cast<uint32_t>(
+        std::max<size_t>(1, (len + fragmentSize - 1) / fragmentSize));
+    if (fragCount > 32) {
+        ESP_LOGE(TAG, "Message needs %lu fragments (max 32)",
+                 static_cast<unsigned long>(fragCount));
+        return false;
+    }
+
+    for (uint32_t i = 0; i < fragCount; i++) {
+        const size_t offset = static_cast<size_t>(i) * fragmentSize;
+        size_t chunkLen = (len > offset) ? len - offset : 0;
+        if (chunkLen > fragmentSize) chunkLen = fragmentSize;
+        if (chunkLen > kMaxFragmentPayload) {
+            ESP_LOGE(TAG, "Fragment payload %u exceeds protocol cap",
+                     static_cast<unsigned>(chunkLen));
+            return false;
+        }
+
+        toothpaste_HandshakePacket fragment = toothpaste_HandshakePacket_init_default;
+        fragment.type = type;
+        fragment.fragIndex = i;
+        fragment.fragCount = fragCount;
+        if (chunkLen > 0) memcpy(fragment.data.bytes, payload + offset, chunkLen);
+        fragment.data.size = static_cast<pb_size_t>(chunkLen);
+
+        // 430 B data + ~10 B protobuf header fits ResponsePacket.handshakeData
+        // (480 B) with no encryption envelope.
+        uint8_t encoded[480];
+        pb_ostream_t stream = pb_ostream_from_buffer(encoded, sizeof(encoded));
+        if (!pb_encode(&stream, toothpaste_HandshakePacket_fields, &fragment)) {
+            ESP_LOGE(TAG, "Handshake encode failed: %s", PB_GET_ERROR(&stream));
+            return false;
+        }
+        notifyHandshakePlain(encoded, stream.bytes_written);
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    return true;
+}
+
+bool verifyClientIdentity(SecureSession* session, const uint8_t* data, size_t len)
+{
+    IdentityPackageView view;
+    if (!identityPackageParse(data, len, view)) {
+        ESP_LOGE(TAG, "CLIENT_IDENTITY package malformed");
+        return false;
+    }
+    if (view.publicKeyLen != kIdPkLen) {
+        ESP_LOGE(TAG, "CLIENT_IDENTITY key length %u != %u",
+                 static_cast<unsigned>(view.publicKeyLen),
+                 static_cast<unsigned>(kIdPkLen));
+        return false;
+    }
+
+    char label[kPairingLabelHexLen + 1];
+    if (!identityPackageLabel(data, len, label)) {
+        ESP_LOGE(TAG, "CLIENT_IDENTITY label derivation failed");
+        return false;
+    }
+    if (strncmp(label, s_authLabel, kPairingLabelHexLen) != 0) {
+        ESP_LOGE(TAG, "CLIENT_IDENTITY label does not match AUTH");
+        return false;
+    }
+    if (!s_pairing && !session->isLabelEnrolled(label)) {
+        ESP_LOGE(TAG, "CLIENT_IDENTITY label is not enrolled");
+        return false;
+    }
+
+    if (len > sizeof(s_clientPackage)) return false;
+    memcpy(s_clientPackage, data, len);
+    s_clientPackageLen = len;
+    return true;
+}
+
+bool sendKemPubAndSignature(SecureSession* session)
+{
+    int64_t t0 = esp_timer_get_time();
+    if (pqc_kem1024_keypair(s_kemPk, s_kemSk) != 0) {
+        ESP_LOGE(TAG, "ML-KEM-1024 key generation failed");
+        return false;
+    }
+    const int64_t keygenUs = esp_timer_get_time() - t0;
+
+    size_t boardPackageLen = 0;
+    const uint8_t* boardPackage = pqcIdentityPackage(boardPackageLen);
+    if (boardPackage == nullptr || boardPackageLen == 0) {
+        ESP_LOGE(TAG, "Board identity package unavailable");
+        return false;
+    }
+
+    t0 = esp_timer_get_time();
+    if (!sendBoardMessage(kTypeKemPub, s_kemPk, sizeof(s_kemPk))) {
+        return false;
+    }
+
+    // BOARD_SIG binds the client identity, the board identity, the fresh salt
+    // and the ephemeral KEM public key. Without it an active attacker could
+    // substitute its own KEM_PUB and strip the PQC properties.
+    const size_t dataLen = v3EncodeBoardSigData(
+        s_clientPackage, s_clientPackageLen,
+        boardPackage, boardPackageLen,
+        s_salt, sizeof(s_salt),
+        s_kemPk, sizeof(s_kemPk),
+        s_sigData, sizeof(s_sigData));
+    if (dataLen == 0) {
+        ESP_LOGE(TAG, "BOARD_SIG payload encoding failed");
+        return false;
+    }
+    uint8_t sig[kSigLen];
+    size_t sigLen = 0;
+    if (!pqcIdentitySign(s_sigData, dataLen, sig, &sigLen) || sigLen != kSigLen) {
+        ESP_LOGE(TAG, "BOARD_SIG signing failed");
+        return false;
+    }
+    const bool sent = sendBoardMessage(kTypeBoardSig, sig, sigLen);
+    secureZero(sig, sizeof(sig));
+    if (!sent) return false;
+
+    ESP_LOGI(TAG,
+             "Suite-2 offer: keygen=%lldus send=%lldus (MTU fragments), waiting KEM_CT",
+             keygenUs, esp_timer_get_time() - t0);
+    return true;
+}
+
+bool completeHandshake(SecureSession* session, const uint8_t* sig, size_t sigLen)
+{
+    size_t boardPackageLen = 0;
+    const uint8_t* boardPackage = pqcIdentityPackage(boardPackageLen);
+    if (boardPackage == nullptr || boardPackageLen == 0) return false;
+
+    const size_t dataLen = v3EncodeClientSigData(
+        s_clientPackage, s_clientPackageLen,
+        boardPackage, boardPackageLen,
+        s_salt, sizeof(s_salt),
+        s_kemPk, sizeof(s_kemPk),
+        s_kemCt, sizeof(s_kemCt),
+        s_sigData, sizeof(s_sigData));
+    if (dataLen == 0) {
+        ESP_LOGE(TAG, "CLIENT_SIG payload encoding failed");
+        return false;
+    }
+
+    IdentityPackageView view;
+    if (!identityPackageParse(s_clientPackage, s_clientPackageLen, view)) {
+        return false;
+    }
+
+    int64_t t0 = esp_timer_get_time();
+    if (pqcWorkerMldsaVerify(sig, sigLen, s_sigData, dataLen, view.publicKey) != 0) {
+        ESP_LOGE(TAG, "CLIENT_SIG verification failed");
+        return false;
+    }
+    const int64_t verifyUs = esp_timer_get_time() - t0;
+
+    // Transcript hash binds both identities, both KEM halves and the salt.
+    const size_t transcriptLen = v3EncodeTranscript(
+        s_clientPackage, s_clientPackageLen,
+        boardPackage, boardPackageLen,
+        s_salt, sizeof(s_salt),
+        s_kemPk, sizeof(s_kemPk),
+        s_kemCt, sizeof(s_kemCt),
+        s_sigData, sizeof(s_sigData));
+    if (transcriptLen == 0) {
+        ESP_LOGE(TAG, "Transcript encoding failed");
+        return false;
+    }
+
+    uint8_t transcriptHash[32];
+    if (mbedtls_sha256(s_sigData, transcriptLen, transcriptHash, 0) != 0) {
+        return false;
+    }
+
+    uint8_t salt[64];
+    memcpy(salt, s_salt, sizeof(s_salt));
+    memcpy(salt + sizeof(s_salt), transcriptHash, sizeof(transcriptHash));
+
+    uint8_t kSess[SecureSession::ENC_KEYSIZE];
+    if (session->hkdfSha256(salt, sizeof(salt), s_ss, sizeof(s_ss),
+                            kV3AeadInfo, kSess, sizeof(kSess)) != 0) {
+        ESP_LOGE(TAG, "Suite-2 session key derivation failed");
+        secureZero(salt, sizeof(salt));
+        return false;
+    }
+    secureZero(salt, sizeof(salt));
+
+    if (s_pairing) {
+        // Enrollment happens only after the transmitter proved possession of
+        // its ML-DSA key. A stripped or interrupted handshake leaves nothing.
+        if (session->enrollPeerLabel(s_authLabel) != 0) {
+            ESP_LOGE(TAG, "Suite-2 enrollment failed");
+            secureZero(kSess, sizeof(kSess));
+            return false;
+        }
+    } else if (!session->isLabelEnrolled(s_authLabel)) {
+        ESP_LOGE(TAG, "Suite-2 label vanished during the handshake");
+        secureZero(kSess, sizeof(kSess));
+        return false;
+    }
+
+    if (session->setSessionKey(kSess) != 0) {
+        ESP_LOGE(TAG, "Suite-2 setSessionKey failed");
+        secureZero(kSess, sizeof(kSess));
+        return false;
+    }
+    secureZero(kSess, sizeof(kSess));
+    memcpy(s_transcript, transcriptHash, sizeof(s_transcript));
+
+    secureZero(s_kemSk, sizeof(s_kemSk));
+    secureZero(s_ss, sizeof(s_ss));
+    s_state = V3State::kActive;
+
+    ESP_LOGI(TAG,
+             "Suite-2 active: verify=%lldus total=%lldus, K_sess installed",
+             verifyUs, esp_timer_get_time() - t0);
+    return true;
+}
+
+}  // namespace
+
+void enterPqcPairingMode(SecureSession* session)
+{
+    if (session == nullptr) return;
+    if (!pqcIdentityReady()) {
+        ESP_LOGE(TAG, "PQC identity unavailable; cannot start suite-2 pairing");
+        return;
+    }
+    session->enterPairingMode(pqcIdentityCommitment());
+}
+
+bool v3Supported()
+{
+    // Suite 2 needs the board identity package; everything else is ephemeral.
+    return pqcIdentityReady();
+}
+
+V3State v3State() { return s_state; }
+bool v3Active() { return s_state == V3State::kActive; }
+bool v3HandshakeActive()
+{
+    return s_state == V3State::kWaitIdentity ||
+           s_state == V3State::kWaitKemCt ||
+           s_state == V3State::kWaitClientSig;
+}
+bool v3BlocksData()
+{
+    return v3HandshakeActive() || s_state == V3State::kFailed;
+}
+
+void v3Reset()
+{
+    secureZero(s_kemSk, sizeof(s_kemSk));
+    secureZero(s_ss, sizeof(s_ss));
+    secureZero(s_salt, sizeof(s_salt));
+    secureZero(s_transcript, sizeof(s_transcript));
+    secureZero(s_clientPackage, sizeof(s_clientPackage));
+    secureZero(s_kemCt, sizeof(s_kemCt));
+    secureZero(s_kemPk, sizeof(s_kemPk));
+    s_clientPackageLen = 0;
+    s_pairing = false;
+    s_authLabel[0] = '\0';
+    s_startedMs = 0;
+    s_state = V3State::kIdle;
+}
+
+bool v3Begin(SecureSession* session, const char* authLabel, bool pairing)
+{
+    if (!v3Supported() || session == nullptr || authLabel == nullptr) return false;
+    if (strlen(authLabel) != kPairingLabelHexLen) {
+        ESP_LOGE(TAG, "Suite-2 AUTH label must be 32 hex characters");
+        return false;
+    }
+
+    v3Reset();
+    strncpy(s_authLabel, authLabel, sizeof(s_authLabel) - 1);
+    s_authLabel[sizeof(s_authLabel) - 1] = '\0';
+    s_pairing = pairing;
+
+    esp_fill_random(s_salt, sizeof(s_salt));
+    memcpy(session->sessionSalt, s_salt, sizeof(s_salt));
+
+    notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_CHALLENGE,
+                         s_salt, sizeof(s_salt));
+    s_startedMs = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+    s_state = V3State::kWaitIdentity;
+    ESP_LOGI(TAG, "Suite-2 begin: pairing=%d label=%s", pairing ? 1 : 0, s_authLabel);
+    return true;
+}
+
+bool v3HandleMessage(SecureSession* session, uint8_t type,
+                     const uint8_t* data, size_t len)
+{
+    if (session == nullptr || (data == nullptr && len != 0)) return false;
+
+    switch (s_state) {
+    case V3State::kWaitIdentity:
+        if (type != kTypeClientIdentity) {
+            ESP_LOGW(TAG, "Expected CLIENT_IDENTITY, got type=%u", type);
+            return failV3(session);
+        }
+        if (!verifyClientIdentity(session, data, len)) return failV3(session);
+        if (!sendKemPubAndSignature(session)) return failV3(session);
+        s_state = V3State::kWaitKemCt;
+        return true;
+
+    case V3State::kWaitKemCt:
+        if (type != kTypeKemCt || len != kKemCtLen) {
+            ESP_LOGW(TAG, "Expected KEM_CT (%u B), got type=%u len=%u",
+                     static_cast<unsigned>(kKemCtLen), type,
+                     static_cast<unsigned>(len));
+            return failV3(session);
+        }
+        if (pqc_kem1024_decaps(s_ss, data, s_kemSk) != 0) {
+            ESP_LOGE(TAG, "ML-KEM-1024 decapsulation failed");
+            return failV3(session);
+        }
+        memcpy(s_kemCt, data, sizeof(s_kemCt));
+        s_state = V3State::kWaitClientSig;
+        ESP_LOGI(TAG, "KEM_CT accepted, waiting CLIENT_SIG");
+        return true;
+
+    case V3State::kWaitClientSig:
+        if (type != kTypeClientSig || len != kSigLen) {
+            ESP_LOGW(TAG, "Expected CLIENT_SIG (%u B), got type=%u len=%u",
+                     static_cast<unsigned>(kSigLen), type,
+                     static_cast<unsigned>(len));
+            return failV3(session);
+        }
+        if (!completeHandshake(session, data, len)) return failV3(session);
+        return true;
+
+    case V3State::kIdle:
+    case V3State::kActive:
+    case V3State::kFailed:
+    default:
+        ESP_LOGW(TAG, "Suite-2 message type=%u ignored in state %u", type,
+                 static_cast<unsigned>(s_state));
+        return false;
+    }
+}
+
+bool v3VerifyTranscript(const uint8_t* hash, size_t len)
+{
+    return s_state == V3State::kActive && hash != nullptr && len == 32 &&
+           memcmp(hash, s_transcript, 32) == 0;
+}
+
+bool v3Poll(uint32_t nowMs)
+{
+    if (!v3HandshakeActive()) return false;
+    if (nowMs - s_startedMs <= kHandshakeTimeoutMs) return false;
+
+    ESP_LOGW(TAG, "Suite-2 handshake timeout (%u ms), aborting",
+             static_cast<unsigned>(kHandshakeTimeoutMs));
+    failV3(nullptr);
+    return true;
+}
+
+}  // namespace toothpaste

@@ -187,61 +187,52 @@ int SecureSession::generateKeypair(uint8_t outPublicKey[PUBKEY_SIZE], size_t& ou
     return 0;
 }
 
-// Send the public key over HID and wait for the peer public key
+// Send the pairing code over HID and mark the device as waiting for a
+// transmitter. The code is the SHA-256 commitment over the suite-2 identity
+// package (PQC_PLAN.md batch 5).
 static void sendPublicKey(void* arg) {
   SecureSession* session = static_cast<SecureSession*>(arg);
-  ESP_LOGI("SESSION", "Sending public key: %s", session->base64pubKey);
-  sendString(session->base64pubKey); // Send the public key to the client over HID
+  ESP_LOGI("SESSION", "Sending pairing commitment: %s", session->base64pubKey);
+  sendString(session->base64pubKey); // Send the pairing code to the client over HID
   sendString("\n");
   led.blinkEnd(); // Stop blinking
 
   // Finish the handshake here
-  led.set(Colors::Purple); // Set green to indicate waiting for peer public key
+  led.set(Colors::Purple); // Set purple to indicate waiting for the transmitter
   //enablePairingMode(); // Set ble to interpret the next write as a peer public key
 }
 
-// Enter pairing mode, generate a keypair, and send the public key to the transmitter
-void SecureSession::enterPairingMode() {
+// Enter pairing mode and type the suite-2 identity commitment over HID.
+// New pairings no longer generate a static ECDH keypair: the transmitter
+// proves an ML-DSA identity on every connection, and existing v1/v2 pairings
+// keep working until the user re-pairs.
+void SecureSession::enterPairingMode(const char* displayCode) {
   ESP_LOGI(TAG, "Entering pairing mode");
   // A new pairing supersedes any registration left pending by an interrupted
   // v2 handshake, and the old ephemeral key must not be reused.
   abortDeferredPairing();
   stateManager->setState(PAIRING);
 
-  uint8_t pubKey[PUBKEY_SIZE];
-  size_t pubLen;
-
-  int ret = generateKeypair(pubKey, pubLen); // Generate the compressed public key in pairing mode
-
-  // Successful keygen returns 0
-  if (!ret) {
-    // Base64 encode the public key for transmission
-    size_t olen = 0;
-    mbedtls_base64_encode((unsigned char *)base64pubKey, sizeof(base64pubKey), &olen, pubKey, PUBKEY_SIZE);
-    base64pubKey[olen] = '\0';  // Null-terminate the public key string
-
-    // Print Public Key to Serial
-    ESP_LOGI(TAG, "Public key generated: %s", base64pubKey);
-
-    // Create a one-shot timer to send the public key after 5 seconds
-    esp_timer_create_args_t timer_args = {
-      .callback = &sendPublicKey,
-      .arg = this,
-      .dispatch_method = ESP_TIMER_TASK,
-      .name = "delayedFn"
-    };
-    esp_timer_handle_t oneShotTimer;
-    esp_timer_create(&timer_args, &oneShotTimer);
-    esp_timer_start_once(oneShotTimer, 5000000); // 5 seconds
-  }
-
-  else {
-    char retchar[12];
-    snprintf(retchar, 12, "%d", ret);
-
-    ESP_LOGE(TAG, "Keygen failed with error: %s", retchar);
+  if (displayCode == nullptr || displayCode[0] == '\0') {
+    ESP_LOGE(TAG, "Pairing code unavailable; PQC identity not initialized");
     stateManager->setState(ERROR);
+    return;
   }
+
+  strncpy(base64pubKey, displayCode, sizeof(base64pubKey) - 1);
+  base64pubKey[sizeof(base64pubKey) - 1] = '\0';
+  ESP_LOGI(TAG, "Pairing commitment: %s", base64pubKey);
+
+  // Create a one-shot timer to send the code after 5 seconds
+  esp_timer_create_args_t timer_args = {
+    .callback = &sendPublicKey,
+    .arg = this,
+    .dispatch_method = ESP_TIMER_TASK,
+    .name = "delayedFn"
+  };
+  esp_timer_handle_t oneShotTimer;
+  esp_timer_create(&timer_args, &oneShotTimer);
+  esp_timer_start_once(oneShotTimer, 5000000); // 5 seconds
 }
 
 // Compute shared secret given the peer's public key.
@@ -803,6 +794,56 @@ bool SecureSession::loadIfEnrolled(const uint8_t* peerPublicKey, size_t peerPubL
     }
 
     return true;
+}
+
+// Suite 2: lookup an identity-package label without touching ECDH material.
+bool SecureSession::isLabelEnrolled(const char* label)
+{
+    if (label == nullptr || strlen(label) != SlotManager::LABEL_LEN) return false;
+    return slotManager_.lookup(label) != SlotManager::INVALID_SLOT;
+}
+
+// Suite 2 enrolls a transmitter by label only. There is no private ECDH key
+// to persist: the peer proves possession of its ML-DSA key on every connect.
+int SecureSession::enrollPeerLabel(const char* label)
+{
+    if (label == nullptr || strlen(label) != SlotManager::LABEL_LEN) {
+        ESP_LOGE(TAG, "enrollPeerLabel: invalid label");
+        return -1;
+    }
+
+    char evicted[SlotManager::LABEL_LEN + 1] = {0};
+    uint8_t evictedSlot = SlotManager::INVALID_SLOT;
+    bool isNew = false;
+    uint8_t slot = slotManager_.assign(label, &isNew, evicted, &evictedSlot);
+    (void)isNew;
+    if (slot == SlotManager::INVALID_SLOT) {
+        ESP_LOGE(TAG, "enrollPeerLabel: no slot available");
+        return -1;
+    }
+
+    if (evicted[0] != '\0') {
+        ESP_LOGW(TAG, "Evicted label '%s' from slot %u", evicted,
+                 static_cast<unsigned>(evictedSlot));
+    }
+
+#ifdef USE_SOFTWARE_CRYPTO
+    // If the evicted entry was a legacy ECDH pairing, drop its private key so
+    // flash does not retain unreachable secrets.
+    if (evictedSlot != SlotManager::INVALID_SLOT) {
+        char evictedName[8];
+        swPrivateKeyName(evictedSlot, evictedName);
+        preferences.begin("swpkeys", false);
+        preferences.remove(evictedName);
+        preferences.end();
+    }
+#else
+    (void)evictedSlot;
+#endif
+
+    ESP_LOGI(TAG, "Suite-2 pairing enrolled in slot %u (label=%s)",
+             static_cast<unsigned>(slot), label);
+    return 0;
 }
 
 // Debugging helper to print uint8_t arrays as base64 strings via esp_log

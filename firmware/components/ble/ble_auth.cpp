@@ -1,8 +1,65 @@
 #include "ble.h"
 #include "ble_v2.h"
+#include "ble_v3.h"
 #include "StateManager.h"
 
 static const char* TAG = "BLE_AUTH";
+
+static bool isLowerHex(const char* s, size_t len)
+{
+  for (size_t i = 0; i < len; i++) {
+    const char c = s[i];
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  }
+  return true;
+}
+
+// Suite 2 AUTH: the payload is the transmitter's 32-hex identity label, not a
+// P-256 key. The full ML-DSA package arrives in the CLIENT_IDENTITY handshake
+// message, where it is checked against this label and against the enrollment.
+bool beginSuite2Auth(toothpaste_DataPacket* packet, SecureSession* session)
+{
+  if (packet == nullptr || session == nullptr) return false;
+  if (packet->dataLen != 32 || packet->encryptedData.size < 32) {
+    ESP_LOGE(TAG, "Suite-2 AUTH payload must be a 32-byte label (dataLen=%lu size=%u)",
+             (unsigned long)packet->dataLen, (unsigned)packet->encryptedData.size);
+    notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_PEER_UNKNOWN, nullptr, 0);
+    return false;
+  }
+
+  char label[33];
+  memcpy(label, packet->encryptedData.bytes, 32);
+  label[32] = '\0';
+  if (!isLowerHex(label, 32)) {
+    ESP_LOGE(TAG, "Suite-2 AUTH label is not lowercase hex");
+    notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_PEER_UNKNOWN, nullptr, 0);
+    return false;
+  }
+
+  const bool pairing = (stateManager->getState() == PAIRING);
+  if (!pairing && !session->isLabelEnrolled(label)) {
+    ESP_LOGW(TAG, "Suite-2 label is not enrolled: %s", label);
+    notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_PEER_UNKNOWN, nullptr, 0);
+    stateManager->setState(UNPAIRED);
+    return false;
+  }
+
+  if (!toothpaste::v3Begin(session, label, pairing)) {
+    ESP_LOGE(TAG, "Suite-2 handshake start failed");
+    notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_PEER_UNKNOWN, nullptr, 0);
+    stateManager->setState(ERROR);
+    return false;
+  }
+
+  if (!pairing) {
+    // A new pairing stays in PAIRING until CLIENT_SIG is verified, so a failed
+    // attempt can be retried without another long-press.
+    stateManager->setState(READY);
+  }
+  ESP_LOGI(TAG, "Suite-2 AUTH accepted (%s), waiting for identity",
+           pairing ? "PAIRING" : "RECONNECT");
+  return true;
+}
 
 // Derive a new ECDH shared secret and session AES key from a pairing AUTH packet.
 // Returns true when CHALLENGE was sent and the session is ready for data.

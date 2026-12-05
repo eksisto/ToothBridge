@@ -4,6 +4,7 @@
 #include <BLEUtils.h>
 #include <BLE2902.h>
 #include <nvs_flash.h>
+#include <cstring>
 
 // ClipBoard libraries
 #include "esp_log.h"
@@ -43,12 +44,14 @@ extern "C" void app_main() {
     // Single press callback
     registerButtonCallback(ButtonEvent::SINGLE_PRESS, []() {
         if (stateManager->getState() == PAIRING) {
-            sendString(sec.base64pubKey, 45, true); // Resend public key over HID
+            sendString(sec.base64pubKey, strlen(sec.base64pubKey), true); // Resend pairing code
         }
     });
 
-    // Hold callback to enter pairing mode
-    registerButtonCallback(ButtonEvent::HOLD, []() { sec.enterPairingMode(); });
+    // Hold callback to enter pairing mode (suite 2: identity commitment only)
+    registerButtonCallback(ButtonEvent::HOLD, []() {
+        toothpaste::enterPqcPairingMode(&sec);
+    });
 
     hwUIBegin(); // Start button polling task
 

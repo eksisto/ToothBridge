@@ -10,12 +10,28 @@
 #include "SecureSession.h"
 #include "toothpacket.pb.h"
 
-#define FIRMWARE_VERSION            "0.14.0"
+#define FIRMWARE_VERSION            "0.15.0"
 #define BLE_DEVICE_DEFAULT_NAME     "Toothpaste"
 #define SERVICE_UUID                "19b10000-e8f2-537e-4f6c-d104768a1214"
 #define TX_TO_TOOTHPASTE_CHARACTERISTIC "6856e119-2c7b-455a-bf42-cf7ddd2c5907"
 #define RESPONSE_CHARACTERISTIC     "6856e119-2c7b-455a-bf42-cf7ddd2c5908"
 #define MAC_CHARACTERISTIC_UUID     "19b10002-e8f2-537e-4f6c-d104768a1214"
+// Suite-2 identity package, split into 160-byte read-only chunks so one ATT
+// read response fits the common minimum MTUs (185/256). The 44-char HID
+// output is the SHA-256 commitment over the concatenation of these chunks.
+#define IDENTITY_CHUNK0_UUID        "19b10003-e8f2-537e-4f6c-d104768a1214"
+#define IDENTITY_CHUNK1_UUID        "19b10004-e8f2-537e-4f6c-d104768a1214"
+#define IDENTITY_CHUNK2_UUID        "19b10005-e8f2-537e-4f6c-d104768a1214"
+#define IDENTITY_CHUNK3_UUID        "19b10006-e8f2-537e-4f6c-d104768a1214"
+#define IDENTITY_CHUNK4_UUID        "19b10007-e8f2-537e-4f6c-d104768a1214"
+#define IDENTITY_CHUNK5_UUID        "19b10008-e8f2-537e-4f6c-d104768a1214"
+#define IDENTITY_CHUNK6_UUID        "19b10009-e8f2-537e-4f6c-d104768a1214"
+#define IDENTITY_CHUNK7_UUID        "19b1000a-e8f2-537e-4f6c-d104768a1214"
+#define IDENTITY_CHUNK8_UUID        "19b1000b-e8f2-537e-4f6c-d104768a1214"
+#define IDENTITY_CHUNK9_UUID        "19b1000c-e8f2-537e-4f6c-d104768a1214"
+#define IDENTITY_CHUNK10_UUID       "19b1000d-e8f2-537e-4f6c-d104768a1214"
+#define IDENTITY_CHUNK11_UUID       "19b1000e-e8f2-537e-4f6c-d104768a1214"
+#define IDENTITY_CHUNK12_UUID       "19b1000f-e8f2-537e-4f6c-d104768a1214"
 
 // ResponsePacket.caps bits. Bit assignments are specified in
 // docs/PROTOCOL.md, "Capability bitfield"; keep this in sync with the TS
@@ -23,19 +39,25 @@
 #define TOOTHPASTE_CAP_HANDSHAKE_FRAGMENT   (1u << 0)   // HANDSHAKE_PACKET transport
 #define TOOTHPASTE_CAP_HANDSHAKE_V2         (1u << 1)   // hybrid ML-KEM-768 handshake
 #define TOOTHPASTE_CAP_PAIRING_LABEL_SHA256 (1u << 2)   // 128-bit SHA-256 pairing labels
+#define TOOTHPASTE_CAP_PQC_IDENTITY         (1u << 3)   // suite 2 (ML-DSA-65 identity)
 #define TOOTHPASTE_CAP_SUITE_HYBRID_MLKEM768 (1u << 8)  // suite 1 support
+#define TOOTHPASTE_CAP_SUITE_PQC_MLKEM1024   (1u << 9)  // suite 2 support
 // v2 needs the static ECDH secret in RAM, which only software-crypto builds
 // have; ATECC builds keep it in TempKey and advertise the transport bit only.
-// The label-scheme bit applies to both builds: batch 3 changed SlotManager
-// labels regardless of where the ECDH private key lives.
+// Suite 2 is pure PQC (ML-KEM-1024 + ML-DSA-65) and works on both builds: the
+// board identity lives in NVS and the session key is installed in RAM.
 #ifdef USE_SOFTWARE_CRYPTO
 #define TOOTHPASTE_CAPS (TOOTHPASTE_CAP_HANDSHAKE_FRAGMENT | \
                          TOOTHPASTE_CAP_HANDSHAKE_V2 | \
                          TOOTHPASTE_CAP_PAIRING_LABEL_SHA256 | \
-                         TOOTHPASTE_CAP_SUITE_HYBRID_MLKEM768)
+                         TOOTHPASTE_CAP_PQC_IDENTITY | \
+                         TOOTHPASTE_CAP_SUITE_HYBRID_MLKEM768 | \
+                         TOOTHPASTE_CAP_SUITE_PQC_MLKEM1024)
 #else
 #define TOOTHPASTE_CAPS (TOOTHPASTE_CAP_HANDSHAKE_FRAGMENT | \
-                         TOOTHPASTE_CAP_PAIRING_LABEL_SHA256)
+                         TOOTHPASTE_CAP_PAIRING_LABEL_SHA256 | \
+                         TOOTHPASTE_CAP_PQC_IDENTITY | \
+                         TOOTHPASTE_CAP_SUITE_PQC_MLKEM1024)
 #endif
 
 // Max serialized DataPacket at ATT MTU 517: ~503 bytes. Keep headroom.
@@ -90,15 +112,24 @@ private:
 };
 
 void bleSetup(SecureSession* session);
+// Suite-2 pairing: print the identity commitment over HID and wait for a
+// transmitter. Replaces the P-256 public-key pairing flow.
+namespace toothpaste {
+void enterPqcPairingMode(SecureSession* session);
+}
 void packetTask(void* params);
 bool generateSharedSecret(toothpaste_DataPacket* packet, SecureSession* session);
 bool authenticateClient(toothpaste_DataPacket* packet, SecureSession* session);
+// Suite 2: AUTH carries a 32-hex identity label instead of an ECDH key.
+bool beginSuite2Auth(toothpaste_DataPacket* packet, SecureSession* session);
 void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session);
 void notifyResponsePacket(toothpaste_ResponsePacket_ResponseType responseType, const uint8_t* challengeData, size_t challengeDataLen);
 void notifyFileResponse(toothpaste_ResponsePacket_ResponseType responseType, const uint8_t* fileData, size_t fileDataLen);
 // One encrypted HandshakePacket fragment on the response characteristic
 // (iv || ciphertext || tag, all produced by the caller).
 void notifyHandshakeFragment(const uint8_t* iv, const uint8_t* ciphertext, size_t ciphertextLen, const uint8_t* tag);
+// One plaintext HandshakePacket fragment (suite 2, PQC_PLAN.md batch 5).
+void notifyHandshakePlain(const uint8_t* fragment, size_t fragmentLen);
 void fileTransferReset();
 
 // Handshake fragment reassembly (PQC_PLAN.md batch 1). Init before the packet

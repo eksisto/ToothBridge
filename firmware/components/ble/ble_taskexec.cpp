@@ -1,5 +1,6 @@
 #include "ble.h"
 #include "ble_v2.h"
+#include "ble_v3.h"
 #include "StateManager.h"
 #include "mscSpike.h"
 #include "handshake_reassembly.h"
@@ -176,6 +177,19 @@ void notifyHandshakeFragment(const uint8_t* iv, const uint8_t* ciphertext,
                nullptr, 0, nullptr, 0, blob, blobLen);
 }
 
+// Suite 2 carries a plaintext HandshakePacket fragment: the messages are
+// covered by the handshake signatures and salt, not by a pre-shared key.
+void notifyHandshakePlain(const uint8_t* fragment, size_t fragmentLen)
+{
+  if (fragment == nullptr || fragmentLen == 0) return;
+  if (fragmentLen > 480) {
+    ESP_LOGE(TAG, "Plain handshake fragment too large: %u", (unsigned)fragmentLen);
+    return;
+  }
+  sendResponse(toothpaste_ResponsePacket_ResponseType_HANDSHAKE_FRAGMENT,
+               nullptr, 0, nullptr, 0, fragment, fragmentLen);
+}
+
 static void sendFileAck(uint32_t transferId, uint32_t received, uint8_t status)
 {
   uint8_t d[9];
@@ -345,6 +359,90 @@ static void handleHandshakeFragment(toothpaste_DataPacket* packet, SecureSession
   unlockHandshake();
 }
 
+// Suite 2 fragments are plaintext HandshakePackets: the handshake signatures
+// and salt cover them, and no key exists yet to encrypt them with.
+static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* session)
+{
+  if (packet->cryptoSuite != 2) {
+    ESP_LOGW(TAG, "Suite-2 handshake fragment with cryptoSuite=%lu dropped",
+             (unsigned long)packet->cryptoSuite);
+    stateManager->setState(DROP);
+    return;
+  }
+
+  if (packet->dataLen > packet->encryptedData.size) {
+    ESP_LOGW(TAG, "Suite-2 dataLen=%lu exceeds payload=%u, dropped",
+             (unsigned long)packet->dataLen, (unsigned)packet->encryptedData.size);
+    stateManager->setState(DROP);
+    return;
+  }
+
+  toothpaste_HandshakePacket fragment = toothpaste_HandshakePacket_init_default;
+  pb_istream_t stream = pb_istream_from_buffer(packet->encryptedData.bytes,
+                                               packet->encryptedData.size);
+  if (!pb_decode(&stream, toothpaste_HandshakePacket_fields, &fragment)) {
+    ESP_LOGE(TAG, "Suite-2 handshake decode failed: %s", PB_GET_ERROR(&stream));
+    stateManager->setState(DROP);
+    return;
+  }
+
+  if (fragment.type > 0xFF) {
+    ESP_LOGW(TAG, "Suite-2 handshake type=%lu out of range, dropped",
+             (unsigned long)fragment.type);
+    stateManager->setState(DROP);
+    return;
+  }
+
+  uint32_t now = handshakeNowMs();
+  if (!lockHandshake()) {
+    ESP_LOGE(TAG, "Suite-2 reassembly lock unavailable, fragment dropped");
+    return;
+  }
+
+  auto result = s_handshake.feed(
+    (uint8_t)fragment.type, fragment.fragIndex, fragment.fragCount,
+    fragment.data.bytes, fragment.data.size, now);
+
+  if (result == toothpaste::HandshakeReassembler::Result::kComplete) {
+    // Copy the message out before releasing the reassembly lock: v3HandleMessage
+    // notifies the response characteristic (KEM_PUB/BOARD_SIG) and can block
+    // for a few hundred milliseconds. Keep the lock out of that path.
+    static uint8_t s_v3Message[toothpaste::HandshakeReassembler::kMaxMessageBytes];
+    const size_t messageLen = s_handshake.messageSize();
+    memcpy(s_v3Message, s_handshake.messageData(), messageLen);
+    s_handshake.reset();
+    unlockHandshake();
+
+    ESP_LOGI(TAG, "Suite-2 handshake complete type=%u bytes=%u fragments=%u",
+             (unsigned)fragment.type, (unsigned)messageLen,
+             (unsigned)fragment.fragCount);
+    if (!toothpaste::v3HandleMessage(session, (uint8_t)fragment.type,
+                                     s_v3Message, messageLen)) {
+      ESP_LOGE(TAG, "Suite-2 handshake message rejected");
+      stateManager->setState(DROP);
+    }
+    else if (toothpaste::v3Active()) {
+      // CLIENT_SIG completed: a deferred pairing has been committed and the
+      // session key installed. Leave the PAIRING state only now.
+      stateManager->setState(READY);
+    }
+    return;
+  }
+  else if (result == toothpaste::HandshakeReassembler::Result::kError) {
+    ESP_LOGW(TAG, "Suite-2 fragment rejected type=%u frag=%lu/%lu len=%u",
+             (unsigned)fragment.type, (unsigned long)fragment.fragIndex,
+             (unsigned long)fragment.fragCount, (unsigned)fragment.data.size);
+  }
+  else {
+    ESP_LOGD(TAG, "Suite-2 fragment type=%u frag=%lu/%lu len=%u buffered=%u",
+             (unsigned)fragment.type, (unsigned long)fragment.fragIndex,
+             (unsigned long)fragment.fragCount, (unsigned)fragment.data.size,
+             (unsigned)s_handshake.messageSize());
+  }
+
+  unlockHandshake();
+}
+
 // Decrypt a data packet and dispatch its payload to the appropriate HID function
 void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
 {
@@ -432,10 +530,19 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
       auto& vp = decrypted.packetData.verifyPacket;
       ESP_LOGD(TAG, "VERIFY    decrypt=%lldus  nonce=%ub  transcript=%ub",
                decryptUs, (unsigned)vp.nonce.size, (unsigned)vp.transcriptHash.size);
-      // v2 binds the VERIFY to the handshake transcript; a mismatch means the
+      // v3/v2 bind VERIFY to the handshake transcript; a mismatch means the
       // two sides saw different messages. Stay silent: the client's VERIFY
       // timeout reports the failure.
-      if (toothpaste::v2Active()) {
+      if (toothpaste::v3Active()) {
+        if (!toothpaste::v3VerifyTranscript(vp.transcriptHash.bytes,
+                                           vp.transcriptHash.size)) {
+          ESP_LOGE(TAG, "VERIFY suite-2 transcript mismatch (len=%u)",
+                   (unsigned)vp.transcriptHash.size);
+          stateManager->setState(DROP);
+          break;
+        }
+      }
+      else if (toothpaste::v2Active()) {
         if (!toothpaste::v2VerifyTranscript(vp.transcriptHash.bytes,
                                             vp.transcriptHash.size)) {
           ESP_LOGE(TAG, "VERIFY transcript mismatch (len=%u)",
@@ -445,7 +552,7 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
         }
       }
       else if (vp.transcriptHash.size != 0) {
-        ESP_LOGW(TAG, "VERIFY carries a transcript hash without an active v2 session");
+        ESP_LOGW(TAG, "VERIFY carries a transcript hash without an active v2/v3 session");
         stateManager->setState(DROP);
         break;
       }
@@ -573,7 +680,22 @@ void packetTask(void* params)
           pkt.len, toothPacket.dataLen, toothPacket.slowMode,
           (unsigned long)toothPacket.cryptoSuite,
           toothPacket.packetNumber, toothPacket.totalPackets);
-        if (toothpaste::v2Active()) {
+        if (toothpaste::v3Active()) {
+          // Suite 2 only. Anything else is a downgrade attempt (drop
+          // silently) or an unknown suite (clear error).
+          if (toothPacket.cryptoSuite == 2) {
+            decryptSendString(&toothPacket, session);
+          }
+          else if (toothPacket.cryptoSuite == 0 || toothPacket.cryptoSuite == 1) {
+            ESP_LOGW(TAG, "Suite-2 session: suite=%lu data dropped (downgrade attempt)",
+                     (unsigned long)toothPacket.cryptoSuite);
+            stateManager->setState(DROP);
+          }
+          else {
+            reportUnsupportedSuite(toothPacket.cryptoSuite);
+          }
+        }
+        else if (toothpaste::v2Active()) {
           // A v2 session only accepts suite 1. Suite 0 is a downgrade attempt
           // (drop silently); anything else is an unknown suite and must get a
           // clear UNSUPPORTED_SUITE error.
@@ -588,8 +710,8 @@ void packetTask(void* params)
             reportUnsupportedSuite(toothPacket.cryptoSuite);
           }
         }
-        else if (toothpaste::v2BlocksData()) {
-          ESP_LOGW(TAG, "v2 handshake incomplete: data packet dropped");
+        else if (toothpaste::v3BlocksData() || toothpaste::v2BlocksData()) {
+          ESP_LOGW(TAG, "PQC handshake incomplete: data packet dropped");
           stateManager->setState(DROP);
         }
         else if (toothPacket.cryptoSuite != 0) {
@@ -601,21 +723,41 @@ void packetTask(void* params)
       }
       else if (toothPacket.packetID == toothpaste_DataPacket_PacketID_AUTH_PACKET) {
         // cryptoSuite on AUTH is the client's handshake intent:
-        //   0 = legacy session, 1 = request the v2 hybrid handshake.
-        if (toothPacket.cryptoSuite > 1) {
+        //   0 = legacy session, 1 = request the v2 hybrid handshake,
+        //   2 = request the suite-2 pure-PQC handshake.
+        if (toothPacket.cryptoSuite > 2) {
           reportUnsupportedSuite(toothPacket.cryptoSuite);
         }
+        else if (toothPacket.cryptoSuite == 2) {
+          toothpaste::v2Reset();
+          toothpaste::v3Reset();
+          handshakeTransportReset();
+          ESP_LOGD(TAG, "AUTH  raw=%uB  mode=suite-2  pairing=%d",
+                   pkt.len, stateManager->getState() == PAIRING);
+          beginSuite2Auth(&toothPacket, session);
+        }
         else {
+          toothpaste::v3Reset();
           toothpaste::v2Reset();
           bool pairing = (stateManager->getState() == PAIRING);
           bool wantV2 = (toothPacket.cryptoSuite == 1);
-          ESP_LOGD(TAG, "AUTH  raw=%uB  mode=%s  wantV2=%d",
-                   pkt.len, pairing ? "PAIRING" : "RECONNECT", wantV2);
-          bool ok = pairing ? generateSharedSecret(&toothPacket, session)
-                            : authenticateClient(&toothPacket, session);
-          if (ok && wantV2) {
-            if (!toothpaste::v2Offer(session)) {
-              ESP_LOGE(TAG, "v2 handshake offer failed; this connection will not accept data");
+          if (pairing) {
+            // Batch 5 retires ECDH pairing: new registrations require suite 2.
+            // Existing v1/v2 registrations still reconnect through the other
+            // branch below.
+            ESP_LOGW(TAG, "v1/v2 pairing retired; re-pair with a suite-2 client");
+            notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_PEER_UNKNOWN,
+                                 nullptr, 0);
+            stateManager->setState(UNPAIRED);
+          }
+          else {
+            ESP_LOGD(TAG, "AUTH  raw=%uB  mode=RECONNECT  wantV2=%d",
+                     pkt.len, wantV2);
+            bool ok = authenticateClient(&toothPacket, session);
+            if (ok && wantV2) {
+              if (!toothpaste::v2Offer(session)) {
+                ESP_LOGE(TAG, "v2 handshake offer failed; this connection will not accept data");
+              }
             }
           }
         }
@@ -625,7 +767,16 @@ void packetTask(void* params)
           pkt.len, (unsigned long)toothPacket.packetNumber,
           (unsigned long)toothPacket.totalPackets,
           (unsigned long)toothPacket.cryptoSuite);
-        handleHandshakeFragment(&toothPacket, session);
+        if (toothpaste::v3HandshakeActive()) {
+          handleV3Fragment(&toothPacket, session);
+        }
+        else if (toothpaste::v3Active()) {
+          ESP_LOGW(TAG, "HANDSHAKE_PACKET after suite-2 completion, dropped");
+          stateManager->setState(DROP);
+        }
+        else {
+          handleHandshakeFragment(&toothPacket, session);
+        }
       }
       else {
         // Future packet IDs are expected to be ignored, matching old firmware.
@@ -643,5 +794,10 @@ void packetTask(void* params)
       }
       unlockHandshake();
     }
+
+    // Overall suite-2 stall guard. Individual messages still use the 5 s
+    // reassembly timeout above; this stops a peer from holding the connection
+    // in a half-finished handshake indefinitely.
+    toothpaste::v3Poll(handshakeNowMs());
   }
 }

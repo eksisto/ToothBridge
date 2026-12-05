@@ -35,17 +35,21 @@ public:
 
 
     unsigned char sessionSalt[32] = {0}; // Salt for the current session
-    char base64pubKey[45] = {0};         // Base64-encoded local public key, populated by enterPairingMode()
+    char base64pubKey[45] = {0};         // Pairing code (suite-2 identity commitment), populated by enterPairingMode()
 
 
     // Initialize PSA Crypto subsystem; must be called before other operations
     int init();
 
-    // Generate ECDH keypair, output public key bytes
+    // Legacy ECDH keygen. Batch 5 retired new ECDH pairings; suite 2 never
+    // calls this. Kept for code that still needs an ephemeral P-256 pair.
     int generateKeypair(uint8_t outPublicKey[PUBKEY_SIZE], size_t& outPubLen);
 
-    // Trigger pairing: generate keypair, encode, set device state, and schedule HID transmission
-    void enterPairingMode();
+    // Enter pairing: set the device state and type `displayCode` over HID
+    // after a short delay. Batch 5 pairing is suite 2 only, so the code is the
+    // base64 SHA-256 commitment over the board identity package; no ECDH
+    // keypair is generated for new pairings anymore.
+    void enterPairingMode(const char* displayCode);
 
     // Compute shared secret given peer public key bytes.
     // deferCommit: do not persist the pairing registration yet. Batch 3 uses
@@ -87,6 +91,14 @@ public:
 
     // Check if an AUTH packet is known and compute shared secret on-the-fly
     bool loadIfEnrolled(const uint8_t* peerPublicKey, size_t peerPubLen, const char* base64pubKey);
+
+    // --- suite 2: pure-PQC identity (PQC_PLAN.md batch 5) ---
+    // The label is SHA-256(identity package) truncated to 128 bits, in the
+    // same 32-hex format as the batch 3 ECDH label. Suite 2 never does ECDH,
+    // so enrollment only records the label; the transmitter's identity
+    // package travels in the handshake and is verified against this label.
+    bool isLabelEnrolled(const char* label);
+    int enrollPeerLabel(const char* label);
 
     // Device name functions 
     bool getDeviceName(String &deviceName);

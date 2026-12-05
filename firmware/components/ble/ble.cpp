@@ -1,8 +1,11 @@
 #include "ble.h"
 #include "ble_v2.h"
+#include "ble_v3.h"
 #include "NeoPixelRMT.h"
 #include "StateManager.h"
 #include "mscSpike.h"
+#include "pqc_identity.h"
+#include "pqc_worker.h"
 #include "esp_log.h"
 
 #include "host/ble_att.h"
@@ -32,17 +35,50 @@ bool unsupportedSuiteNotified = false;
 static const char* TAG = "BLE";
 
 static void createPacketTask(SecureSession* sec) {
+  // ML-DSA sign/verify run on the PqcWorker (PSRAM stack). This task keeps
+  // its stack in internal RAM because it performs NVS and FatFS/flash work,
+  // which must not run on a PSRAM stack.
   xTaskCreatePinnedToCore(
     packetTask,
     "PacketWorker",
-    // ML-KEM keygen/decaps need several KiB of stack on top of the FatFS
-    // file-END path; 16 KiB overflowed during v2 decapsulation on hardware.
     32768,
     sec, // persistent task shares 1 ECDH session
     1,
     nullptr,
     1
   );
+}
+
+// Identity setup does NVS reads/writes, so its stack must stay in internal
+// RAM. The expensive ML-DSA keygen is delegated to the PSRAM PqcWorker.
+struct IdentityInitCtx {
+  SemaphoreHandle_t done;
+  bool ok;
+};
+
+static void identityInitTask(void* arg) {
+  auto* ctx = static_cast<IdentityInitCtx*>(arg);
+  ctx->ok = toothpaste::pqcIdentityInit();
+  xSemaphoreGive(ctx->done);
+  vTaskDelete(nullptr);
+}
+
+static bool initPqcIdentity() {
+  if (!toothpaste::pqcWorkerInit()) {
+    ESP_LOGE(TAG, "PQC worker task creation failed");
+    return false;
+  }
+
+  IdentityInitCtx ctx = {xSemaphoreCreateBinary(), false};
+  if (ctx.done == nullptr) return false;
+  if (xTaskCreate(identityInitTask, "PqcIdentity", 24576, &ctx, 2, nullptr) != pdPASS) {
+    ESP_LOGE(TAG, "PqcIdentity task creation failed");
+    vSemaphoreDelete(ctx.done);
+    return false;
+  }
+  xSemaphoreTake(ctx.done, portMAX_DELAY);
+  vSemaphoreDelete(ctx.done);
+  return ctx.ok;
 }
 
 // Handle Connect
@@ -60,6 +96,7 @@ void DeviceServerCallbacks::onConnect(BLEServer* bluServer)
     // A fresh connection starts with no in-flight handshake and no throttles
     handshakeTransportReset();
     toothpaste::v2Reset();
+    toothpaste::v3Reset();
     decryptFailedNotified = false;
     unsupportedSuiteNotified = false;
     stateManager->setState(UNPAIRED);
@@ -83,6 +120,7 @@ void DeviceServerCallbacks::onDisconnect(BLEServer* bluServer)
     // the next connection cannot inherit fragments from this one.
     handshakeTransportReset();
     toothpaste::v2Reset();
+    toothpaste::v3Reset();
     // A client that disconnects mid-transfer can never finish it; drop the
     // staging state so the next connection is not stuck on "already active".
     mscSpikeAbortActive();
@@ -136,6 +174,12 @@ void bleSetup(SecureSession* session)
   createPacketTask(session);
   startKeyboardTask();
 
+  // Suite-2 identity package must exist before advertising: clients read it
+  // from the read-only identity chunks during pairing.
+  if (!initPqcIdentity()) {
+    ESP_LOGE(TAG, "PQC identity initialization failed; suite 2 pairing unavailable");
+  }
+
   String deviceName;
   session->getDeviceName(deviceName);
   ESP_LOGI(TAG, "Device name: %s", deviceName.c_str());
@@ -173,6 +217,29 @@ void bleSetup(SecureSession* session)
     initialValue[i] = (mac >> (8 * (5 - i))) & 0xFF;
   }
   macCharacteristic->setValue(initialValue, 6);
+
+  // Suite-2 identity package: 13 read-only chunks, 160 B each. Clients
+  // concatenate them and compare the SHA-256 commitment with the 44
+  // characters typed over HID.
+  static const char* kIdentityChunkUuids[toothpaste::kIdentityChunkCount] = {
+      IDENTITY_CHUNK0_UUID, IDENTITY_CHUNK1_UUID,
+      IDENTITY_CHUNK2_UUID, IDENTITY_CHUNK3_UUID,
+      IDENTITY_CHUNK4_UUID, IDENTITY_CHUNK5_UUID,
+      IDENTITY_CHUNK6_UUID, IDENTITY_CHUNK7_UUID,
+      IDENTITY_CHUNK8_UUID, IDENTITY_CHUNK9_UUID,
+      IDENTITY_CHUNK10_UUID, IDENTITY_CHUNK11_UUID,
+      IDENTITY_CHUNK12_UUID};
+  for (uint8_t i = 0; i < toothpaste::kIdentityChunkCount; i++) {
+    BLECharacteristic* identityChunk = pService->createCharacteristic(
+        kIdentityChunkUuids[i],
+        BLECharacteristic::PROPERTY_READ);
+    const uint8_t* chunkData = nullptr;
+    size_t chunkLen = 0;
+    if (toothpaste::pqcIdentityChunk(i, chunkData, chunkLen) &&
+        chunkData != nullptr && chunkLen > 0) {
+      identityChunk->setValue(chunkData, chunkLen);
+    }
+  }
 
   pService->start();
 
