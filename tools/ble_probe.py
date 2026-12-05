@@ -39,13 +39,18 @@ HKDF 会话密钥派生 → AES-256-GCM 解密 → USB HID 键盘/消费控制�
     python3 tools/ble_probe.py --verify-only --handshake-partial
     python3 tools/ble_probe.py --verify-only --test-unsupported-suite
 
-    # v2 混合握手(默认):AUTH 声明 suite 1,收到 KEM_PUB 后回 KEM_CT,
+    # v2 混合握手(旧固件路径):AUTH 声明 suite 1,收到 KEM_PUB 后回 KEM_CT,
     # VERIFY 带 transcript hash。--v1 强制旧路径,--v2 要求 v2。
     python3 tools/ble_probe.py --verify-only
     python3 tools/ble_probe.py --verify-only --v2
 
-    # 固件 0.14.0 起配对标签改为 SHA-256/128,旧身份一律失效:
-    # 丢弃已存身份/设备公钥/能力钉扎,按首次配对流程重来
+    # suite 2 纯 PQC(0.15.0+ 默认):读取只读身份分片,校验 44 字符配对码,
+    # 生成 ML-DSA-65 身份;握手为 CLIENT_IDENTITY/KEM_PUB/BOARD_SIG/
+    # KEM_CT/CLIENT_SIG。--v1 / --v2 可强制旧路径。
+    python3 tools/ble_probe.py --verify-only
+
+    # 固件 0.14.0 起配对标签改为 SHA-256/128,0.15.0 起新配对只支持 suite 2:
+    # 丢弃已存身份/设备身份/能力钉扎,按首次配对流程重来
     python3 tools/ble_probe.py --re-pair --pubkey-file /tmp/toothpaste_pubkey.txt
 
 成功判据(自动):
@@ -54,11 +59,11 @@ HKDF 会话密钥派生 → AES-256-GCM 解密 → USB HID 键盘/消费控制�
     - 同时 --text(默认 TP-TEST-OK)会被打进当时聚焦的窗口,可人工确认。
 
 状态与文件:
-    身份私钥:~/.config/toothpaste-ble-probe/identity.pem   (首次运行自动生成,
-                                                             对应板子里的一个配对槽)
-    设备公钥:~/.config/toothpaste-ble-probe/device_pubkey.txt(配对成功后自动保存;
-                                                             之后每次运行直接复用)
-    板子重刷/清 NVS 后身份会失效:删除上面目录后重新走配对流程。
+    身份私钥:~/.config/toothpaste-ble-probe/identity.pem   (旧 v1/v2 路径;首次运行自动生成)
+    suite-2 身份:~/.config/toothpaste-ble-probe/identity_v3.json (ML-DSA-65 seed + 身份包)
+    板子身份包:~/.config/toothpaste-ble-probe/board_identity.bin (配对时钉扎,重连时比对)
+    设备公钥:~/.config/toothpaste-ble-probe/device_pubkey.txt (旧路径配对成功后自动保存)
+    板子重刷/清 NVS 后身份会失效:删除上面目录或加 --re-pair 后重新走配对流程。
 
 注意:
     - 写入已限速(每 5 秒最多 1 个 AUTH 包)。勿改回无节流重试——实测会把
@@ -71,6 +76,7 @@ import argparse
 import asyncio
 import base64
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -81,7 +87,7 @@ from pathlib import Path
 
 from bleak import BleakClient, BleakScanner
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, mlkem
+from cryptography.hazmat.primitives.asymmetric import ec, mlkem, mldsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
@@ -93,9 +99,11 @@ CONFIG_DIR       = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config
 IDENTITY_FILE    = CONFIG_DIR / "identity.pem"
 DEVICE_PUBKEY    = CONFIG_DIR / "device_pubkey.txt"
 DEVICE_CAPS      = CONFIG_DIR / "device_caps.txt"
+IDENTITY_V3      = CONFIG_DIR / "identity_v3.json"
+BOARD_IDENTITY   = CONFIG_DIR / "board_identity.bin"
 
 HKDF_INFO   = b"aes-gcm-256"   # 必须与固件 SecureSession.cpp / 网页 ECDHContext.tsx 一致
-PUBKEY_RE   = re.compile(r"[A-Za-z0-9+/]{44}")  # 33B 压缩公钥的 base64,44 字符无填充
+PUBKEY_RE   = re.compile(r"[A-Za-z0-9+/=]{44}")  # 44-char pairing code / legacy public key
 
 # ---------------- 握手分片传输(PQC_PLAN.md 批次 1) ----------------
 # 与固件 firmware/components/ble/handshake_reassembly.h、网页
@@ -120,10 +128,49 @@ V2_KEM_CT_BYTES     = 1088
 V2_SS_BYTES         = 32
 V2_SUITE            = 1
 
+# ---------------- suite 2:纯 PQC 身份(PQC_PLAN.md 批次 5) ----------------
+V3_SUITE            = 2
+V3_BOARD_SIG_LABEL  = b"toothpaste-v3 board"
+V3_CLIENT_SIG_LABEL = b"toothpaste-v3 client"
+V3_TRANSCRIPT_LABEL = b"toothpaste-v3 transcript"
+V3_AEAD_INFO        = b"toothpaste-v3 aead"
+V3_IDENTITY_MAGIC   = b"TPQ1"
+V3_IDENTITY_VERSION = 1
+V3_SIG_ALG_MLDSA65  = 1
+V3_KEM_ALG_MLKEM1024 = 2
+V3_IDENTITY_HEADER  = 12
+V3_IDENTITY_MAX     = 2048
+V3_DSA_PK_BYTES     = 1952
+V3_DSA_SIG_BYTES    = 3309
+V3_KEM_PK_BYTES     = 1568
+V3_KEM_CT_BYTES     = 1568
+V3_SALT_BYTES       = 32
+
+HANDSHAKE_TYPE_CLIENT_IDENTITY = 3
+HANDSHAKE_TYPE_BOARD_SIG       = 4
+HANDSHAKE_TYPE_CLIENT_SIG      = 5
+
+IDENTITY_CHUNK_UUIDS = [
+    "19b10003-e8f2-537e-4f6c-d104768a1214",
+    "19b10004-e8f2-537e-4f6c-d104768a1214",
+    "19b10005-e8f2-537e-4f6c-d104768a1214",
+    "19b10006-e8f2-537e-4f6c-d104768a1214",
+    "19b10007-e8f2-537e-4f6c-d104768a1214",
+    "19b10008-e8f2-537e-4f6c-d104768a1214",
+    "19b10009-e8f2-537e-4f6c-d104768a1214",
+    "19b1000a-e8f2-537e-4f6c-d104768a1214",
+    "19b1000b-e8f2-537e-4f6c-d104768a1214",
+    "19b1000c-e8f2-537e-4f6c-d104768a1214",
+    "19b1000d-e8f2-537e-4f6c-d104768a1214",
+    "19b1000e-e8f2-537e-4f6c-d104768a1214",
+    "19b1000f-e8f2-537e-4f6c-d104768a1214",
+]
+
 # ResponsePacket.caps 位(与 ble.h / handshake.ts 一致)
 CAPS_HANDSHAKE_FRAGMENT = 1 << 0
 CAPS_HANDSHAKE_V2       = 1 << 1   # 批次 2;0.12.0 固件不置位
 CAPS_PAIRING_LABEL_SHA256 = 1 << 2  # 批次 3;0.14.0 起配对标签为 SHA-256/128
+CAPS_PQC_IDENTITY       = 1 << 3   # 批次 5;suite 2
 
 
 def caps_suite_bit(suite: int) -> int:
@@ -184,9 +231,10 @@ def _vi(field: int, n: int) -> bytes:
     return _tag(field, 0) + _varint(n)
 
 def build_auth_packet(pub_b64_ascii: bytes, crypto_suite: int = 0) -> bytes:
-    """未加密 AUTH 包:encryptedData=自身公钥 base64 ASCII,dataLen 必须等于其长度。
+    """未加密 AUTH 包:encryptedData=自身公钥 base64 或 suite-2 标签,dataLen 等于其长度。
 
-    cryptoSuite 在 AUTH 上表示握手意图:0 = v1,1 = 请求 v2 混合握手。
+    cryptoSuite 在 AUTH 上表示握手意图:0 = v1,1 = 请求 v2 混合握手,
+    2 = 请求 suite 2(载荷是 32 字符十六进制身份标签)。
     """
     p  = _vi(1, 1)                    # packetID = AUTH_PACKET
     p += _vi(2, 1)                    # packetNumber
@@ -338,6 +386,161 @@ def decrypt_handshake_blob(key: bytes, blob: bytes) -> bytes:
     return AESGCM(key).decrypt(blob[:12], blob[12:], None)
 
 
+# ---------------- suite 2 身份与握手(PQC_PLAN.md 批次 5) ----------------
+def build_identity_package(pk: bytes) -> bytes:
+    if len(pk) != V3_DSA_PK_BYTES:
+        raise ValueError(f"ML-DSA public key must be {V3_DSA_PK_BYTES} B")
+    return (V3_IDENTITY_MAGIC + bytes([V3_IDENTITY_VERSION, V3_SIG_ALG_MLDSA65,
+                                      V3_KEM_ALG_MLKEM1024, 0])
+            + len(pk).to_bytes(2, "little") + b"\x00\x00" + pk)
+
+
+def parse_identity_package(data: bytes) -> bytes:
+    if len(data) < V3_IDENTITY_HEADER:
+        raise ValueError("identity package too short")
+    if data[:4] != V3_IDENTITY_MAGIC:
+        raise ValueError("identity package magic mismatch")
+    if data[4] != V3_IDENTITY_VERSION:
+        raise ValueError("unsupported identity package version")
+    if data[5] != V3_SIG_ALG_MLDSA65 or data[6] != V3_KEM_ALG_MLKEM1024:
+        raise ValueError("unsupported identity algorithms")
+    pk_len = int.from_bytes(data[8:10], "little")
+    if pk_len != V3_DSA_PK_BYTES or len(data) != V3_IDENTITY_HEADER + pk_len:
+        raise ValueError("identity package length mismatch")
+    return data[V3_IDENTITY_HEADER:]
+
+
+def identity_label(package: bytes) -> str:
+    return hashlib.sha256(package).hexdigest()[:32]
+
+
+def identity_commitment(package: bytes) -> str:
+    return base64.b64encode(hashlib.sha256(package).digest()).decode()
+
+
+def v3_board_sig_data(salt: bytes, id_t: bytes, id_b: bytes, kem_pub: bytes) -> bytes:
+    return (V3_BOARD_SIG_LABEL + salt
+            + len(id_t).to_bytes(2, "little") + id_t
+            + len(id_b).to_bytes(2, "little") + id_b
+            + len(kem_pub).to_bytes(4, "little") + kem_pub)
+
+
+def v3_client_sig_data(salt: bytes, id_t: bytes, id_b: bytes,
+                       kem_pub: bytes, kem_ct: bytes) -> bytes:
+    return (V3_CLIENT_SIG_LABEL + salt
+            + len(id_t).to_bytes(2, "little") + id_t
+            + len(id_b).to_bytes(2, "little") + id_b
+            + len(kem_pub).to_bytes(4, "little") + kem_pub
+            + len(kem_ct).to_bytes(4, "little") + kem_ct)
+
+
+def v3_transcript(salt: bytes, id_t: bytes, id_b: bytes,
+                  kem_pub: bytes, kem_ct: bytes) -> bytes:
+    return (V3_TRANSCRIPT_LABEL + salt
+            + len(id_t).to_bytes(2, "little") + id_t
+            + len(id_b).to_bytes(2, "little") + id_b
+            + len(kem_pub).to_bytes(4, "little") + kem_pub
+            + len(kem_ct).to_bytes(4, "little") + kem_ct)
+
+
+def load_v3_identity():
+    """读取本机 ML-DSA 身份;返回 (seed, private, package, label) 或 None。"""
+    try:
+        data = json.loads(IDENTITY_V3.read_text())
+        seed = bytes.fromhex(data["seed"])
+        package = bytes.fromhex(data["package"])
+        priv = mldsa.MLDSA65PrivateKey.from_seed_bytes(seed)
+        if priv.public_key().public_bytes_raw() != parse_identity_package(package):
+            raise ValueError("stored seed and package disagree")
+        return seed, priv, package, identity_label(package)
+    except FileNotFoundError:
+        return None
+    except Exception as e:
+        log(f"!! 读取 suite-2 身份失败: {e}")
+        return None
+
+
+def save_v3_identity(seed: bytes, package: bytes) -> None:
+    IDENTITY_V3.write_text(json.dumps({
+        "seed": seed.hex(),
+        "package": package.hex(),
+        "label": identity_label(package),
+    }))
+    IDENTITY_V3.chmod(0o600)
+
+
+def invert_case(text: str) -> str:
+    return "".join(c.lower() if c.isupper() else c.upper() if c.islower() else c
+                   for c in text)
+
+
+async def read_board_identity(client) -> bytes | None:
+    """读取板子的只读身份分片;旧固件没有这些特征值,返回 None。"""
+    chunks = []
+    try:
+        for uuid in IDENTITY_CHUNK_UUIDS:
+            chunks.append(bytes(await client.read_gatt_char(uuid)))
+    except Exception:
+        return None
+    data = b"".join(chunks)
+    if len(data) < V3_IDENTITY_HEADER:
+        return None
+    pk_len = int.from_bytes(data[8:10], "little")
+    total = V3_IDENTITY_HEADER + pk_len
+    if total > len(data):
+        return None
+    package = data[:total]
+    parse_identity_package(package)
+    return package
+
+
+def fragment_handshake_plain(type_: int, payload: bytes,
+                             max_fragment: int = HANDSHAKE_PREFERRED_FRAGMENT) -> list[bytes]:
+    """suite 2:分片本身是明文,装在 HANDSHAKE_PACKET 的 encryptedData 里。"""
+    return fragment_handshake(type_, payload, max_fragment)
+
+
+async def send_plain_handshake(client, type_: int, payload: bytes,
+                               max_fragment: int = HANDSHAKE_PREFERRED_FRAGMENT) -> None:
+    fragments = fragment_handshake_plain(type_, payload, max_fragment)
+    log(f"==> suite-2 handshake type={type_} {len(payload)}B / {len(fragments)} 片")
+    for i, fragment in enumerate(fragments):
+        pkt = build_encrypted_packet(b"\x00" * 12, fragment, b"\x00" * 16,
+                                     packet_id=2, packet_number=i + 1,
+                                     total_packets=len(fragments),
+                                     crypto_suite=V3_SUITE)
+        await client.write_gatt_char(TX_CHAR, pkt, response=False)
+        await asyncio.sleep(0.02)
+
+
+async def collect_board_message(notifications: asyncio.Queue,
+                                expected_type: int, timeout: float = 5.0) -> bytes:
+    """等待一条明文 HANDSHAKE_FRAGMENT 消息并重组。"""
+    reassembler = HandshakeReassembler()
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            name, _cd, _fw, _caps, hd = await asyncio.wait_for(
+                notifications.get(), timeout=max(0.05, deadline - time.time()))
+        except asyncio.TimeoutError:
+            break
+        if name != "HANDSHAKE_FRAGMENT" or not hd:
+            log(f"<== {name}")
+            continue
+        try:
+            type_, index, count, data = parse_handshake_packet(bytes(hd))
+        except Exception as e:
+            raise RuntimeError(f"handshake fragment parse failed: {e}") from e
+        status, message = reassembler.push(type_, index, count, data)
+        if status == "error":
+            raise RuntimeError("handshake fragment rejected")
+        if status == "complete":
+            if type_ != expected_type:
+                raise RuntimeError(f"expected type {expected_type}, got {type_}")
+            return message or b""
+    raise TimeoutError(f"handshake message type {expected_type} timeout")
+
+
 def read_device_caps() -> int:
     try:
         return int(DEVICE_CAPS.read_text().strip() or "0")
@@ -481,10 +684,38 @@ def transport_selftest() -> int:
     check(k_sess.hex() == "cd29a1f6cf472d7915dc719821972f5e8725e633361957d044b24e05dfe0a79c",
           "v2 K_sess vector")
 
+    # suite 2 向量:与固件 v3_transcript.cpp、网页 v3.test.ts 相同。
+    pk_t = bytes(i & 0xFF for i in range(V3_DSA_PK_BYTES))
+    pk_b = bytes((i + 0x80) & 0xFF for i in range(V3_DSA_PK_BYTES))
+    pkg_t = build_identity_package(pk_t)
+    pkg_b = build_identity_package(pk_b)
+    v3_salt = bytes(range(32))
+    v3_kem_pub = bytes((i * 7) & 0xFF for i in range(V3_KEM_PK_BYTES))
+    v3_kem_ct = bytes((i * 11) & 0xFF for i in range(V3_KEM_CT_BYTES))
+    check(identity_label(pkg_t) == "4457d7c81a223ec19b3ccf77ec9fff27", "v3 client label vector")
+    check(identity_commitment(pkg_t) == "RFfXyBoiPsGbPM937J//J+wVYbGleE7GVQKndk2Cq4I=",
+          "v3 client commitment vector")
+    check(hashlib.sha256(v3_board_sig_data(v3_salt, pkg_t, pkg_b, v3_kem_pub)).hexdigest()
+          == "68a0dd778f5f2f4bf10c7f162d5961bf9872a45cd1dda20a023f948695e25bc9",
+          "v3 board signature payload vector")
+    check(hashlib.sha256(v3_client_sig_data(v3_salt, pkg_t, pkg_b, v3_kem_pub, v3_kem_ct)).hexdigest()
+          == "062ee48e09057faad01148ee7cec701f1daf9b496826e223f35187965b33322c",
+          "v3 client signature payload vector")
+    check(hashlib.sha256(v3_transcript(v3_salt, pkg_t, pkg_b, v3_kem_pub, v3_kem_ct)).hexdigest()
+          == "76abe19943b4c86b812c58d271f597183ce09e99cdf1b699401c78aecf864868",
+          "v3 transcript vector")
+
+    # ML-DSA-65 自签自验。
+    dsa_seed = bytes(range(32))
+    dsa_priv = mldsa.MLDSA65PrivateKey.from_seed_bytes(dsa_seed)
+    dsa_sig = dsa_priv.sign(b"toothpaste-v3 selftest")
+    dsa_priv.public_key().verify(dsa_sig, b"toothpaste-v3 selftest")
+    check(len(dsa_sig) == V3_DSA_SIG_BYTES, "ML-DSA-65 signature length")
+
     if failures:
         log(f"=== FAIL: {failures} 项握手传输自检失败 ===")
         return 1
-    log("=== PASS: 握手分片/重组/超时/越界与 v2 向量自检通过 ===")
+    log("=== PASS: 握手分片/重组/超时/越界与 v2/v3 向量自检通过 ===")
     return 0
 
 
@@ -594,16 +825,21 @@ async def run(args) -> int:
 
     identity_reused = IDENTITY_FILE.exists() and not args.re_pair
     if args.re_pair:
-        # 板子升级到 SHA-256 配对标签(0.14.0+)后,旧登记全部失效。重新配对
-        # 必须换新身份并遗忘旧的设备公钥、能力钉扎。
-        for stale in (IDENTITY_FILE, DEVICE_PUBKEY, DEVICE_CAPS):
+        # 新配对换新身份并遗忘旧的设备身份、公钥与能力钉扎。
+        for stale in (IDENTITY_FILE, DEVICE_PUBKEY, DEVICE_CAPS,
+                      IDENTITY_V3, BOARD_IDENTITY):
             try:
                 stale.unlink()
             except FileNotFoundError:
                 pass
-        log("--re-pair:已清除旧身份/设备公钥/能力钉扎,请长按 BOOT 10 秒进入配对模式")
+        log("--re-pair:已清除旧身份/设备身份/能力钉扎,请长按 BOOT 10 秒进入配对模式")
 
-    # 本方身份(固定复用,对应板子里一个配对槽)
+    # suite 2 identity (ML-DSA-65). Loaded once and reused across attempts.
+    v3_identity = load_v3_identity()
+    if v3_identity and not args.v1:
+        log(f"复用 suite-2 身份: {IDENTITY_V3}(label={v3_identity[3]})")
+
+    # 旧 ECDH 身份(只在旧固件路径使用)
     if IDENTITY_FILE.exists():
         my_priv = serialization.load_pem_private_key(IDENTITY_FILE.read_bytes(), password=None)
         log(f"复用身份: {IDENTITY_FILE}")
@@ -616,17 +852,16 @@ async def run(args) -> int:
         log(f"生成新身份: {IDENTITY_FILE}")
     my_pub65 = my_priv.public_key().public_bytes(
         serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
-    # AUTH 的 cryptoSuite 是握手意图:默认请求 v2,旧固件忽略后回 v1。
-    auth_pkt = build_auth_packet(base64.b64encode(my_pub65),
-                                 0 if args.v1 else V2_SUITE)
 
     dev_pub_b64, src = read_pubkey_sources(args)
     if dev_pub_b64:
-        log(f"设备公钥(来自 {src}): {dev_pub_b64}")
+        log(f"配对码/设备公钥(来自 {src}): {dev_pub_b64}")
     elif args.pubkey_file:
-        log(f"无已存公钥,将监听 {args.pubkey_file}(请保持 cat 终端聚焦并长按 BOOT 10 秒)")
+        log(f"无已存配对码,将监听 {args.pubkey_file}(请保持 cat 终端聚焦并长按 BOOT 10 秒)")
+    elif v3_identity and not args.v1:
+        log("已存 suite-2 身份,无需配对码")
     else:
-        log("!! 没有任何公钥来源:首次使用请加 --pubkey-file 并按脚本头部说明配对")
+        log("!! 没有任何公钥/配对码来源:首次使用请加 --pubkey-file 并按脚本头部说明配对")
         return 2
 
     vol_before = get_volume()
@@ -665,6 +900,58 @@ async def run(args) -> int:
                 mtu = await negotiated_mtu(client)
                 log(f"已连接并订阅通知(ATT MTU={mtu})")
 
+                # ---- suite 2 探测:先读只读身份分片 ----
+                board_package = await read_board_identity(client)
+                use_v3 = board_package is not None and not args.v1 and not args.v2
+                if board_package is not None and args.v1:
+                    log("--v1:忽略 suite-2 身份,强制旧握手")
+                elif board_package is not None and args.v2:
+                    log("--v2:忽略 suite-2 身份,强制混合握手")
+
+                if use_v3:
+                    if v3_identity is not None:
+                        try:
+                            stored = BOARD_IDENTITY.read_bytes()
+                        except FileNotFoundError:
+                            stored = None
+                        if stored is not None and stored != board_package:
+                            log("!! 板子身份包与已存的不一致(重刷/清 NVS?)"
+                                "请用 --re-pair 重新配对")
+                            return 7
+                        if stored is None:
+                            BOARD_IDENTITY.write_bytes(board_package)
+                        seed, v3_priv, client_package, v3_label = v3_identity
+                        log(f"suite-2 重连:身份 label={v3_label}")
+                    else:
+                        if not dev_pub_b64 and args.pubkey_file:
+                            log(f"等待配对码写入 {args.pubkey_file} ...")
+                            dev_pub_b64 = await asyncio.to_thread(
+                                watch_pubkey_file, Path(args.pubkey_file))
+                        if not dev_pub_b64:
+                            log("!! suite-2 首次配对需要 --pubkey/--pubkey-file 提供的 44 字符配对码")
+                            return 5
+                        expected = identity_commitment(board_package)
+                        candidate = dev_pub_b64.strip()
+                        if candidate not in (expected, invert_case(expected)):
+                            log(f"!! 配对码不匹配(设备身份承诺值 {expected});"
+                                "请确认长按输出的是最新配对码")
+                            return 7
+                        seed = os.urandom(32)
+                        v3_priv = mldsa.MLDSA65PrivateKey.from_seed_bytes(seed)
+                        client_package = build_identity_package(
+                            v3_priv.public_key().public_bytes_raw())
+                        v3_label = identity_label(client_package)
+                        save_v3_identity(seed, client_package)
+                        BOARD_IDENTITY.write_bytes(board_package)
+                        v3_identity = (seed, v3_priv, client_package, v3_label)
+                        log(f"suite-2 配对码校验通过,新身份 label={v3_label}")
+                        log(f"设备身份包已保存到 {BOARD_IDENTITY}")
+                    auth_pkt = build_auth_packet(v3_label.encode(), V3_SUITE)
+                else:
+                    # AUTH 的 cryptoSuite 是握手意图:默认请求 v2,旧固件忽略后回 v1。
+                    auth_pkt = build_auth_packet(base64.b64encode(my_pub65),
+                                                 0 if args.v1 else V2_SUITE)
+
                 # 限速握手循环:每 5 秒最多写一个 AUTH(严禁提速,见脚本头部说明)
                 salt = None
                 peer_unknown = 0
@@ -695,6 +982,10 @@ async def run(args) -> int:
                                     caps_desc += " [handshake-v2]"
                                 if caps & CAPS_PAIRING_LABEL_SHA256:
                                     caps_desc += " [pairing-label-sha256]"
+                                if caps & CAPS_PQC_IDENTITY:
+                                    caps_desc += " [pqc-identity]"
+                                if caps & caps_suite_bit(V3_SUITE):
+                                    caps_desc += " [suite-2]"
                             log(f"<== CHALLENGE! salt={salt.hex()} (fw={fw}, {caps_desc})")
                             break
                         if name == "PEER_UNKNOWN":
@@ -706,6 +997,12 @@ async def run(args) -> int:
                                 log("!! 固件使用 SHA-256 配对标签(fw="
                                     f"{fw or last_fw or '?'}),旧身份登记已失效。"
                                     "请用 --re-pair 和 --pubkey-file 重新配对")
+                            if (v3_identity is not None and not args.re_pair
+                                    and ((caps or last_caps) & CAPS_PQC_IDENTITY)
+                                    and not label_migration_warned):
+                                label_migration_warned = True
+                                log("!! 设备不再认这个 suite-2 身份(清过 NVS/重刷?)。"
+                                    "请用 --re-pair 重新配对")
                             if peer_unknown % 10 == 1:
                                 log(f"<== PEER_UNKNOWN × {peer_unknown}(等待配对模式:长按 BOOT 10 秒)")
                         else:
@@ -721,62 +1018,125 @@ async def run(args) -> int:
                         f"{CONFIG_DIR} 后重新配对)")
                     return 4
 
-                # 解析设备公钥(必要时等待文件出现)
-                if not dev_pub_b64 and args.pubkey_file:
-                    log(f"等待公钥写入 {args.pubkey_file} ...")
-                    dev_pub_b64 = await asyncio.to_thread(
-                        watch_pubkey_file, Path(args.pubkey_file))
-                if not dev_pub_b64:
-                    log("!! 未拿到设备公钥(终端焦点丢了?)")
-                    return 5
-                dev_pub_b64 = dev_pub_b64.strip()
-
-                dev_pub = ec.EllipticCurvePublicKey.from_encoded_point(
-                    ec.SECP256R1(), base64.b64decode(dev_pub_b64))
-                shared = my_priv.exchange(ec.ECDH(), dev_pub)
-
-                # ---- 选择 v1 / v2 ----
-                challenge_caps = caps
-                stored_caps = read_device_caps() if not args.v1 else 0
-                v2_ready = bool(challenge_caps & CAPS_HANDSHAKE_V2) and bool(
-                    challenge_caps & caps_suite_bit(V2_SUITE))
-                if args.v1:
-                    mode = "v1"
-                    log("--v1:强制走 v1 握手")
-                elif v2_ready:
-                    mode = "v2"
-                elif args.v2:
-                    log(f"!! --v2 要求混合握手,但固件 caps=0x{challenge_caps:08x} 未声明 v2")
-                    return 6
-                elif stored_caps & CAPS_HANDSHAKE_V2:
-                    log(f"!! 降级检测:此前该设备声明过 v2(caps=0x{stored_caps:08x}),"
-                        f"本次 caps=0x{challenge_caps:08x};拒绝连接")
-                    return 6
-                else:
-                    mode = "v1"
-                    log("v2 不可用,按 v1 继续(首次接触的旧固件)")
-
-                suite = 1 if mode == "v2" else 0
-                if mode == "v2":
-                    v2_started = time.time()
-                    k0 = derive_hkdf(shared, salt, V2_KEX_INFO)
-                    log("K0 派生完成")
-                    kem_pub, frag_size = await wait_for_kem_pub(client, notifications, k0)
-                    try:
-                        public_key = mlkem.MLKEM768PublicKey.from_public_bytes(kem_pub)
-                        ss_kem, kem_ct = public_key.encapsulate()  # (shared_secret, ciphertext)
-                    except Exception as e:
-                        log(f"!! ML-KEM 封装失败: {e}")
+                if use_v3:
+                    challenge_caps = caps
+                    if not (challenge_caps & CAPS_PQC_IDENTITY
+                            and challenge_caps & caps_suite_bit(V3_SUITE)):
+                        log(f"!! 设备暴露了身份分片但 caps=0x{challenge_caps:08x} "
+                            "未声明 suite 2;拒绝降级")
                         return 6
-                    transcript_hash = transcript_sha256(my_pub65, salt, kem_pub, kem_ct)
-                    k_sess = derive_hkdf(shared + ss_kem, salt + transcript_hash, V2_AEAD_INFO)
-                    await send_kem_ct(client, k0, kem_ct, frag_size)
+                    v3_started = time.time()
+                    # MTU 读不到时按 160 B 走:这是 MTU 256 的安全分片大小。
+                    max_frag = max_handshake_fragment_bytes(mtu) or 160
+                    if max_frag < 50:
+                        log(f"!! MTU={mtu} 太小,无法发送 suite-2 分片")
+                        return 6
+
+                    await send_plain_handshake(client, HANDSHAKE_TYPE_CLIENT_IDENTITY,
+                                               client_package, max_frag)
+                    kem_pub = await collect_board_message(
+                        notifications, HANDSHAKE_TYPE_KEM_PUB, 10.0)
+                    board_sig = await collect_board_message(
+                        notifications, HANDSHAKE_TYPE_BOARD_SIG, 10.0)
+                    if len(kem_pub) != V3_KEM_PK_BYTES or len(board_sig) != V3_DSA_SIG_BYTES:
+                        log(f"!! suite-2 消息长度异常:kem_pub={len(kem_pub)} sig={len(board_sig)}")
+                        return 6
+
+                    board_pk = parse_identity_package(board_package)
+                    sig_data = v3_board_sig_data(salt, client_package, board_package, kem_pub)
+                    try:
+                        mldsa.MLDSA65PublicKey.from_public_bytes(board_pk).verify(
+                            board_sig, sig_data)
+                    except Exception:
+                        log("!! BOARD_SIG 验证失败:身份或 KEM_PUB 被替换")
+                        return 6
+                    log(f"<== KEM_PUB {len(kem_pub)}B + BOARD_SIG 验证通过")
+
+                    try:
+                        kem_public = mlkem.MLKEM1024PublicKey.from_public_bytes(kem_pub)
+                        ss_kem, kem_ct = kem_public.encapsulate()
+                    except Exception as e:
+                        log(f"!! ML-KEM-1024 封装失败: {e}")
+                        return 6
+                    transcript_hash = hashlib.sha256(
+                        v3_transcript(salt, client_package, board_package,
+                                      kem_pub, kem_ct)).digest()
+                    k_sess = derive_hkdf(ss_kem, salt + transcript_hash, V3_AEAD_INFO)
+                    client_sig = v3_priv.sign(
+                        v3_client_sig_data(salt, client_package, board_package,
+                                           kem_pub, kem_ct))
+                    await send_plain_handshake(client, HANDSHAKE_TYPE_KEM_CT,
+                                               kem_ct, max_frag)
+                    await send_plain_handshake(client, HANDSHAKE_TYPE_CLIENT_SIG,
+                                               client_sig, max_frag)
                     aes_key = k_sess
-                    log(f"v2 会话密钥派生完成 ({(time.time() - v2_started) * 1000:.1f} ms)")
+                    suite = V3_SUITE
+                    mode = "v3"
+                    log(f"suite-2 会话密钥派生完成 ({(time.time() - v3_started) * 1000:.1f} ms)")
                 else:
-                    aes_key = HKDF(algorithm=hashes.SHA256(), length=32,
-                                   salt=salt, info=HKDF_INFO).derive(shared)
-                    log("v1 会话密钥派生完成")
+                    # 解析设备公钥(必要时等待文件出现)
+                    if not dev_pub_b64 and args.pubkey_file:
+                        log(f"等待公钥写入 {args.pubkey_file} ...")
+                        dev_pub_b64 = await asyncio.to_thread(
+                            watch_pubkey_file, Path(args.pubkey_file))
+                    if not dev_pub_b64:
+                        log("!! 未拿到设备公钥(终端焦点丢了?)")
+                        return 5
+                    dev_pub_b64 = dev_pub_b64.strip()
+
+                    dev_pub = ec.EllipticCurvePublicKey.from_encoded_point(
+                        ec.SECP256R1(), base64.b64decode(dev_pub_b64))
+                    shared = my_priv.exchange(ec.ECDH(), dev_pub)
+
+                    # ---- 选择 v1 / v2 ----
+                    challenge_caps = caps
+                    stored_caps = read_device_caps() if not args.v1 else 0
+                    v2_ready = bool(challenge_caps & CAPS_HANDSHAKE_V2) and bool(
+                        challenge_caps & caps_suite_bit(V2_SUITE))
+                    pqc_pinned = bool(stored_caps & CAPS_PQC_IDENTITY) and bool(
+                        stored_caps & caps_suite_bit(V3_SUITE))
+                    if args.v1:
+                        mode = "v1"
+                        log("--v1:强制走 v1 握手")
+                    elif pqc_pinned:
+                        log(f"!! 降级检测:此前该设备声明过 suite 2"
+                            f"(caps=0x{stored_caps:08x}),本次 caps=0x{challenge_caps:08x};"
+                            "拒绝连接")
+                        return 6
+                    elif v2_ready:
+                        mode = "v2"
+                    elif args.v2:
+                        log(f"!! --v2 要求混合握手,但固件 caps=0x{challenge_caps:08x} 未声明 v2")
+                        return 6
+                    elif stored_caps & CAPS_HANDSHAKE_V2:
+                        log(f"!! 降级检测:此前该设备声明过 v2(caps=0x{stored_caps:08x}),"
+                            f"本次 caps=0x{challenge_caps:08x};拒绝连接")
+                        return 6
+                    else:
+                        mode = "v1"
+                        log("v2 不可用,按 v1 继续(首次接触的旧固件)")
+
+                    suite = 1 if mode == "v2" else 0
+                    if mode == "v2":
+                        v2_started = time.time()
+                        k0 = derive_hkdf(shared, salt, V2_KEX_INFO)
+                        log("K0 派生完成")
+                        kem_pub, frag_size = await wait_for_kem_pub(client, notifications, k0)
+                        try:
+                            public_key = mlkem.MLKEM768PublicKey.from_public_bytes(kem_pub)
+                            ss_kem, kem_ct = public_key.encapsulate()  # (shared_secret, ciphertext)
+                        except Exception as e:
+                            log(f"!! ML-KEM 封装失败: {e}")
+                            return 6
+                        transcript_hash = transcript_sha256(my_pub65, salt, kem_pub, kem_ct)
+                        k_sess = derive_hkdf(shared + ss_kem, salt + transcript_hash, V2_AEAD_INFO)
+                        await send_kem_ct(client, k0, kem_ct, frag_size)
+                        aes_key = k_sess
+                        log(f"v2 会话密钥派生完成 ({(time.time() - v2_started) * 1000:.1f} ms)")
+                    else:
+                        aes_key = HKDF(algorithm=hashes.SHA256(), length=32,
+                                       salt=salt, info=HKDF_INFO).derive(shared)
+                        log("v1 会话密钥派生完成")
 
                 async def send_inner(inner: bytes, desc: str):
                     iv = os.urandom(12)
@@ -837,13 +1197,13 @@ async def run(args) -> int:
                     log("==> 半包等待 6.5s 结束,可以检查固件日志了")
 
                 async def test_unsupported_suite() -> bool:
-                    # suite 2 在三端都未定义;固件必须回 UNSUPPORTED_SUITE。
+                    # 0/1/2 都已定义;发 suite 3,固件必须回 UNSUPPORTED_SUITE。
                     iv = os.urandom(12)
                     ct_tag = AESGCM(aes_key).encrypt(iv, verify_inner(os.urandom(16)), None)
                     pkt = build_encrypted_packet(
-                        iv, ct_tag[:-16], ct_tag[-16:], crypto_suite=2)
+                        iv, ct_tag[:-16], ct_tag[-16:], crypto_suite=3)
                     await client.write_gatt_char(TX_CHAR, pkt, response=False)
-                    log("==> 已发送 cryptoSuite=2 数据包,等待 UNSUPPORTED_SUITE")
+                    log("==> 已发送 cryptoSuite=3 数据包,等待 UNSUPPORTED_SUITE")
                     deadline = time.time() + 2
                     while time.time() < deadline:
                         try:
@@ -859,18 +1219,19 @@ async def run(args) -> int:
                     log("!! 未收到 UNSUPPORTED_SUITE,未知 suite 没有被明确拒绝")
                     return False
 
-                # v2 的 VERIFY 是握手的一部分;v1 只在 --verify-only 下做。
-                if mode == "v2":
+                # v2/v3 的 VERIFY 是握手的一部分;v1 只在 --verify-only 下做。
+                if mode in ("v2", "v3"):
                     nonce = os.urandom(16)
                     verify_started = time.time()
-                    await send_inner(verify_inner(nonce, transcript_hash), "v2 VERIFY(transcript)")
+                    await send_inner(verify_inner(nonce, transcript_hash),
+                                     f"{mode} VERIFY(transcript)")
                     ok, pong_fw, pong_caps = await wait_for_pong(notifications, nonce)
                     if not ok:
-                        log("!! v2 VERIFY/PONG 失败:nonce 不一致或超时——两侧 K_sess 不一致")
+                        log(f"!! {mode} VERIFY/PONG 失败:nonce 不一致或超时——两侧 K_sess 不一致")
                         return 6
                     save_device_caps(pong_caps or challenge_caps)
                     caps_desc = f"caps=0x{pong_caps:08x}" if pong_caps else "caps=0"
-                    log(f"=== PASS: v2 VERIFY/PONG 一致, fw={pong_fw}, {caps_desc}, "
+                    log(f"=== PASS: {mode} VERIFY/PONG 一致, fw={pong_fw}, {caps_desc}, "
                         f"VERIFY 往返 {(time.time() - verify_started) * 1000:.1f} ms ===")
                 elif args.verify_only:
                     nonce = os.urandom(16)
@@ -887,15 +1248,16 @@ async def run(args) -> int:
                         log("!! 固件未声明 HANDSHAKE_FRAGMENT 能力,0.12.0+ 应置位")
 
                 if args.verify_only:
-                    DEVICE_PUBKEY.write_text(dev_pub_b64 + "\n")
+                    if mode in ("v1", "v2"):
+                        DEVICE_PUBKEY.write_text(dev_pub_b64 + "\n")
                     if args.handshake_dummy > 0:
-                        if mode == "v2":
-                            log("(v2 模式跳过 batch-1 dummy 测试:重组器已用于 KEM_CT)")
+                        if mode in ("v2", "v3"):
+                            log(f"({mode} 模式跳过 batch-1 dummy 测试:重组器已用于握手)")
                         else:
                             await send_handshake_dummy()
                     if args.handshake_partial:
-                        if mode == "v2":
-                            log("(v2 模式跳过 batch-1 半包测试)")
+                        if mode in ("v2", "v3"):
+                            log(f"({mode} 模式跳过 batch-1 半包测试)")
                         else:
                             await send_handshake_partial()
                     if args.test_unsupported_suite:
@@ -916,19 +1278,20 @@ async def run(args) -> int:
                 await asyncio.sleep(2)
 
                 if args.handshake_dummy > 0:
-                    if mode == "v2":
-                        log("(v2 模式跳过 batch-1 dummy 测试)")
+                    if mode in ("v2", "v3"):
+                        log(f"({mode} 模式跳过 batch-1 dummy 测试)")
                     else:
                         await send_handshake_dummy()
                 if args.handshake_partial:
-                    if mode == "v2":
-                        log("(v2 模式跳过 batch-1 半包测试)")
+                    if mode in ("v2", "v3"):
+                        log(f"({mode} 模式跳过 batch-1 半包测试)")
                     else:
                         await send_handshake_partial()
 
-                # 保存公钥供下次直接使用
-                DEVICE_PUBKEY.write_text(dev_pub_b64 + "\n")
-                log(f"设备公钥已保存到 {DEVICE_PUBKEY}")
+                # 保存公钥供下次直接使用(仅旧握手;suite 2 已保存身份包)
+                if mode in ("v1", "v2"):
+                    DEVICE_PUBKEY.write_text(dev_pub_b64 + "\n")
+                    log(f"设备公钥已保存到 {DEVICE_PUBKEY}")
 
                 vol_after = get_volume()
                 if vol_before is not None and vol_after is not None:
@@ -958,9 +1321,9 @@ def main() -> int:
     ap.add_argument("--address", default=None,
                     help="板子蓝牙地址(不给则按服务 UUID/名称扫描)")
     ap.add_argument("--pubkey", default=None,
-                    help="直接指定设备公钥(44 字符 base64)")
+                    help="直接指定配对码/设备公钥(44 字符 base64)")
     ap.add_argument("--pubkey-file", default=None,
-                    help="首次配对时监听的公钥文件(配合 `cat > 文件` 使用)")
+                    help="首次配对时监听的配对码/公钥文件(配合 `cat > 文件` 使用)")
     ap.add_argument("--text", default="TP-TEST-OK", help="测试打入的字符串")
     ap.add_argument("--no-volume", action="store_true", help="不发音量+包")
     ap.add_argument("--no-keyboard", action="store_true",
@@ -972,7 +1335,7 @@ def main() -> int:
     ap.add_argument("--selftest", action="store_true",
                     help="只跑本地握手分片/重组自检,不连接板子")
     ap.add_argument("--test-unsupported-suite", action="store_true",
-                    help="发送 cryptoSuite=2 的数据包,验证固件回 UNSUPPORTED_SUITE")
+                    help="发送 cryptoSuite=3 的数据包,验证固件回 UNSUPPORTED_SUITE")
     ap.add_argument("--handshake-partial", action="store_true",
                     help="只发一条握手消息的第 1 片,再保持连接 6.5s,"
                          "验证固件 5000ms 超时释放半包")
@@ -984,7 +1347,7 @@ def main() -> int:
     ap.add_argument("--v2", action="store_true",
                     help="要求 v2 混合握手;固件不声明 v2 时失败")
     ap.add_argument("--re-pair", action="store_true",
-                    help="重新配对:丢弃已存身份/设备公钥/能力钉扎,需配合 "
+                    help="重新配对:丢弃 v1/v2 与 suite-2 身份/设备身份/能力钉扎,需配合 "
                          "--pubkey-file 或 --pubkey")
     args = ap.parse_args()
     if args.v1 and args.v2:

@@ -1,3 +1,3 @@
 bleak>=0.21
-# ML-KEM support (cryptography.hazmat.primitives.asymmetric.mlkem) landed in 50.
+# ML-KEM (768/1024) and ML-DSA support landed in cryptography 50.
 cryptography>=50
