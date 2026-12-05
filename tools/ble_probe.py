@@ -44,6 +44,10 @@ HKDF 会话密钥派生 → AES-256-GCM 解密 → USB HID 键盘/消费控制�
     python3 tools/ble_probe.py --verify-only
     python3 tools/ble_probe.py --verify-only --v2
 
+    # 固件 0.14.0 起配对标签改为 SHA-256/128,旧身份一律失效:
+    # 丢弃已存身份/设备公钥/能力钉扎,按首次配对流程重来
+    python3 tools/ble_probe.py --re-pair --pubkey-file /tmp/toothpaste_pubkey.txt
+
 成功判据(自动):
     - 有 pactl(PipeWire/PulseAudio)时自动对比发送前后系统音量,
       音量精确上涨一格 → 链路全通,打印 PASS,退出码 0;
@@ -119,6 +123,7 @@ V2_SUITE            = 1
 # ResponsePacket.caps 位(与 ble.h / handshake.ts 一致)
 CAPS_HANDSHAKE_FRAGMENT = 1 << 0
 CAPS_HANDSHAKE_V2       = 1 << 1   # 批次 2;0.12.0 固件不置位
+CAPS_PAIRING_LABEL_SHA256 = 1 << 2  # 批次 3;0.14.0 起配对标签为 SHA-256/128
 
 
 def caps_suite_bit(suite: int) -> int:
@@ -559,10 +564,13 @@ async def find_device(address: str | None):
 
 
 def read_pubkey_sources(args) -> tuple[str | None, str]:
-    """返回 (公钥, 来源说明)。优先级:--pubkey > 已存 device_pubkey.txt > --pubkey-file。"""
+    """返回 (公钥, 来源说明)。优先级:--pubkey > 已存 device_pubkey.txt > --pubkey-file。
+
+    --re-pair 时跳过已存公钥:板子进入配对模式会重新生成密钥对,旧值必然失效。
+    """
     if args.pubkey:
         return args.pubkey.strip(), "--pubkey 参数"
-    if DEVICE_PUBKEY.exists():
+    if DEVICE_PUBKEY.exists() and not getattr(args, "re_pair", False):
         m = PUBKEY_RE.findall(DEVICE_PUBKEY.read_text(errors="replace"))
         if m:
             return m[-1], str(DEVICE_PUBKEY)
@@ -583,6 +591,17 @@ def watch_pubkey_file(path: Path, timeout_s: int = 60) -> str | None:
 # ---------------- 主流程 ----------------
 async def run(args) -> int:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+
+    identity_reused = IDENTITY_FILE.exists() and not args.re_pair
+    if args.re_pair:
+        # 板子升级到 SHA-256 配对标签(0.14.0+)后,旧登记全部失效。重新配对
+        # 必须换新身份并遗忘旧的设备公钥、能力钉扎。
+        for stale in (IDENTITY_FILE, DEVICE_PUBKEY, DEVICE_CAPS):
+            try:
+                stale.unlink()
+            except FileNotFoundError:
+                pass
+        log("--re-pair:已清除旧身份/设备公钥/能力钉扎,请长按 BOOT 10 秒进入配对模式")
 
     # 本方身份(固定复用,对应板子里一个配对槽)
     if IDENTITY_FILE.exists():
@@ -649,6 +668,9 @@ async def run(args) -> int:
                 # 限速握手循环:每 5 秒最多写一个 AUTH(严禁提速,见脚本头部说明)
                 salt = None
                 peer_unknown = 0
+                last_caps = 0
+                last_fw = ""
+                label_migration_warned = False
                 while time.time() < overall_deadline:
                     await client.write_gatt_char(TX_CHAR, auth_pkt, response=False)
                     cycle_end = time.time() + 5
@@ -658,6 +680,10 @@ async def run(args) -> int:
                                 notifications.get(), timeout=max(0.1, cycle_end - time.time()))
                         except asyncio.TimeoutError:
                             break
+                        if fw:
+                            last_fw = fw
+                        if caps:
+                            last_caps = caps
                         if name == "CHALLENGE" and len(cd) >= 32:
                             salt = cd[:32]
                             caps_desc = "v1(无 caps)"
@@ -667,10 +693,19 @@ async def run(args) -> int:
                                     caps_desc += " [handshake-fragment]"
                                 if caps & CAPS_HANDSHAKE_V2:
                                     caps_desc += " [handshake-v2]"
+                                if caps & CAPS_PAIRING_LABEL_SHA256:
+                                    caps_desc += " [pairing-label-sha256]"
                             log(f"<== CHALLENGE! salt={salt.hex()} (fw={fw}, {caps_desc})")
                             break
                         if name == "PEER_UNKNOWN":
                             peer_unknown += 1
+                            if (identity_reused
+                                    and ((caps or last_caps) & CAPS_PAIRING_LABEL_SHA256)
+                                    and not label_migration_warned):
+                                label_migration_warned = True
+                                log("!! 固件使用 SHA-256 配对标签(fw="
+                                    f"{fw or last_fw or '?'}),旧身份登记已失效。"
+                                    "请用 --re-pair 和 --pubkey-file 重新配对")
                             if peer_unknown % 10 == 1:
                                 log(f"<== PEER_UNKNOWN × {peer_unknown}(等待配对模式:长按 BOOT 10 秒)")
                         else:
@@ -678,6 +713,10 @@ async def run(args) -> int:
                     if salt:
                         break
                 if not salt:
+                    if last_caps & CAPS_PAIRING_LABEL_SHA256:
+                        log("!! 设备已切换到 SHA-256 配对标签(fw="
+                            f"{last_fw or '?'}),旧身份需要重新配对:"
+                            f"python3 {sys.argv[0]} --re-pair --pubkey-file <文件>")
                     log("!! 未等到 CHALLENGE(身份可能已失效——板子重刷过?删掉 "
                         f"{CONFIG_DIR} 后重新配对)")
                     return 4
@@ -944,6 +983,9 @@ def main() -> int:
                     help="强制走 v1 握手(测试旧路径)")
     ap.add_argument("--v2", action="store_true",
                     help="要求 v2 混合握手;固件不声明 v2 时失败")
+    ap.add_argument("--re-pair", action="store_true",
+                    help="重新配对:丢弃已存身份/设备公钥/能力钉扎,需配合 "
+                         "--pubkey-file 或 --pubkey")
     args = ap.parse_args()
     if args.v1 and args.v2:
         ap.error("--v1 and --v2 are mutually exclusive")
