@@ -138,6 +138,7 @@
         "disconnect": "断开",
         "done": "完成",
         "stepBoard": "选择板型",
+        "stepFile": "选择文件",
         "stepConnect": "连接",
         "stepWrite": "写入",
         "stateIdle": "就绪",
@@ -159,7 +160,18 @@
         "signatureScope": "刷写前，应用会验证发布清单上的 ML-DSA-65 签名。这能发现下载被替换或文件被篡改。它不保护启动链：ESP32-S3 的 ROM 只验 RSA-3072，flash 内容仍然没有启动时保护。",
         "manifestUnverified": "固件列表未通过验签",
         "flashSizeMismatch": "这块板子的 flash 是 {{detected}}，所选镜像是为 {{expected}} 构建的。请选择匹配的板型。",
-        "flashSizeUnknown": "未能读取板子的 flash 容量，因此没有校验所选镜像是否匹配。刷写前请确认板型选择正确。"
+        "flashSizeUnknown": "未能读取板子的 flash 容量，因此没有校验所选镜像是否匹配。刷写前请确认板型选择正确。",
+        "imageTooLarge": "镜像 {{size}}，板子的 flash 只有 {{detected}}。镜像或板型选错了吗？",
+        "localTitle": "本地固件文件",
+        "localHint": "用于你自己编译的镜像。本地文件没有签名，因此只检查镜像头、它声明的 flash 容量和文件大小。先连接设备，再点「写入固件」。",
+        "localPick": "选择 .bin",
+        "localName": "文件",
+        "localSize": "大小",
+        "localFlashSize": "Flash",
+        "localFlashSizeUnknown": "镜像头未声明",
+        "localTooSmall": "文件太小，不是合并后的固件镜像。",
+        "localNotImage": "这不是 ESP32 固件镜像：偏移 0 处没有镜像头。",
+        "localAppOnly": "这看起来只有应用部分。请刷合并后的镜像（bootloader + 分区表 + 应用）。"
     },
     "editor": {
         "editScript": "编辑脚本",

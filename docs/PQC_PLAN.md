@@ -391,6 +391,7 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 
 - `web/scripts/fetch-firmware.mjs` 在构建期取最新 Release，先验 `manifest.json` 的签名，再逐个下载二进制并比对 SHA-256。签名或哈希不通过就整轮失败，**不**回退到旧清单：回退会让被篡改的发布源更容易绕过检查。离线开发用 `FIRMWARE_SOURCE_DIR=<dir>` 读本地目录，走同一套校验；校验用内置公钥，所以本地目录里的清单也得由对应私钥签，没有发布私钥的贡献者要换成自己的密钥对（[WEBAPP.md](WEBAPP.md)「用自己的密钥离线联调」）。
 - `UpdateOverlay` 在加载时再验一次签名（`/firmware/manifest.json` 里带 `signature` 字段），刷写前对下载到的字节再验一次哈希。签名验证不通过时板型列表为空，无法选中任何镜像。
+- `UpdateOverlay` 另有一个「本地固件文件」来源，给自建固件用。它和 Release 镜像只能选一个，不共享状态，写入后清空选择，所以不会留下「关了校验忘了开」的状态：本地文件没有签名可验，只做结构检查（`src/services/firmware/image.ts`：镜像头、分区表魔数、头部声明的 flash 容量、文件大小），Release 镜像的验证强度不变。
 - 刷写前读一次 flash 容量，与所选镜像声明的 `flashSize` 比对（`matchesDetectedFlashSize()`：esptool-js 的 `getFlashSize()` 返回的是 KB，清单里存的是 `"4MB"` 这类字符串），不一致就断开并拒绝写入；读不到容量时在 UI 上明示「未校验板型」，不当作匹配。合并镜像带 `--flash_size`，选错板型不会报错，只会写坏分区表。
 - 清单与二进制在 PWA 里不预缓存（`workbox.globIgnores: ['firmware/**']`），避免应用更新后拿到旧签名清单。
 
@@ -435,6 +436,7 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 | 篡改拒绝 | 改清单、改二进制、缺文件、换密钥、截断签名都失败 | 自动化测试覆盖，构建期脚本退出码 1 且不写盘 |
 | 未签名发布 | 拒绝而不是降级 | 构建期找不到 `manifest.json`/`manifest.json.sig` 资产即失败 |
 | 刷写前二次校验 | 下载到的字节与清单一致才写 | `UpdateOverlay` 写前比对长度与 SHA-256 |
+| 自建固件不降低门槛 | 本地文件入口不得削弱 Release 镜像的验证 | 两个来源只能选一个，写入后清空；本地文件只做结构检查，Release 镜像的签名验证不变 |
 | 板型误匹配 | 磁盘容量与镜像声明的 flash 不符时阻止刷写 | 刷写前读 flash 容量，不一致即拒绝写入；读不到容量时 UI 明示未校验 |
 | 边界声明 | 不把发布签名说成启动保护 | 发布说明、UI、本文档三处都写明 ROM 只验 RSA-3072 |
 

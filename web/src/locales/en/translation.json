@@ -138,6 +138,7 @@
         "disconnect": "Disconnect",
         "done": "Done",
         "stepBoard": "Board",
+        "stepFile": "File",
         "stepConnect": "Connect",
         "stepWrite": "Flash",
         "stateIdle": "Ready",
@@ -159,7 +160,18 @@
         "signatureScope": "The app checks an ML-DSA-65 signature over the release manifest before flashing. This detects a replaced download or a tampered file. It does not protect the boot chain: the ESP32-S3 ROM verifies RSA-3072 only, so the flash contents remain unprotected.",
         "manifestUnverified": "Firmware list failed verification",
         "flashSizeMismatch": "This board has {{detected}} flash, but the selected image is built for {{expected}}. Pick a matching board.",
-        "flashSizeUnknown": "The board's flash size could not be read, so the image was not checked against it. Confirm you picked the right board before flashing."
+        "flashSizeUnknown": "The board's flash size could not be read, so the image was not checked against it. Confirm you picked the right board before flashing.",
+        "imageTooLarge": "This image is {{size}}, but the board's flash is {{detected}}. Wrong image or wrong board?",
+        "localTitle": "Local firmware file",
+        "localHint": "For images you build yourself. Nothing signs a local file, so the app only checks the image header, the flash size it declares and its size. Connect the device first, then press Flash firmware.",
+        "localPick": "Choose .bin",
+        "localName": "File",
+        "localSize": "Size",
+        "localFlashSize": "Flash",
+        "localFlashSizeUnknown": "not declared by the image header",
+        "localTooSmall": "This file is too small to be a merged firmware image.",
+        "localNotImage": "This is not an ESP32 firmware image: there is no image header at offset 0.",
+        "localAppOnly": "This looks like an application-only image. Flash a merged image (bootloader + partition table + app)."
     },
     "editor": {
         "editScript": "Edit Script",

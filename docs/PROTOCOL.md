@@ -400,7 +400,7 @@ Suite 2 的握手不依赖任何经典公钥：被动录制的流量在 ML-KEM-1
 
 ## 发布清单
 
-固件发布资产旁边有两个文件，与 `ToothBridgeFirmware_*.bin` 一起挂在 GitHub Release 上。它们不是 BLE 协议的一部分，但网页/桌面端的更新界面按它们判断资产来源。自己编译的固件不经过这里，用 `idf.py flash` 或 esptool 直接写。
+固件发布资产旁边有两个文件，与 `ToothBridgeFirmware_*.bin` 一起挂在 GitHub Release 上。它们不是 BLE 协议的一部分，但网页/桌面端的更新界面按它们判断资产来源。要刷自己编译的固件时走界面里的「本地固件文件」入口，它不读这两个文件，只对镜像本身做结构检查。
 
 `manifest.json`：
 

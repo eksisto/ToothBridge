@@ -71,7 +71,7 @@ npm run dev          # development window
 npm run build        # Linux deb/rpm packages
 ```
 
-The build fetches the latest `ToothBridgeFirmware_*.bin` release assets so the in-app updater can flash firmware over Web Serial. Release images must pass signature verification: the manifest has to be signed by the key pinned in `web/src/services/firmware/firmwarePublicKey.json`, and the updater lists release images only. Firmware you build yourself is flashed with `idf.py flash` or esptool instead; the device does not verify signatures, so a self-built image boots exactly like a release one. See [docs/WEBAPP.md](docs/WEBAPP.md).
+The build fetches the latest `ToothBridgeFirmware_*.bin` release assets so the in-app updater can flash firmware over Web Serial. Release images must pass signature verification: the manifest has to be signed by the key pinned in `web/src/services/firmware/firmwarePublicKey.json`, and the updater lists release images only. Firmware you build yourself has a second entry in the same dialog: pick the merged `.bin` under "Local firmware file". A local file has no signature, so this entry only checks the image header, the partition table, the flash size the image declares, and the file size. Anything that does not match is rejected. You can also flash with `idf.py flash` or esptool; the device does not verify signatures. See [docs/WEBAPP.md](docs/WEBAPP.md).
 
 ### Browser UI
 

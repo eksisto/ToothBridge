@@ -71,7 +71,7 @@ npm run dev          # 开发窗口
 npm run build        # Linux deb/rpm 安装包
 ```
 
-构建时会从最新 Release 拉取 `ToothBridgeFirmware_*.bin`，供应用内通过 Web Serial 烧录。Release 里的镜像必须通过签名验证：清单必须由 `web/src/services/firmware/firmwarePublicKey.json` 里固定的公钥签过，更新界面也只列出 Release 里的镜像。自己编译的固件用 `idf.py flash` 或 esptool 刷；固件本身不验证签名，自建镜像和 Release 镜像在板子上行为相同。详见 [docs/WEBAPP.md](docs/WEBAPP.md)。
+构建时会从最新 Release 拉取 `ToothBridgeFirmware_*.bin`，供应用内通过 Web Serial 烧录。Release 里的镜像必须通过签名验证：清单必须由 `web/src/services/firmware/firmwarePublicKey.json` 里固定的公钥签过，更新界面也只列出 Release 里的镜像。自己编译的固件在同一个对话框里另有入口：选「本地固件文件」中的合并 `.bin`。本地文件没有签名可验，这个入口只检查镜像头、分区表、镜像声明的 flash 容量和文件大小，不匹配的文件会被拒绝。也可以用 `idf.py flash` 或 esptool 刷；固件本身不验证签名。详见 [docs/WEBAPP.md](docs/WEBAPP.md)。
 
 ### 浏览器 UI
 

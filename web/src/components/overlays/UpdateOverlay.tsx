@@ -25,6 +25,11 @@ import {
   type FirmwareBoard,
   type FirmwareManifest,
 } from "../../services/firmware/manifest";
+import {
+  formatImageSize,
+  inspectLocalImage,
+  type LocalImageProblem,
+} from "../../services/firmware/image";
 
 // Status enum
 const UpdateStatus = {
@@ -47,6 +52,21 @@ const UpdateStatus = {
 interface ServedManifest extends FirmwareManifest {
   signature: string;
 }
+
+interface LocalImage {
+  name: string;
+  bytes: Uint8Array;
+  size: number;
+  sha256: string;
+  /** Flash size the image was merged for; null when the header has no known code. */
+  declaredFlashSize: string | null;
+}
+
+const LOCAL_IMAGE_PROBLEMS: Record<LocalImageProblem, string> = {
+  "too-small": "update.localTooSmall",
+  "not-an-image": "update.localNotImage",
+  "app-only": "update.localAppOnly",
+};
 
 interface UpdateOverlayProps {
   onChangeOverlay: (overlay: string | null) => void;
@@ -75,6 +95,12 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
   // is unverified. Shown rather than swallowed: the flash-size gate is the only
   // thing standing between a wrong pick and a rewritten partition table.
   const [flashSizeWarning, setFlashSizeWarning] = useState<string | null>(null);
+  // A firmware file the user picked from their own disk. Mutually exclusive with
+  // `selectedBoard`: either the app flashes a signed release image or a file the
+  // user vouches for. Never persisted, and cleared after a successful write, so
+  // no weaker state is left behind for the next update.
+  const [localImage, setLocalImage] = useState<LocalImage | null>(null);
+  const [localImageError, setLocalImageError] = useState<string | null>(null);
 
   const esploaderRef = useRef<ESPLoader | null>(null);
   const transportRef = useRef<Transport | null>(null);
@@ -160,7 +186,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
       // board pick does not fail loudly: it rewrites the partition table for the
       // wrong chip. Checked here rather than on connect so the board chosen
       // after connecting is covered too.
-      await assertFlashSizeMatches(selectedBoard.flashSize);
+      await assertFlashSizeMatches(selectedBoard.flashSize, raw.length);
 
       const binaryStr = esploaderRef.current.ui8ToBstr(raw);
 
@@ -194,7 +220,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
   // Shared by both write paths. esptool-js's getFlashSize() reports kilobytes and
   // cannot identify every part, so "could not read" is surfaced instead of being
   // treated as a match. A mismatch throws, and the caller aborts before writing.
-  const assertFlashSizeMatches = async (declaredFlashSize: string) => {
+  const assertFlashSizeMatches = async (declaredFlashSize: string | null, imageBytes: number) => {
     setFlashSizeWarning(null);
     let detectedKb: number | undefined;
     try {
@@ -207,9 +233,81 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
       return;
     }
     const detected = `${detectedKb / 1024}MB`;
-    if (!matchesDetectedFlashSize(declaredFlashSize, detectedKb)) {
+    if (declaredFlashSize && !matchesDetectedFlashSize(declaredFlashSize, detectedKb)) {
       await disconnect();
       throw new Error(t('update.flashSizeMismatch', { expected: declaredFlashSize, detected }));
+    }
+    if (imageBytes > detectedKb * 1024) {
+      await disconnect();
+      throw new Error(t('update.imageTooLarge', {
+        size: formatImageSize(imageBytes),
+        detected,
+      }));
+    }
+  };
+
+  // Reads a file the user picked. The structural checks run before anything is
+  // armed, so a wrong file never reaches writeFlash.
+  const chooseLocalFile = async (file: File | undefined) => {
+    setError(null);
+    setLocalImage(null);
+    setLocalImageError(null);
+    if (!file) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const inspection = inspectLocalImage(bytes);
+      if (!inspection.ok) {
+        setSelectedBoard(null);
+        setLocalImageError(t(LOCAL_IMAGE_PROBLEMS[inspection.problem]));
+        return;
+      }
+      const sha256 = await sha256Hex(bytes);
+      setSelectedBoard(null);
+      setLocalImage({
+        name: file.name,
+        bytes,
+        size: inspection.size,
+        sha256,
+        declaredFlashSize: inspection.declaredFlashSize,
+      });
+    } catch (err: unknown) {
+      setLocalImageError(getErrorMessage(err));
+    }
+  };
+
+  // Writes the picked file. There is no signature to check here: the user chose
+  // this file, so the app only guards against writing the wrong thing.
+  const flashLocalImage = async () => {
+    try {
+      const loader = esploaderRef.current;
+      if (!loader) throw new Error("Device not connected");
+      if (!localImage) throw new Error("Choose a firmware file first");
+      setError(null);
+
+      await assertFlashSizeMatches(localImage.declaredFlashSize, localImage.size);
+
+      setStatus(UpdateStatus.FLASHING);
+      setProgress(0);
+
+      await loader.writeFlash({
+        fileArray: [{ data: loader.ui8ToBstr(localImage.bytes), address: 0x00000 }],
+        // A declared size also enables esptool's own "does it fit" check.
+        flashSize: localImage.declaredFlashSize ?? "keep",
+        flashMode: "keep",
+        flashFreq: "keep",
+        eraseAll: false,
+        compress: true,
+        reportProgress: (_: number, written: number, total: number) =>
+          setProgress(Math.round((written / total) * 100)),
+      });
+      await loader.after();
+
+      setStatus(UpdateStatus.COMPLETE);
+      setProgress(100);
+      setLocalImage(null);
+    } catch (err: unknown) {
+      console.log(err);
+      setStatus(`${UpdateStatus.ERROR}: ${getErrorMessage(err)}`);
     }
   };
 
@@ -256,21 +354,28 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
         : "bg-graphite";
 
   const canClose = !busy;
+  // Either source counts as "an image is chosen": a signed release board, or a
+  // file the user picked from their own disk.
+  const sourceChosen = selectedBoard !== null || localImage !== null;
   const primaryDisabled = busy
-    || (!connected && !selectedBoard)
-    || (connected && !complete && !selectedBoard);
+    || (!connected && !sourceChosen)
+    || (connected && !complete && !sourceChosen);
   const primaryLabel = complete
     ? t('update.done')
     : connected
       ? t('update.write')
       : t('update.connect');
-  const primaryAction = complete ? () => onChangeOverlay(null) : connected ? flashFirmware : connect;
+  const primaryAction = complete
+    ? () => onChangeOverlay(null)
+    : connected
+      ? (localImage ? flashLocalImage : flashFirmware)
+      : connect;
 
   const steps = [
     {
-      label: t('update.stepBoard'),
-      done: selectedBoard !== null,
-      current: selectedBoard === null,
+      label: localImage ? t('update.stepFile') : t('update.stepBoard'),
+      done: sourceChosen,
+      current: !sourceChosen,
     },
     {
       label: t('update.stepConnect'),
@@ -366,6 +471,9 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
                 value={selectedBoard?.file ?? ""}
                 onChange={(e) => {
                   const board = manifest?.boards.find((b) => b.file === e.target.value) ?? null;
+                  // One source at a time: picking a release board drops any local file.
+                  setLocalImage(null);
+                  setLocalImageError(null);
                   setSelectedBoard(board);
                 }}
                 disabled={busy || !manifest}
@@ -387,6 +495,54 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
               <ChevronDownIcon className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-dust" />
             </div>
           </label>
+
+          {/* Local file: for images the user built themselves. The release list only
+              offers signed images, so this is a second, clearly separate source
+              rather than a way to weaken verification of the first one. */}
+          <div className="rounded-lg border border-ash bg-well/40 p-3.5">
+            <div className="flex items-start justify-between gap-3">
+              <span className="font-display text-[10px] uppercase tracking-[0.16em] text-dust">
+                {t('update.localTitle')}
+              </span>
+              <label
+                className={`shrink-0 rounded-md border border-ash px-2.5 py-1 font-header text-[11px] text-text transition-colors hover:bg-ash/60 ${busy ? "cursor-not-allowed opacity-40" : "cursor-pointer"
+                  }`}
+              >
+                {t('update.localPick')}
+                <input
+                  type="file"
+                  accept=".bin"
+                  disabled={busy}
+                  className="sr-only"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    // Reset the native control: the bytes live in state, and a filled-in
+                    // input would suggest something is still armed after a flash.
+                    e.target.value = "";
+                    void chooseLocalFile(file);
+                  }}
+                />
+              </label>
+            </div>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-graphite">{t('update.localHint')}</p>
+            {localImageError && (
+              <p className="mt-2 font-header text-[11px] leading-relaxed text-secondary">{localImageError}</p>
+            )}
+            {localImage && (
+              <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 font-header text-[11px]">
+                <dt className="text-graphite">{t('update.localName')}</dt>
+                <dd className="break-all text-text/90">{localImage.name}</dd>
+                <dt className="text-graphite">{t('update.localSize')}</dt>
+                <dd className="text-dust">{formatImageSize(localImage.size)}</dd>
+                <dt className="text-graphite">{t('update.localFlashSize')}</dt>
+                <dd className="text-dust">
+                  {localImage.declaredFlashSize ?? t('update.localFlashSizeUnknown')}
+                </dd>
+                <dt className="text-graphite">SHA-256</dt>
+                <dd className="break-all text-dust">{localImage.sha256}</dd>
+              </dl>
+            )}
+          </div>
 
           {/* Status readout */}
           <div className="flex items-center justify-between gap-3 rounded-lg border border-ash bg-well/50 px-3.5 py-2.5">
@@ -454,7 +610,9 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
         {/* Footer */}
         <div className="flex items-center justify-between gap-3 border-t border-ash bg-face px-5 py-3">
           <span className="min-w-0 truncate font-header text-[11px] text-dust">
-            {selectedBoard ? selectedBoard.label : t('update.noBoardSelected')}
+            {localImage?.name
+              ?? selectedBoard?.label
+              ?? (complete ? "" : t('update.noBoardSelected'))}
           </span>
           <div className="flex shrink-0 items-center gap-2">
             {connected && !complete && (
