@@ -230,18 +230,18 @@ KEM_PUB 用 K0 加密，目的是让主动攻击者无法替换它。没有这�
 | 4 固件真实性（发布资产） | 发布流程用 ML-DSA-65 签 `manifest.json`。构建期与刷机前都验证签名，公钥内置 | 签名清单、验证工具、拒绝未签名资产 | 篡改清单/二进制/签名都被拒绝；三个客户端结论一致 |
 | 5 纯 PQC 身份 | ML-DSA 身份签名。ML-KEM-1024。退役 ECDH | 不含 ECC 的握手 | 无 ECC 互操作通过。活跃量子攻击模型下的替换测试通过 |
 
-批次 0 和 1 不动现有握手，可以独立发版。批次 2 的代码量最大，建议单独开分支，避免与文件传输的改动混在一起。本轮按 0 → 1 → 2 → 3 → 4 → 5 的顺序推进。
+批次 0 和 1 不动现有握手，可以单独发布。批次 2 的代码量最大，建议单独开分支，避免与文件传输的改动混在一起。本轮按 0 → 1 → 2 → 3 → 4 → 5 的顺序推进。
 
 ### 实施记录（2026-12-04）
 
-| 批次 | 状态 | 落地内容 |
+| 批次 | 状态 | 已完成的内容 |
 |---|---|---|
 | 0 | 已实施，评审待维护者确认 | 本文档；`tools/check_crypto_policy.py` + `.github/crypto-policy-allowlist.json` + `.github/workflows/ci.yml`；[PROTOCOL.md](PROTOCOL.md) 的「握手分片传输」「v2 密钥交换草案」两节 |
 | 1 | 已实施，真机回归通过 | proto 扩展；固件 `handshake_reassembly.{h,cpp}` + caps + suite 校验；`web/src/services/packetService/handshake.ts` + vitest；`tools/ble_probe.py` 的 caps/分片/重组/`--selftest`，以及无 HID 的 `--verify-only` 验证模式 |
 | 2 | 已实施，真机 v2 通过 | `firmware/components/pqc`（PQClean ML-KEM-768）；`ble_v2.{h,cpp}` + K0/K_sess/transcript；分片传输复用；noble / cryptography 客户端；caps 固化与降级拒绝 |
 | 3 | 已实施，真机通过 | 配对标签改 SHA-256 截断 128 位；`SlotManager` 标签版本迁移；新配对在 v2 完成前不落盘；caps 增加 `PAIRING_LABEL_SHA256`；网页端旧配对状态与重配提示；探针 `--re-pair`；固件 0.14.0 |
 | 5 | 已实施，真机通过 | suite 2：ML-DSA-65 身份签名 + ML-KEM-1024；身份包经只读 GATT 分片读取、HID 输出 44 字符承诺值；新配对不再生成 ECDH 密钥；固件 0.15.0 |
-| 4 | 已实施（发布资产部分），真机写入通过 | `tools/sign_firmware.py` + `tools/firmware_signing_key.py` + `tools/check_firmware_layout.py`；`web/src/services/firmware/manifest.ts` + vitest；`fetch-firmware.mjs` 与 `UpdateOverlay` 两处都验证签名；发布工作流分 build、sign、release 三个 job |
+| 4 | 已实施（发布资产部分），真机写入通过 | `tools/sign_firmware.py` + `tools/firmware_signing_key.py` + `tools/check_firmware_layout.py`；`web/src/services/firmware/manifest.ts` + vitest；`fetch-firmware.mjs` 与 `UpdateOverlay` 两处都验证签名；发布工作流分 build、sign、release 三个 job；变体列表补上 SuperMini 的 MSC 变体 |
 
 相对本文原草案，批次 0/1 补了两处协议字段：
 
@@ -398,6 +398,7 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 
 - `.github/workflows/firmware-release.yml` 拆成 build、sign、release 三个 job。build 产出各变体的合并镜像。sign 在 tag 构建时用 secret 里的私钥签名，再用内置公钥验一遍，打印指纹。release 在上传前再验一次。
 - 签名工具依赖分两套：持有私钥的 sign job 读 `tools/firmware-signing-lock.txt` 的精确版本（含 `cffi`/`pycparser`，cryptography 导入时需要）；只做验证的环境读 `tools/firmware-signing-requirements.txt` 的下限版本，能继续收到安全修复。
+- 变体列表补上 `4MB_MBEDTLS_LED48_MSC`（SuperMini 的 MSC 变体）。此前只发布用单个 defaults 文件的四个变体，SuperMini 只能手工编译。
 - `tools/check_firmware_layout.py` 在签名前检查合并镜像：0x0 处是 ESP 镜像头、0x8000 处是分区表（防止把未合并的 app 镜像发出去）、大小不超过所在 flash、MSC 变体的分区表不越界且不重叠。
 
 验证：

@@ -10,17 +10,17 @@
 
 编译一个变体，就是把基线文件和该变体的 defaults 文件按顺序传给 `idf.py`。文件用分号连接。后面的文件覆盖前面的同名选项。
 
-SuperMini 用的链是这三段：
+SuperMini 依次叠加三个 defaults 文件：
 
-| 顺序 | 文件 | 提供的差异 |
+| 顺序 | 文件 | 加进来的设置 |
 |---|---|---|
 | 1 | `sdkconfig.defaults` | 基线：目标芯片 esp32s3、NimBLE 蓝牙、CPU 240 MHz、octal PSRAM |
 | 2 | `sdkconfig.defaults.4mb_mbedtls_led48` | 4 MB flash（QIO、80 MHz）、软件加密、WS2812 接 GPIO 48 |
 | 3 | `sdkconfig.defaults.4mb_mbedtls_led48_msc` | quad PSRAM、USB MSC 存储分区、分区表 `partitions_4mb_storage.csv`、BLE MTU 517 |
 
-第 3 段是 SuperMini 专属差异。SuperMini 的 PSRAM 是 2 MB quad，不是基线假设的 octal，所以必须覆盖。`IGNORE_NOTFOUND` 也被关掉了：PSRAM 缺失时直接启动失败，不静默降级。
+第三个文件只给 SuperMini 用。SuperMini 的 PSRAM 是 2 MB quad，基线假设的是 octal，必须覆盖。这个文件也关掉了 `IGNORE_NOTFOUND`：PSRAM 缺失时固件直接启动失败，不会悄悄降级。
 
-整条链编出的固件：1.5 MB 应用分区 + 2.4 MB FAT 存储分区（来源 `firmware/partitions_4mb_storage.csv`）。
+三个文件一起编出的固件：1.5 MB 应用分区 + 2.4 MB FAT 存储分区（来源 `firmware/partitions_4mb_storage.csv`）。
 
 ## 准备环境
 
@@ -80,7 +80,7 @@ idf.py -B build_supermini \
 |---|---|
 | `-B build_supermini` | 产物放独立目录。`firmware/build*/` 都被 gitignore，不同变体互不覆盖 |
 | `-D SDKCONFIG=sdkconfig_supermini` | 生成的完整配置写到这个独立文件。不传的话 idf.py 会改写仓库已提交的 `firmware/sdkconfig` |
-| `-D SDKCONFIG_DEFAULTS=…` | 上一节的三段 defaults 链 |
+| `-D SDKCONFIG_DEFAULTS=…` | 上一节的三个 defaults 文件 |
 
 首次编译要编完整个 IDF 和 Arduino 组件，耗时几分钟到十几分钟，取决于机器。构建成功后产物在 `build_supermini/`：
 
@@ -177,7 +177,7 @@ grep TOOTHBRIDGE /proc/mounts   # U 盘应挂载，选项含 ro（固件以只�
 
 ## 编其他变体
 
-把命令里的 defaults 链和两个文件名换成对应变体即可，`-B` 目录名也换新。可选变体表见 [FIRMWARE.md](FIRMWARE.md)。例如 8 MB flash + octal PSRAM 的板卡（DevKitC 等开发板）：
+把命令里的 defaults 文件和两个文件名换成对应变体即可，`-B` 目录名也换新。可选变体表见 [FIRMWARE.md](FIRMWARE.md)。例如 8 MB flash + octal PSRAM 的板卡（DevKitC 等开发板）：
 
 ```bash
 idf.py -B build_8mb \
@@ -186,7 +186,7 @@ idf.py -B build_8mb \
   build
 ```
 
-这条链针对 octal PSRAM。SuperMini 不要用，PSRAM 模式不匹配（上文「编译方式是怎么回事」一节）。
+这组文件针对 octal PSRAM。SuperMini 不要用，PSRAM 模式不匹配（上文「编译方式是怎么回事」一节）。
 
 ## 打发布包并签名
 
@@ -252,7 +252,7 @@ idf.py -B build_4mb flash monitor
 
 **生成的 `sdkconfig_supermini` 会不会进 git？** 不会。根 `.gitignore` 排除了 `firmware/sdkconfig_*` 和 `firmware/build*/`。要改配置，改 `sdkconfig.defaults.*` 文件后重新构建，不要提交生成的完整配置。
 
-**换板子了怎么办？** 先核对 flash 容量和 PSRAM 模式。SuperMini 是 4 MB flash + 2 MB quad PSRAM。对不上时选别的变体链，见上一节。
+**换板子了怎么办？** 先核对 flash 容量和 PSRAM 模式。SuperMini 是 4 MB flash + 2 MB quad PSRAM。对不上时换一组 defaults 文件，见上一节。
 
 **想删掉重来？** 删 `build_supermini/` 和 `sdkconfig_supermini` 都安全，它们都是生成物。重新构建时带全 `-D` 参数。
 

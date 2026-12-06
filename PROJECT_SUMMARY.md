@@ -124,6 +124,6 @@ python3 tools/ble_probe.py
 
 ## CI
 
-- `firmware-release.yml`：tag 推送时构建四个固件变体，把每个变体的三部分合并成一个镜像，检查布局，用 ML-DSA-65 对 `manifest.json` 签名，然后发布 Release。`web/scripts/fetch-firmware.mjs` 从该 Release 拉取并验证签名。
+- `firmware-release.yml`：tag 推送时构建五个固件变体，把每个变体的三部分合并成一个镜像，检查布局，用 ML-DSA-65 对 `manifest.json` 签名，然后发布 Release。`web/scripts/fetch-firmware.mjs` 从该 Release 拉取并验证签名。
 - `desktop-release.yml`：tag 推送时构建 ToothBrush（deb / rpm）并发布 Release。
 - `ci.yml`：密码策略检查、握手与 PQC 主机测试、Python 探针自检、网页类型检查与单测、发布清单签名往返与篡改检测（`tools/test_firmware_manifest.sh`）。

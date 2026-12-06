@@ -17,6 +17,9 @@
 | `sdkconfig.defaults.8mb_atecc` | 8 MB | 硬件（ATECC608B） | Kconfig 默认值 |
 | `sdkconfig.defaults.4mb_mbedtls_led10` | 4 MB | 软件 | GPIO 10 |
 | `sdkconfig.defaults.4mb_mbedtls_led48` | 4 MB | 软件 | GPIO 48 |
+| `sdkconfig.defaults.4mb_mbedtls_led48_msc` | 4 MB | 软件 | GPIO 48 |
+
+`4mb_mbedtls_led48_msc` 不单独使用。SuperMini 依次叠加三个 defaults 文件：`sdkconfig.defaults`、`4mb_mbedtls_led48`、`4mb_mbedtls_led48_msc`。编译命令见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)。
 
 Release 产物（`ToothBridgeFirmware_*.bin`）与变体文件的对应关系：
 
@@ -26,6 +29,7 @@ Release 产物（`ToothBridgeFirmware_*.bin`）与变体文件的对应关系：
 | `8MB_ATECC` | `sdkconfig.defaults` + `sdkconfig.defaults.8mb_atecc` |
 | `4MB_MBEDTLS_LED10` | `sdkconfig.defaults` + `sdkconfig.defaults.4mb_mbedtls_led10` |
 | `4MB_MBEDTLS_LED48` | `sdkconfig.defaults` + `sdkconfig.defaults.4mb_mbedtls_led48` |
+| `4MB_MBEDTLS_LED48_MSC` | `sdkconfig.defaults` + `sdkconfig.defaults.4mb_mbedtls_led48` + `sdkconfig.defaults.4mb_mbedtls_led48_msc` |
 
 发布由 `.github/workflows/firmware-release.yml` 完成。工作流先把每个变体的三部分合并成一个镜像，用 `tools/check_firmware_layout.py` 检查布局，再用 ML-DSA-65 对 `manifest.json` 签名（`tools/sign_firmware.py`）。网页端和桌面端的更新界面只列出签名验证通过的镜像，见 [PROTOCOL.md](PROTOCOL.md)「发布清单」。自己编译的固件不经过这些检查，用 `idf.py flash` 或 esptool 直接写入，见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)「自己编译的固件不需要签名」。
 

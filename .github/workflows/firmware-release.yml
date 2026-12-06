@@ -37,6 +37,13 @@ jobs:
           - config: 4MB_MBEDTLS_LED48
             flash_size: 4MB
             sdkconfig_file: sdkconfig.defaults.4mb_mbedtls_led48
+          # SuperMini / MSC layout (quad PSRAM, 2.4 MB storage partition).
+          # Unlike the other entries this is the three-file chain documented in
+          # docs/FIRMWARE_BUILD.md, so it names its defaults chain explicitly.
+          - config: 4MB_MBEDTLS_LED48_MSC
+            flash_size: 4MB
+            sdkconfig_file: sdkconfig.defaults.4mb_mbedtls_led48_msc
+            sdkconfig_defaults: sdkconfig.defaults;sdkconfig.defaults.4mb_mbedtls_led48;sdkconfig.defaults.4mb_mbedtls_led48_msc
           - config: 4MB_MBEDTLS_LED10
             flash_size: 4MB
             sdkconfig_file: sdkconfig.defaults.4mb_mbedtls_led10
@@ -53,10 +60,11 @@ jobs:
           esp_idf_version: v5.5.4
           target: esp32s3
           path: firmware
-          # Remove the committed sdkconfig so idf.py starts from our defaults file,
+          # Remove the committed sdkconfig so idf.py starts from our defaults files,
           # then build. The committed sdkconfig is for local dev; CI uses the
-          # variant-specific defaults files instead.
-          command: rm -f sdkconfig && idf.py "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;${{ matrix.sdkconfig_file }}" build
+          # variant defaults chain instead, which matrix.sdkconfig_defaults
+          # spells out when it is more than the base file plus one variant file.
+          command: rm -f sdkconfig && idf.py "-DSDKCONFIG_DEFAULTS=${{ matrix.sdkconfig_defaults || format('sdkconfig.defaults;{0}', matrix.sdkconfig_file) }}" build
 
       - name: Merge bootloader + partition table + app
         run: |
