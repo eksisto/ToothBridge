@@ -62,7 +62,7 @@ ToothBrush 桌面客户端 / 浏览器 UI
 
 ### ToothBrush 桌面客户端（推荐）
 
-需要 Node 20+、Rust 工具链、蓝牙，以及对应平台的 Tauri 2 系统依赖（Linux 上主要是 WebKitGTK 等）。
+需要 Node 22.18+、Rust 工具链、蓝牙，以及对应平台的 Tauri 2 系统依赖（Linux 上主要是 WebKitGTK 等）。
 
 ```bash
 npm install
@@ -71,7 +71,7 @@ npm run dev          # 开发窗口
 npm run build        # Linux deb/rpm 安装包
 ```
 
-构建时会从最新 Release 拉取 `ToothBridgeFirmware_*.bin`，供应用内通过 Web Serial 烧录。在第一个 ToothBridge 命名的 Release 出现之前，请用 `npm run dev`，或让 `web/scripts/fetch-firmware.mjs` 指向本地固件。
+构建时会从最新 Release 拉取 `ToothBridgeFirmware_*.bin`，供应用内通过 Web Serial 烧录。Release 里的镜像必须通过签名验证：清单必须由 `web/src/services/firmware/firmwarePublicKey.json` 里固定的公钥签过，更新界面也只列出 Release 里的镜像。自己编译的固件用 `idf.py flash` 或 esptool 刷；固件本身不验证签名，自建镜像和 Release 镜像在板子上行为相同。详见 [docs/WEBAPP.md](docs/WEBAPP.md)。
 
 ### 浏览器 UI
 
@@ -103,7 +103,7 @@ idf.py -B build flash
 - 配对是带外的，被动 BLE 监听者看不到长期身份材料。suite 2 的新配对完全不含静态 ECDH。
 - ATECC608B 硬件上，长期私钥在安全元件内生成和保存；软件加密构建在物理接触板子时可能被读出 NVS 中的密钥。
 - ToothBrush 把密钥放在操作系统钥匙串里。本地脚本库可选择用 Argon2id 加密；免密模式有意不加密本地数据。
-- 固件签名验证尚未实现。只烧录你自己构建的固件，或来自你信任的 Release 的固件。
+- 发布清单用 ML-DSA-65 签名，网页端和命令行工具都用内置公钥验证签名。验证不通过的清单或二进制不会被应用内更新界面刷进设备。这道检查防的是下载内容被替换，不保护启动过程：ESP32-S3 的 ROM 只验 RSA-3072，安全启动与 flash encryption 未启用。自己编译的固件用 `idf.py flash` 或 esptool 直接写，不经过这道检查。
 - 设备同一时间只接受一个 BLE 客户端。USB MSC 是只读的，文件只能通过加密 BLE 链路写入。
 
 完整威胁模型和后量子迁移计划见 [docs/PQC_PLAN.md](docs/PQC_PLAN.md) 与 [PROJECT_SUMMARY.md](PROJECT_SUMMARY.md)。

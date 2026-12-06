@@ -1,5 +1,19 @@
 name: Build and Release Firmware
 
+# Builds every board variant, merges each into one image, then signs a manifest
+# with ML-DSA-65 and publishes the binaries together with manifest.json and
+# manifest.json.sig (PQC_PLAN.md batch 4).
+#
+# Trust boundary: the signature protects the download path. It does not make
+# the boot chain quantum-safe, because the ESP32-S3 ROM verifies RSA-3072 only.
+# The web app and tools/sign_firmware.py verify the manifest against the public
+# key pinned in web/src/services/firmware/firmwarePublicKey.json.
+#
+# Required repository secret (tags only):
+#   FIRMWARE_SIGNING_KEY   contents of the signing key JSON file, as produced by
+#                          tools/firmware_signing_key.py init --private-key ...
+#                          Keep a backup: losing it means a key rollover.
+
 on:
   push:
     tags:
@@ -62,24 +76,139 @@ jobs:
           name: ToothBridgeFirmware_${{ matrix.config }}
           path: ToothBridgeFirmware_${{ matrix.config }}.bin
 
-  release:
-    name: Create GitHub Release
+  sign:
+    name: Sign firmware manifest
     needs: build
     runs-on: ubuntu-latest
+    # Only tagged builds are published, so only they get signed. A manually
+    # dispatched run still produces build artifacts for inspection.
     if: startsWith(github.ref, 'refs/tags/')
-    permissions:
-      contents: write
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download all firmware artifacts
         uses: actions/download-artifact@v4
         with:
           merge-multiple: true
           path: release-artifacts
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Exact pins, not the >=50 policy file: from here on the job holds the
+      # release signing key, so nothing may be resolved from the index.
+      - name: Install signing dependencies
+        run: pip install -r tools/firmware-signing-lock.txt
+
+      - name: Check merged image layout
+        run: python tools/check_firmware_layout.py --assets release-artifacts
+
+      - name: Write signing key
+        env:
+          FIRMWARE_SIGNING_KEY: ${{ secrets.FIRMWARE_SIGNING_KEY }}
+        run: |
+          if [ -z "$FIRMWARE_SIGNING_KEY" ]; then
+            echo "::error::FIRMWARE_SIGNING_KEY is not set; cannot sign the release"
+            exit 1
+          fi
+          install -d -m 700 "$RUNNER_TEMP/signing"
+          printf '%s\n' "$FIRMWARE_SIGNING_KEY" > "$RUNNER_TEMP/signing/key.json"
+          chmod 600 "$RUNNER_TEMP/signing/key.json"
+
+      - name: Sign manifest
+        run: |
+          python tools/sign_firmware.py sign \
+            --tag "$GITHUB_REF_NAME" \
+            --private-key "$RUNNER_TEMP/signing/key.json" \
+            --public-key web/src/services/firmware/firmwarePublicKey.json \
+            --out-dir release-artifacts \
+            release-artifacts/ToothBridgeFirmware_*.bin
+
+      # Verify with the pinned public key only: this is the same check the web
+      # app performs, so a signature the app would reject fails the release.
+      - name: Verify signature and every hash
+        run: |
+          python tools/sign_firmware.py verify \
+            --public-key web/src/services/firmware/firmwarePublicKey.json \
+            release-artifacts
+
+      - name: Print public key fingerprint
+        run: |
+          python tools/firmware_signing_key.py show \
+            --public-key web/src/services/firmware/firmwarePublicKey.json
+
+      - name: Upload signed release
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-release
+          path: |
+            release-artifacts/*.bin
+            release-artifacts/manifest.json
+            release-artifacts/manifest.json.sig
+
+  release:
+    name: Create GitHub Release
+    needs: sign
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download signed release
+        uses: actions/download-artifact@v4
+        with:
+          name: signed-release
+          path: release-artifacts
+
+      # Re-verify the bytes that are about to be uploaded. Anything that changed
+      # between the signing job and here (or a broken download-artifact) stops
+      # the release instead of publishing a manifest that does not match.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Re-verify before publishing
+        run: |
+          pip install -r tools/firmware-signing-requirements.txt
+          python tools/sign_firmware.py verify \
+            --public-key web/src/services/firmware/firmwarePublicKey.json \
+            release-artifacts
+
+      - name: Read public key fingerprint
+        id: fingerprint
+        run: |
+          fingerprint=$(python -c "import json;print(json.load(open('web/src/services/firmware/firmwarePublicKey.json'))['sha256'])")
+          echo "value=$fingerprint" >> "$GITHUB_OUTPUT"
+
       - name: Create release with firmware binaries
         uses: softprops/action-gh-release@v2
         with:
-          files: release-artifacts/*.bin
-          generate_release_notes: true
+          files: |
+            release-artifacts/*.bin
+            release-artifacts/manifest.json
+            release-artifacts/manifest.json.sig
+          body: |
+            Firmware binaries for ${{ github.ref_name }}.
 
+            `manifest.json` is signed with ML-DSA-65. On load, the web app verifies
+            it against the built-in public key and refuses to flash anything that
+            does not match. The same check is available offline, from a checkout of
+            this repository (the pinned key is the default):
+
+            ```
+            python3 tools/sign_firmware.py verify <downloaded-assets-dir>
+            ```
+
+            Signing key SHA-256 fingerprint: `${{ steps.fingerprint.outputs.value }}`
+
+            The signature covers the download, not the boot chain: the ESP32-S3 ROM
+            verifies RSA-3072 only, so secure boot is not quantum-safe on this
+            hardware.
+          generate_release_notes: true

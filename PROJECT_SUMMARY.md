@@ -107,6 +107,7 @@ python3 tools/ble_probe.py
 - V2.0 硬件：ECDH 私钥只在 ATECC608B 内生成与保存，I2C 总线上只出现会话级密钥。
 - V1 / 开发板（软件路径）：私钥导出后存 NVS，物理攻击者可提取。
 - UI 端把密钥材料存 IndexedDB，可用密码 + Argon2id 派生密钥加密（与带扩展的密码管理器同做法）。若本地数据被 dump，密钥即泄漏。README「More Security / 更多安全机制」一节有讨论。桌面客户端另有 OS 钥匙串路径（`src-tauri/src/secrets.rs`）。
+- 发布清单用 ML-DSA-65 签名，二进制哈希写进清单。构建期（`web/scripts/fetch-firmware.mjs`）与刷写前（`UpdateOverlay`）各验一次，验证不通过就拒绝。签名只覆盖下载路径：ESP32-S3 的 ROM 只验 RSA-3072，安全启动与 flash encryption 未启用。
 
 ## 文档索引
 
@@ -123,5 +124,6 @@ python3 tools/ble_probe.py
 
 ## CI
 
-- `firmware-release.yml`：tag 推送时构建四个固件变体并发布 Release，`web/scripts/fetch-firmware.mjs` 从该 Release 拉取二进制。
+- `firmware-release.yml`：tag 推送时构建四个固件变体，把每个变体的三部分合并成一个镜像，检查布局，用 ML-DSA-65 对 `manifest.json` 签名，然后发布 Release。`web/scripts/fetch-firmware.mjs` 从该 Release 拉取并验证签名。
 - `desktop-release.yml`：tag 推送时构建 ToothBrush（deb / rpm）并发布 Release。
+- `ci.yml`：密码策略检查、握手与 PQC 主机测试、Python 探针自检、网页类型检查与单测、发布清单签名往返与篡改检测（`tools/test_firmware_manifest.sh`）。

@@ -47,6 +47,10 @@ export default defineConfig({
       },
       workbox: {
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024, // 10 MB limit
+        // Firmware manifests are signature-checked on every load
+        // (services/firmware/manifest.ts). Precaching would serve a stale
+        // signed manifest from an older release after an app update.
+        globIgnores: ['firmware/**'],
         globPatterns: ['**/*.{js,css,html,ico,png,svg,glb,json}'],
         runtimeCaching: [
           {

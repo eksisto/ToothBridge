@@ -19,7 +19,9 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # beforeBuildCommand runs web/'s build, whose fetch-firmware step
+          # imports the TypeScript verifier: needs Node >= 22.18.
+          node-version: 24
 
       - uses: dtolnay/rust-toolchain@stable
 

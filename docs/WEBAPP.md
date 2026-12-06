@@ -25,16 +25,41 @@
 
 浏览器只在 secure context（HTTPS 或 localhost）暴露 Web Bluetooth。Firefox 不支持。Brave 桌面版默认关闭 Web Bluetooth，需在设置中开启（`navigator.bluetooth` 为 undefined 时会报 `Cannot read properties of undefined`）。
 
-## 构建期固件拉取
+## 构建期固件拉取与签名校验
 
 `predev` 和 `prebuild` 先执行 `npm run fetch-firmware`（`scripts/fetch-firmware.mjs`）：
 
-1. 从 GitHub Release（`eksisto/ToothBridge`）下载 `ToothBridgeFirmware_*.bin` 到 `public/firmware/<tag>/`，并生成 `manifest.json`。
-2. UpdateOverlay 读 `manifest.json` 构建固件列表，用户经 Web Serial 选设备烧录。
+1. 取 GitHub Release（`eksisto/ToothBridge`）的 `manifest.json` 与 `manifest.json.sig`，用内置的 ML-DSA-65 公钥验证签名。签名不通过直接失败。
+2. 逐个下载清单里的 `ToothBridgeFirmware_*.bin`，比对长度与 SHA-256。任一项不符即失败。
+3. 通过后把二进制写到 `public/firmware/<tag>/`，把清单加 `signature` 字段写成 `public/firmware/manifest.json`。
 
-之所以在构建期做：Release 下载域名没有 CORS 头，浏览器拿不到文件内容。tag 在文件路径里，保证 PWA 运行时缓存不会用旧版本二进制冒充新版本。
+UpdateOverlay 加载时用同一套逻辑再验一次签名，刷写前对下载到的字节再验一次哈希。签名验证失败时板型列表为空，选不到镜像。代码在 `src/services/firmware/manifest.ts`，测试在 `manifest.test.ts`。
 
-失败行为：`GITHUB_TOKEN` 可避免匿名限流（60 次/小时）。CI（设置了 `CI` 环境变量）中失败即构建失败。本地运行时若已有 `public/firmware/manifest.json` 则保留并警告，否则失败——离线开发要求至少成功拉取过一次。`public/firmware/` 已 gitignore。
+之所以在构建期做：Release 下载域名没有 CORS 头，浏览器拿不到文件内容。tag 在文件路径里，保证 PWA 运行时缓存不会用旧版本二进制冒充新版本。清单与二进制不预缓存（`vite.config.ts` 的 `globIgnores: ['firmware/**']`），否则应用更新后会拿到旧签名清单。
+
+签名只保护下载路径：ESP32-S3 的 ROM 只验 RSA-3072，设备被物理改写 flash 后仍能启动。UI 和发布说明都不把这件事说成启动保护。
+
+失败行为：签名或哈希不通过时整轮失败，不回退到旧清单。`GITHUB_TOKEN` 可避免匿名限流（60 次/小时）。其他错误（断网、限流、API 变更）在 CI（设置了 `CI` 环境变量）中直接导致构建失败；本地运行时若已有 `public/firmware/manifest.json` 则保留并警告，否则失败——离线开发要求至少成功拉取过一次。`public/firmware/` 已 gitignore。
+
+发布侧用 `tools/sign_firmware.py` 签名与验证，密钥用 `tools/firmware_signing_key.py` 生成。公钥固定在 `src/services/firmware/firmwarePublicKey.json`，指纹随发布说明公布。
+
+该脚本直接导入 `src/services/firmware/manifest.ts`（签名验证逻辑只有一份），因此 Node 需 22.18+（内置类型剥离）。`npm run dev` 与 `npm run build` 同样受此限制。
+
+### 自己编译的固件怎么刷
+
+更新界面只列出签名验证通过的清单里的板型，没有「选择本地文件」的入口。自己编译的固件不走这条路：用 `idf.py flash` 或 esptool 直接写入，见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)。固件本身不验证签名（安全启动与 flash encryption 都未启用），自己编译的镜像和 Release 镜像在板子上行为相同。签名只约束「网页端和桌面端从 Release 下载再写出去」这一条路径，不是刷固件的前提。
+
+### 用自己的密钥离线联调
+
+`FIRMWARE_SOURCE_DIR=<目录> npm run fetch-firmware` 会读本地目录，但不跳过校验：验证签名用的是内置公钥，所以目录里的清单必须由对应私钥签。没有发布私钥时，做法是换成自己的密钥对——
+
+```bash
+python3 tools/firmware_signing_key.py init \
+  --private-key ~/my-firmware-key.json \
+  --public-key web/src/services/firmware/firmwarePublicKey.json
+```
+
+公钥文件既是构建期脚本验证签名的依据，也是应用运行时验证签名的依据，改这一处就够。这是 fork 的正常做法；直接改官方仓库里的这个文件等于换掉信任锚，不应提交。签名与验证命令见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)。
 
 ## 目录结构
 
@@ -54,6 +79,7 @@
 | `src/services/localSecurity/` | `EncryptedStorage.ts`（IndexedDB 加密）、`AuthStateManager.ts`（认证状态机） |
 | `src/services/duckyscript/` | Duckyscript 解析器与脚本存储 |
 | `src/components/overlays/` | 配对（ECDHOverlay）、固件更新（UpdateOverlay）、引导（QuickStartOverlay）、认证（AuthenticationOverlay，由 Navbar 挂载） |
+| `src/services/firmware/` | 发布清单解析、ML-DSA-65 签名验证、二进制哈希比对（`manifest.ts`）；内置公钥 `firmwarePublicKey.json` |
 
 协议常量（服务 UUID、特征 UUID）在 `BLEContext.tsx` 与固件 `ble.h` 各定义了一份，改动协议时两处同步，详见 [PROTOCOL.md](PROTOCOL.md)。
 
@@ -97,7 +123,7 @@ Web 侧生成物是 `src/services/packetService/toothpacket/toothpacket_pb.js`�
 - `services/packetService/v3.ts` 实现身份包编解码、ML-DSA-65 签名载荷、transcript 与 K_sess 派生；noble 提供 ML-KEM-1024 封装和 ML-DSA-65 签名。
 - 配对弹窗先调 `BLEContext.pairPqcDevice()`：读 13 个只读身份分片（`19b10003`–`19b1000f`）→ 与用户输入的 44 字符承诺值比对（含 Caps Lock 反转重试）→ 生成 ML-DSA 身份并保存 → AUTH 带 32 字符标签。读不到分片时返回 false，弹窗回退旧的 P-256 粘贴流程。
 - 连接时若本地有 `PqcIdentitySeed`，AUTH 直接请求 `cryptoSuite=2`；`chooseHandshake()` 优先返回 `v3`，见过 suite 2 后再缺失则 `downgrade`。
-- 握手消息是明文 `HandshakePacket`：客户端发 CLIENT_IDENTITY，收 KEM_PUB + BOARD_SIG 并验签，再发 KEM_CT + CLIENT_SIG，最后发带 transcript hash 的 VERIFY。BOARD_SIG 失败会按「身份或 KEM_PUB 被替换」中止。
+- 握手消息是明文 `HandshakePacket`：客户端发 CLIENT_IDENTITY，收 KEM_PUB + BOARD_SIG 并验证签名，再发 KEM_CT + CLIENT_SIG，最后发带 transcript hash 的 VERIFY。BOARD_SIG 失败会按「身份或 KEM_PUB 被替换」中止。
 - `v3.test.ts` 覆盖身份包、transcript 向量、KEM 会话密钥和主动替换测试。C ↔ noble 的字节级互通由 `tools/test_pq_interop.sh` 覆盖。
 
 ## 配对标签迁移（固件 ≥ 0.14.0）

@@ -8,7 +8,8 @@
 - 目标是混合密钥交换：每次连接生成临时 ML-KEM 密钥对，会话密钥由「静态 ECDH 共享秘密 + 临时 KEM 共享秘密」共同派生。这样即使 ECDH 将来被破解，已录制的流量也解不开。
 - 第一步不是写密码代码，而是给协议加握手分片和能力协商。ML-KEM 公钥 1184 字节，装不进现在 460 字节的 `encryptedData`，没有分片就无从谈起。
 - 批次 5 已把新配对切到 suite 2：ML-KEM-1024 密钥交换 + ML-DSA-65 身份签名，握手不含 ECDH。静态 ECDH 只保留给升级前已配对的设备，直到兼容窗口关闭。
-- 本轮范围是批次 0 到 3 与批次 5。固件签名（批次 4）暂缓，风险接受条件和重启条件写在风险表。批次 5 用 ML-DSA-65 身份 + ML-KEM-1024 取代 ECDH 握手；旧套件只为已配对设备保留兼容窗口，新配对只走 suite 2。
+- 批次 4 已补上「发布资产真实性」：发布清单用 ML-DSA-65 签名，浏览器和命令行工具用内置公钥验证签名，验证不通过就拒绝刷写。它防的是下载内容被替换，不保护启动过程——ESP32-S3 的 ROM 只认 RSA-3072，这条硬件约束不变。签名只约束「网页端和桌面端从 Release 下载再写入」这一条路径；自己编译的固件用 `idf.py flash` / esptool 直接写，不经过签名验证。
+- 批次 0 到 5 已全部实施。批次 5 用 ML-DSA-65 身份 + ML-KEM-1024 取代 ECDH 握手；旧套件只为已配对设备保留兼容窗口，新配对只走 suite 2。
 
 ## 背景
 
@@ -54,7 +55,7 @@ NSA 公告要求 NSS 的运营方立即加速向量子抗性算法迁移，并�
 | 约束 | 事实 | 对方案的影响 |
 |---|---|---|
 | 芯片 | ESP32-S3，8 MB flash，八线 PSRAM | RAM 和 flash 足够跑 ML-KEM-768 |
-| ROM 安全启动 | 只验 RSA-3072 与 ECDSA P-256 | 这代芯片做不出抗量子的启动根 |
+| ROM 安全启动 | ESP32-S3 只验 RSA-3072（IDF 5.5.4 的 S3 无 ECDSA SBv2 方案） | 这代芯片做不出抗量子的启动根 |
 | 默认构建 | `CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO=y` | 私钥已存在 NVS，PQC 继续走软件 |
 | ATECC608B（可选构建） | 只支持 ECC P-256、AES-128-GCM、SHA-256 | 无法承载 ML-KEM/ML-DSA；suite 2 的板子 ML-DSA 私钥存 NVS（软件保护），ATECC 只继续承载旧 ECDH 槽位 |
 | ATT MTU | 固件请求 517，单包载荷 514 字节 | ML-KEM-768 公钥 1184 字节，必须分片 |
@@ -118,20 +119,72 @@ KEM_PUB 用 K0 加密，目的是让主动攻击者无法替换它。没有这�
 
 带外信道的带宽从此与密钥长度无关。同时用户的动作从「复制粘贴 44 个字符」变成「确认」，少一步出错机会。Caps Lock 导致的大小写翻转在 base64 承诺值上仍会出现，保留现有的反转重试逻辑。
 
-### 固件真实性（暂缓）
+### 固件真实性
 
-以下方案不在本轮执行，保留作为触发条件满足时的实施草案。
+发布资产签名的部分已实施（批次 4）。启动链与设备侧强制的部分仍未做，见下面的表与实施草案。
 
 | 层 | 做法 | 能防什么 |
 |---|---|---|
-| 发布资产 | 发布流程用 ML-DSA-65 签 `manifest.json`，内含每个二进制的 SHA-256 | 资产被替换、CDN 被污染 |
-| 刷机前 | 网页端和 CLI 工具用内置公钥验签，失败拒绝刷写 | 用户刷入被替换的固件 |
-| 启动 | 可选启用 secure boot v2（ECDSA P-256）加 flash encryption | 物理改写 flash 后启动 |
-| 启动根的抗量子 | 本代芯片做不到 | 需要下一代硬件或外挂安全芯片 |
+| 发布资产（已实施） | 发布流程用 ML-DSA-65 签 `manifest.json`，内含每个二进制的 SHA-256 | 资产被替换、CDN 被污染 |
+| 刷机前（已实施） | 网页端和 CLI 工具用内置公钥验证签名，失败拒绝刷写 | 用户刷入被替换的固件、下载损坏 |
+| 启动（未实施） | 可选启用 secure boot v2（RSA-3072）加 flash encryption | 物理改写 flash 后启动 |
+| 启动根的抗量子（硬件限制） | 本代芯片做不到 | 需要下一代硬件或外挂安全芯片 |
 
 表格最后一行的意思是：ML-DSA 只能验到「应用层」。ESP32-S3 的 ROM 不认 ML-DSA 和 LMS，所以启动链的根仍是经典算法。这是硬件约束，不是实现选择，验收时不要把它算成「已支持 PQ 固件签名」。
 
-暂缓期间，发布说明里的 SHA-256 只能发现下载损坏，挡不住刻意替换，不要当成补偿措施。
+已实施的签名只保护下载路径。设备被物理写入恶意 flash 后仍能启动，因为 ROM 不验 ML-DSA。发布说明不要写成「固件签名已验证完整性」。
+
+#### 实施草案
+
+目标是把「发布资产真实性」和「设备侧执行授权」分开：前者已在批次 4 完成，后者只作为可选的生产锁定变体，不改变默认刷机方式。
+
+**信任链与容量预算**
+
+- 当前启动链是 ROM → IDF 二级 bootloader（Secure Boot V2，下称 SBv2；RSA-3072）→ app。ROM 不认 ML-DSA/LMS，PQ 签名验证只能从应用层开始。
+- IDF 二级 bootloader 默认分区表偏移 0x8000，空间上限 32 KB；当前 8 MB 构建的 bootloader 为 22,272 B，开 SBv2 后只剩约 6 KB。放不下签名验证代码时，先把分区表挪到 0x11000（上限 64 KB）；仍不够再做第三级 boot manager，不要硬塞。
+- 第三级 boot manager 要自己完成镜像加载、MMU/cache 配置和跳转，工作量大；只有需要 A/B 或 ML-DSA-65 时才采用。
+- ESP32-S3 的 SBv2 只有 RSA-3072，不要按 ECDSA 设计。
+
+**签名覆盖范围**
+
+- 只签一个明确的字节范围：镜像头、镜像体、受保护元数据（板型、版本、安全计数器）。
+- 安全相关字段必须来自签名区；未签名区只允许白名单字段。出现未知的未签名字段直接拒绝，避免解析歧义。
+- 板型和变体写入签名元数据，刷写工具在写 flash 前比对，防止把 8 MB 镜像刷进 4 MB 板。
+
+**密钥职责分离**
+
+- bootloader 只持公钥；应用侧 updater 和刷写工具不持私钥。
+- 刷写前验一次，启动/handoff 前再验一次，两次使用同一套策略。
+- 公钥可以有多个（轮换），按 key ID 选择；私钥只在 CI 的受保护环境或外部 signer 中。
+
+**发布签名**
+
+- 发布流程对 `manifest.json` 签名，二进制经清单里的 SHA-256 被覆盖：一个 3.3 KB 签名保护整轮发布。不单独给每个二进制签名。manifest 至少包含 tag、板型、文件名、长度、SHA-256。
+- 签名算法用 ML-DSA-65；签名密钥与设备身份密钥分开。
+- 构建时（`web/scripts/fetch-firmware.mjs`）和刷写前（网页/桌面端）都用内置公钥验证签名；公钥指纹写进仓库并在发布说明中公布。
+- 开发密钥与发布密钥分离；发布密钥只在受保护环境使用，签完由独立步骤验证签名。
+- 网页发布源被篡改时，前端内置公钥也可能被替换；文档要写明签名 manifest 不是硬件信任根，桌面端和可选的锁定变体才是更强的边界。
+
+**防回滚**
+
+- 仅在做 OTA 时启用。ESP32-S3 的 eFuse `SECURE_VERSION` 为 16 位；IDF anti-rollback 要求两个 OTA 槽且不能有 factory 分区；SuperMini 在保留 2.4 MB 存储时放不下。
+- 计数器只用于安全修复版本，不要每次发布都烧；烧写前再次验证签名，烧写后读回确认。
+
+**算法选择**
+
+| 算法 | 标准状态 | 签名 / 公钥 | 签名验证开销 | 状态性 | 适用位置 |
+|---|---|---|---|---|---|
+| ML-DSA-65 | FIPS 204 正式 | 3309 B / 1952 B | 本机 `-fstack-usage` 实测 verify 约 56.4 KiB | 无状态 | manifest、第三级 boot manager |
+| LMS/HSS | SP 800-208 | 约 1–3 KB / 56–112 B | 验证器小、栈小 | 有状态 | 二级 bootloader |
+| FN-DSA-512 | FIPS 206 草案 | 666 B / 897 B | 约 5 KiB 栈 | 无状态 | 不作为生产候选：草案未定稿、依赖浮点、S3 上要另测 |
+
+**实施顺序**
+
+1. 先做签名 manifest，不动 bootloader。发布流程用 ML-DSA-65 签 `manifest.json`；`fetch-firmware.mjs` 构建时验证签名，网页/桌面端刷写前再验一次；公钥 pin 在源码和桌面二进制里。这一步能挡资产替换和下载损坏，挡不住网页发布源被篡改。
+2. 需要设备侧强制时再做锁定变体。8/16 MB 板可在 IDF 二级 bootloader 里叠加 LMS/HSS 验证签名：app 保留 IDF 的 RSA 签名，bootloader 再用 LMS 验一次；SBv2 锚定 bootloader，容量不够时把分区表挪到 0x11000。需要 ML-DSA-65 时走第三级 boot manager 加 PSRAM 栈，若要 A/B 再接受双槽布局。4 MB SuperMini 不做双槽。
+3. 锁定变体单独发布、单独密钥、单独文档，默认构建保持开放；不要让普通用户无意中烧 eFuse。
+
+以上方案不改变一个事实：ESP32-S3 的 ROM 启动根仍是 RSA-3072；PQ 签名只覆盖应用层，验收时不要写成「已支持 PQ 启动链」。
 
 ### 密码学敏捷性
 
@@ -174,10 +227,10 @@ KEM_PUB 用 K0 加密，目的是让主动攻击者无法替换它。没有这�
 | 1 分片与协商 | proto 扩展。固件分片重组加超时。`caps` 位域。TS 与 Python probe 同步。旧路径行为不变 | 可承载任意长度握手消息的传输层 | v1 连接全部回归通过。分片 fuzz 不崩溃。半包按时释放 |
 | 2 混合密钥交换 | 固件引入 ML-KEM-768 实现。每次连接生成临时密钥对。KEM_PUB 用 K0 加密。组合器与 transcript 绑定。VERIFY 扩展 | v2 握手可用，可由 `caps` 位域开关 | 泄露静态私钥后，录制流量仍无法解开。降级测试通过。性能基线记录 |
 | 3 默认启用与迁移 | 新配对强制 v2（对端支持时）。旧配对提示重新配对。标签改 SHA-256 截断 128 位 | 默认走 v2 | 5 槽 LRU 行为不变。旧配对可重配。三平台回归矩阵通过 |
-| 4 固件真实性（暂缓） | 本轮不执行。方案保留在「固件真实性」一节 | — | — |
+| 4 固件真实性（发布资产） | 发布流程用 ML-DSA-65 签 `manifest.json`。构建期与刷机前都验证签名，公钥内置 | 签名清单、验证工具、拒绝未签名资产 | 篡改清单/二进制/签名都被拒绝；三个客户端结论一致 |
 | 5 纯 PQC 身份 | ML-DSA 身份签名。ML-KEM-1024。退役 ECDH | 不含 ECC 的握手 | 无 ECC 互操作通过。活跃量子攻击模型下的替换测试通过 |
 
-批次 0 和 1 不动现有握手，可以独立发版。批次 2 的代码量最大，建议单独开分支，避免与文件传输的改动混在一起。本轮按 0 → 1 → 2 → 3 的顺序推进，批次 5 视硬件计划单独评估。
+批次 0 和 1 不动现有握手，可以独立发版。批次 2 的代码量最大，建议单独开分支，避免与文件传输的改动混在一起。本轮按 0 → 1 → 2 → 3 → 4 → 5 的顺序推进。
 
 ### 实施记录（2026-12-04）
 
@@ -188,6 +241,7 @@ KEM_PUB 用 K0 加密，目的是让主动攻击者无法替换它。没有这�
 | 2 | 已实施，真机 v2 通过 | `firmware/components/pqc`（PQClean ML-KEM-768）；`ble_v2.{h,cpp}` + K0/K_sess/transcript；分片传输复用；noble / cryptography 客户端；caps 固化与降级拒绝 |
 | 3 | 已实施，真机通过 | 配对标签改 SHA-256 截断 128 位；`SlotManager` 标签版本迁移；新配对在 v2 完成前不落盘；caps 增加 `PAIRING_LABEL_SHA256`；网页端旧配对状态与重配提示；探针 `--re-pair`；固件 0.14.0 |
 | 5 | 已实施，真机通过 | suite 2：ML-DSA-65 身份签名 + ML-KEM-1024；身份包经只读 GATT 分片读取、HID 输出 44 字符承诺值；新配对不再生成 ECDH 密钥；固件 0.15.0 |
+| 4 | 已实施（发布资产部分），真机写入通过 | `tools/sign_firmware.py` + `tools/firmware_signing_key.py` + `tools/check_firmware_layout.py`；`web/src/services/firmware/manifest.ts` + vitest；`fetch-firmware.mjs` 与 `UpdateOverlay` 两处都验证签名；发布工作流分 build、sign、release 三个 job |
 
 相对本文原草案，批次 0/1 补了两处协议字段：
 
@@ -287,7 +341,7 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 
 - 身份是 ML-DSA-65（FIPS 204）。选 65 而不是 87：公钥 1952 B、签名 3309 B，已经足够覆盖 BLE 一次握手的预算；87 的公钥 2592 B、签名 4627 B，在 32 片上限下会把最小 MTU 推得更高，收益不明显。将来需要 CNSA 2.0 级别时按算法 ID 升 87，不改传输层。身份包 = 12 B 头（`TPQ1`、版本、算法 ID、公钥长度）+ 1952 B 公钥。配对标签 = `SHA-256(身份包)` 截断 128 位，沿用 32 字符十六进制格式，因此和批次 3 的 ECDH 标签共用 `SlotManager`，不需要再迁移表。
 - 带外信道改成承诺制：板子经 HID 输出 `base64(SHA-256(身份包))` 的 44 字符；身份包本体走 13 个 160 B 只读 GATT 特征值（`19b10003`–`19b1000f`），发射端拼接后自己算哈希比对。选 160 B 而不是 512 B，是为了让 MTU 185/256 的主机一次读响应取完一片，不依赖 Read Blob；160 B 也是网页端 suite-2 握手分片的大小。
-- 握手（全部明文 `HandshakePacket`，由 salt 和签名保护）：AUTH（32 字符标签）→ CHALLENGE(salt0) → CLIENT_IDENTITY（type 3）→ KEM_PUB（type 1，ML-KEM-1024，1568 B）+ BOARD_SIG（type 4）→ KEM_CT（type 2）+ CLIENT_SIG（type 5）→ VERIFY/PONG（suite 2）。BOARD_SIG 绑定 salt、双方身份包和 KEM_PUB；CLIENT_SIG 再绑定 KEM_CT。替换任一环节都会验签失败。
+- 握手（全部明文 `HandshakePacket`，由 salt 和签名保护）：AUTH（32 字符标签）→ CHALLENGE(salt0) → CLIENT_IDENTITY（type 3）→ KEM_PUB（type 1，ML-KEM-1024，1568 B）+ BOARD_SIG（type 4）→ KEM_CT（type 2）+ CLIENT_SIG（type 5）→ VERIFY/PONG（suite 2）。BOARD_SIG 绑定 salt、双方身份包和 KEM_PUB；CLIENT_SIG 再绑定 KEM_CT。替换任一环节都会让签名验证失败。
 - `K_sess = HKDF-SHA256(salt0 || transcript_hash, ikm = ss_kem, info = "toothpaste-v3 aead")`。transcript 布局和签名载荷见 [PROTOCOL.md](PROTOCOL.md)「Suite 2」。
 - 固件在 CLIENT_SIG 验证通过后才把发射端标签写入配对槽；失败、超时、断连都不留登记。新配对不再生成 ECDH 密钥，配对模式只打印承诺值。
 - suite 2 要求 ATT MTU ≥ 256：ML-DSA-65 签名 3309 B 在 32 片上限下需要每片 ≥104 B。网页端固定 160 B 分片，探针按协商 MTU 取 `min(420, mtu-96)`。MTU 185 的链路会停在握手，继续使用旧套件。
@@ -307,7 +361,7 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 - `tools/test_v3_transcript.sh`：identity package 编解码 + 三个签名/transcript 编码向量，与 Python/TypeScript 独立生成的 SHA-256 一致。
 - `tools/test_pq_interop.sh`：C ↔ noble、C ↔ Python 的 ML-KEM-1024 确定性 keygen/encaps 逐字节一致；ML-DSA-65 keygen 一致，签名双向互验，篡改消息双方都拒绝。
 - `tools/test_mlkem1024_kat.sh`：PQClean NIST KAT 哈希 `f580d851...` 与 `META.yml` 一致。
-- 网页 `v3.test.ts` 覆盖身份包解析、transcript 向量、KEM 会话密钥，以及活跃量子攻击模型下的替换测试：替换 KEM_PUB / 板子身份 / 客户端身份 / salt / KEM_CT 全部验签失败；caps 协商对 suite 2 降级返回 `downgrade`。
+- 网页 `v3.test.ts` 覆盖身份包解析、transcript 向量、KEM 会话密钥，以及活跃量子攻击模型下的替换测试：替换 KEM_PUB / 板子身份 / 客户端身份 / salt / KEM_CT 全部签名验证失败；caps 协商对 suite 2 降级返回 `downgrade`。
 - 构建：默认 8 MB、SuperMini 4 MB、ATECC 8 MB 三种配置编译通过。默认构建应用 0xBE280 B（26% 空闲），SuperMini 0xC8050 B，ATECC 0xC1AA0 B（24% 空闲）。
 - 真机（SuperMini，0.15.0，4 MB，MTU 517，2026-12-05）：
   - 身份包：13 个 160 B 分片完整读出，共 1964 B；承诺值与探针本地计算一致。
@@ -317,6 +371,44 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
   - 数据路径：suite 2 会话中发送音量+，系统音量 19656 → 22932。
   - 旧 v1 重连：板上没有该探针的旧登记，返回 `PEER_UNKNOWN`；这是迁移边界，不是 0.15.0 回归。
 - 未完成：网页端通过 Web Bluetooth 的真机端到端（浏览器原生选择器无法自动操作）；三端同板互通（C 固件 ↔ 网页 ↔ 探针）只完成了固件 ↔ 探针；PacketWorker/PqcWorker 峰值栈高水位未打印。
+
+### 批次 4 实施记录（2026-12-06）
+
+范围：发布资产签名的完整流程，不含设备侧启动验证。
+
+清单与签名：
+
+- `tools/sign_firmware.py sign` 读发布二进制，生成 `manifest.json`（`version`、`tag`、每个板型的 `board`/`file`/`label`/`flashSize`/`size`/`sha256`）与 `manifest.json.sig`（ML-DSA-65，base64，3309 B）。
+- 被签字节是清单的规范化形式：键排序、无空白、字段限可打印 ASCII。`tools/sign_firmware.py` 与 `web/src/services/firmware/manifest.ts` 各实现一份，`tools/test_firmware_manifest.sh` 逐字节比对两侧输出。签名前先自检一次，签完再验一次，两次都用内置公钥。非 ASCII 字符串与未知字段两侧都直接拒绝：前者会因 `ensure_ascii` 与 `JSON.stringify` 的转义规则不同而算出不同字节，后者会在丢弃字段后改变规范化结果。
+- `tools/sign_firmware.py verify` 检查签名、文件列表、长度与 SHA-256；公钥默认取仓库内 pinned 文件（漏参数不会变成「跳过签名验证」），`--expected-fingerprint` 可再锁定指纹。同一命令可用于发布产物和用户手里的下载目录。
+
+密钥：
+
+- `tools/firmware_signing_key.py init` 生成 ML-DSA-65 密钥对。私钥文件只存 32 字节 seed（ML-DSA 的密钥生成对该 seed 是确定性的，备份 seed 即备份签名身份），权限 600，不入库。公钥连同其 SHA-256 指纹写进 `web/src/services/firmware/firmwarePublicKey.json`，随应用发布。
+- 发布用私钥放在仓库外（本机为 `~/.config/toothbridge/firmware-signing.json`），CI 从 `FIRMWARE_SIGNING_KEY` secret 读取。当前公钥指纹见该 JSON 的 `sha256`，发布说明里也会打印。
+
+刷机侧：
+
+- `web/scripts/fetch-firmware.mjs` 在构建期取最新 Release，先验 `manifest.json` 的签名，再逐个下载二进制并比对 SHA-256。签名或哈希不通过就整轮失败，**不**回退到旧清单：回退会让被篡改的发布源更容易绕过检查。离线开发用 `FIRMWARE_SOURCE_DIR=<dir>` 读本地目录，走同一套校验；校验用内置公钥，所以本地目录里的清单也得由对应私钥签，没有发布私钥的贡献者要换成自己的密钥对（[WEBAPP.md](WEBAPP.md)「用自己的密钥离线联调」）。
+- `UpdateOverlay` 在加载时再验一次签名（`/firmware/manifest.json` 里带 `signature` 字段），刷写前对下载到的字节再验一次哈希。签名验证不通过时板型列表为空，无法选中任何镜像。
+- 刷写前读一次 flash 容量，与所选镜像声明的 `flashSize` 比对（`matchesDetectedFlashSize()`：esptool-js 的 `getFlashSize()` 返回的是 KB，清单里存的是 `"4MB"` 这类字符串），不一致就断开并拒绝写入；读不到容量时在 UI 上明示「未校验板型」，不当作匹配。合并镜像带 `--flash_size`，选错板型不会报错，只会写坏分区表。
+- 清单与二进制在 PWA 里不预缓存（`workbox.globIgnores: ['firmware/**']`），避免应用更新后拿到旧签名清单。
+
+发布工作流：
+
+- `.github/workflows/firmware-release.yml` 拆成 build、sign、release 三个 job。build 产出各变体的合并镜像。sign 在 tag 构建时用 secret 里的私钥签名，再用内置公钥验一遍，打印指纹。release 在上传前再验一次。
+- 签名工具依赖分两套：持有私钥的 sign job 读 `tools/firmware-signing-lock.txt` 的精确版本（含 `cffi`/`pycparser`，cryptography 导入时需要）；只做验证的环境读 `tools/firmware-signing-requirements.txt` 的下限版本，能继续收到安全修复。
+- `tools/check_firmware_layout.py` 在签名前检查合并镜像：0x0 处是 ESP 镜像头、0x8000 处是分区表（防止把未合并的 app 镜像发出去）、大小不超过所在 flash、MSC 变体的分区表不越界且不重叠。
+
+验证：
+
+- `tools/test_firmware_manifest.sh`：签名与验证往返、清单字段、改长度后拒绝、改二进制后拒绝、缺文件后拒绝、未知字段与非 ASCII 值被拒（先改后签，排除签名失效这个混淆变量）、Python 签名器与 TypeScript 验证器的规范化字节逐字节一致。
+- `web/src/services/firmware/manifest.test.ts`（28 项）：规范化编码、换密钥/改长度/截断签名与公钥长度被拒、指纹不匹配时拒绝、非 ASCII 与未知字段被拒、解析边界（越界路径、错误前缀、非法哈希、重复文件、空清单）、flash 容量换算与 KB 比对、二进制长度与哈希。
+- `web`：`npm run typecheck`、`npm test`（100 项）、`npx vite build` 通过。
+- 真机（SuperMini，0.15.0，4 MB）：用已签名清单里的合并镜像写入，写入后 `sha256sum` 与清单一致；板子重新枚举为 `cafe:0001`，MSC 卷 `TOOTHPASTE` 2.4 MB 挂载。`FIRMWARE_SOURCE_DIR` 路径下把二进制改动 1 字节、把签名改动 1 字节，构建期脚本分别以退出码 1 结束且不写盘。
+- 未完成：带 tag 的真实 CI 发布（需要先配置 `FIRMWARE_SIGNING_KEY`）；网页端通过 Web Bluetooth 的端到端仍受浏览器选择器限制，本次只验证到清单与镜像层面的校验。
+
+边界：签名只覆盖下载路径。ESP32-S3 的 ROM 只验 RSA-3072，设备被物理写入恶意 flash 后仍能启动。发布说明与 UI 都写明这一点。
 
 ## 验收标准
 
@@ -329,10 +421,23 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 | 身份包带外绑定 | 用户输入承诺值与 GATT 身份包哈希一致才配对 | 网页与探针实现；探针真机配对通过 |
 | 新配对强制 suite 2 | 0.15.0 不再生成 ECDH 配对密钥 | 固件配对模式只输出承诺值 |
 | ML-KEM-1024 正确性 | NIST KAT 与 PQClean META 一致 | `tools/test_mlkem1024_kat.sh` 通过 |
-| ML-DSA-65 互通 | C/TS/Python 双向验签 | `tools/test_pq_interop.sh` 通过 |
+| ML-DSA-65 互通 | C/TS/Python 双向签名验证 | `tools/test_pq_interop.sh` 通过 |
 | 固件体积 | 应用分区留足 20% | 默认 0xBE280（26% 空闲）、SuperMini 0xC8050、ATECC 0xC1AA0（24% 空闲） |
-| 真机耗时 | ML-KEM-1024 decaps + ML-DSA 验签在 500 ms 预算内 | 握手 762–809 ms（含双方 ML-DSA 签名/验签与分片），VERIFY 183–226 ms；端到端可用 |
+| 真机耗时 | ML-KEM-1024 解封装 + ML-DSA 签名验证在 500 ms 预算内 | 握手 762–809 ms（含双方 ML-DSA 签名与验证、分片），VERIFY 183–226 ms；端到端可用 |
 
+批次 4 的指标：
+
+| 指标 | 目标 | 现状 |
+|---|---|---|
+| 签名覆盖 | 每个发布二进制都有 SHA-256 进签名清单 | 清单含 `size` + `sha256`，签名覆盖整份清单 |
+| 签名验证一致性 | 签名器与浏览器对同一清单得出同一结论 | `tools/test_firmware_manifest.sh` 比对规范化字节，逐字节一致 |
+| 篡改拒绝 | 改清单、改二进制、缺文件、换密钥、截断签名都失败 | 自动化测试覆盖，构建期脚本退出码 1 且不写盘 |
+| 未签名发布 | 拒绝而不是降级 | 构建期找不到 `manifest.json`/`manifest.json.sig` 资产即失败 |
+| 刷写前二次校验 | 下载到的字节与清单一致才写 | `UpdateOverlay` 写前比对长度与 SHA-256 |
+| 板型误匹配 | 磁盘容量与镜像声明的 flash 不符时阻止刷写 | 刷写前读 flash 容量，不一致即拒绝写入；读不到容量时 UI 明示未校验 |
+| 边界声明 | 不把发布签名说成启动保护 | 发布说明、UI、本文档三处都写明 ROM 只验 RSA-3072 |
+
+批次 2 的指标（沿用）：
 
 | 指标 | 目标 | 说明 |
 |---|---|---|
@@ -359,17 +464,17 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 | 协议破坏导致旧设备变砖 | 用户设备不可用 | 双栈保留一个版本周期。`caps` 位域协商。不满足时回退并提示 |
 | 公告细节未知，选型反复 | 返工 | 只跟 NIST 已发布标准。传闻不改变路线 |
 | ATECC 模式无法保护 PQC 私钥 | 硬件模式安全性下降 | 文档标注。评估外挂支持 PQC 的安全芯片 |
-| 固件仍无签名 | 物理刷写与供应链攻击 | 接受风险。重启条件：发布资产被篡改、开始做 OTA、或出现下游分发需求。PQ 启动根需新硬件，不在本代承诺 |
+| 启动链仍无签名 | 拿到设备的人改写 flash 后仍能启动 | 批次 4 只覆盖发布资产。设备侧强制需要 SBv2 加 LMS 验证签名（可选锁定变体），PQ 启动根需新硬件。触发条件：开始做 OTA、或需要物理攻击防护 |
 
 ## 非目标
 
 - 不更换 AES-256-GCM。Grover 之后仍有 128 位强度，CNSA 2.0 本身也指定 AES-256。
 - 不把 SHA-256 当成量子风险点。是否升到 SHA-384 取决于是否有合规需求，不影响本次迁移。
-- 不用 SLH-DSA 做在线握手或常规签名。签名从 7856 字节起步，验签慢，只可能用于离线固件签名备份。
+- 不用 SLH-DSA 做在线握手或常规签名。签名从 7856 字节起步，验证慢，只可能用于离线固件签名备份。
 - 不自研算法，不自研组合器。组合方式对齐 hybrid TLS 的既有做法。
 - 不把 BLE 链路层当安全边界。`SM_LVL=0` 保持不变，安全仍在应用层。
 - 不声称 CNSA 2.0 合规。纯 PQC 身份路径（suite 2）已实现，但旧套件的兼容窗口尚未关闭。
-- 本轮不引入固件签名与安全启动。风险接受，重启条件见风险表。
+- 不在本代硬件上做抗量子的启动链。批次 4 签的是发布资产，安全启动与 flash encryption 不启用。
 - 不为旧配对保留无限期的弱模式。给一个版本周期的弃用窗口，之后强制重配。
 
 ## 与 CNSA 2.0 的差距
@@ -377,9 +482,9 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 | 要求 | 现状 | 差距 | 计划 |
 |---|---|---|---|
 | ML-KEM-1024 密钥建立 | suite 2 已实现（0.15.0） | 旧登记仍可用 hybrid-768 / ECDH | 兼容窗口结束后只保留 suite 2 |
-| ML-DSA-87 签名 | 身份用 ML-DSA-65；固件签名仍无 | 缺 | 批次 4 暂缓，恢复时用 ML-DSA-65，按需升 87 |
+| ML-DSA-87 签名 | 身份与发布清单都用 ML-DSA-65 | 强度为 3 类，不是 5 类 | 需要对齐 CNSA 2.0 时升 87，签名算法 ID 走身份包字段、清单走 `algorithm` 字段 |
 | AES-256 | 已有 | 无 | 保留 |
-| 固件签名用 LMS 或 XMSS | 无 | 缺 | 批次 4 暂缓。ROM 不支持，恢复时只能软件验签 |
+| 固件签名用 LMS 或 XMSS | 发布清单用 ML-DSA-65，启动链无签名 | 缺设备侧签名验证 | 需要设备侧强制时优先 LMS/HSS 软件验证签名；FN-DSA-512 不在 CNSA 2.0 套件内，不作为候选 |
 | 2033 年前退出经典公钥 | suite 2 已无 ECC；旧套件仅兼容 | 兼容窗口未关闭 | 停止接受 v1/v2 重连后完成 |
 
 默认 suite 的选择依据：768 是 NIST 3 类强度，对本项目的数据敏感度足够。1024 的公钥和密文各 1568 字节，握手流量增加约 40%，在 BLE 上的收益不明显。需要对齐 CNSA 2.0 时用 suite 切换，不改协议。批次 5 已把默认身份路径切到 suite 2（ML-KEM-1024 + ML-DSA-65）；768 只保留给已配对设备的兼容窗口。
@@ -391,6 +496,8 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 | ML-KEM | FIPS 203 规定的密钥封装机制，前身是 Kyber |
 | ML-DSA | FIPS 204 规定的数字签名，前身是 Dilithium |
 | SLH-DSA | FIPS 205 规定的基于哈希的签名，前身是 SPHINCS+ |
+| FN-DSA | FIPS 206 草案规定的签名，前身是 Falcon；草案尚未定稿 |
+| LMS / HSS | NIST SP 800-208 规定的有状态哈希签名，适合固件签名 |
 | KEM | 密钥封装机制。一方用公钥封装出共享秘密和密文，另一方用私钥解出同一秘密 |
 | 封装 / 解封装 | KEM 的两个动作，对应 encapsulate 与 decapsulate |
 | 混合密钥交换 | 同时用经典算法和 PQC 算法，两个共享秘密一起派生会话密钥 |

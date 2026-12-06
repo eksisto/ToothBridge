@@ -152,7 +152,14 @@
         "noBoardSelected": "No board selected",
         "errorTitle": "Update failed",
         "pairingInstructions": "Hold the BOOT button on your ToothBridge while plugging it into a USB port to enter flash mode. Then click Connect device and pick it from the list.",
-        "success": "Firmware written. Unplug and replug your ToothBridge to start using it."
+        "success": "Firmware written. Unplug and replug your ToothBridge to start using it.",
+        "signatureOk": "Signature verified",
+        "signatureBad": "Signature rejected",
+        "signatureKey": "ML-DSA-65 public key fingerprint: {{fingerprint}}",
+        "signatureScope": "The app checks an ML-DSA-65 signature over the release manifest before flashing. This detects a replaced download or a tampered file. It does not protect the boot chain: the ESP32-S3 ROM verifies RSA-3072 only, so the flash contents remain unprotected.",
+        "manifestUnverified": "Firmware list failed verification",
+        "flashSizeMismatch": "This board has {{detected}} flash, but the selected image is built for {{expected}}. Pick a matching board.",
+        "flashSizeUnknown": "The board's flash size could not be read, so the image was not checked against it. Confirm you picked the right board before flashing."
     },
     "editor": {
         "editScript": "Edit Script",

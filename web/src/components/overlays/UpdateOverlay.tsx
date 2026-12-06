@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { ESPLoader, Transport } from "esptool-js";
 import {
   ArrowUpTrayIcon,
+  CheckBadgeIcon,
   CheckCircleIcon,
   ChevronDownIcon,
   CpuChipIcon,
@@ -11,6 +12,19 @@ import {
   XMarkIcon,
 } from "@heroicons/react/24/outline";
 import { getErrorMessage } from "../../lib/utils";
+import {
+  boardUrl,
+  formatPublicKeyFingerprint,
+  MANIFEST_FILE,
+  matchesDetectedFlashSize,
+  PINNED_FIRMWARE_KEY,
+  sha256Hex,
+  validateManifest,
+  verifyBinary,
+  verifyManifestSignature,
+  type FirmwareBoard,
+  type FirmwareManifest,
+} from "../../services/firmware/manifest";
 
 // Status enum
 const UpdateStatus = {
@@ -25,17 +39,13 @@ const UpdateStatus = {
   ERROR: 'Error',
 } as const;
 
-// One firmware image from the latest GitHub release. The list is written to
-// public/firmware/manifest.json at build time by scripts/fetch-firmware.mjs.
-interface FirmwareBoard {
-  label: string;
-  url: string;
-  flashSize: string;
-}
-
-interface FirmwareManifest {
-  tag: string;
-  boards: FirmwareBoard[];
+// One firmware image per board. public/firmware/manifest.json is written at
+// build time by scripts/fetch-firmware.mjs, which verifies the ML-DSA-65
+// signature before writing. The app verifies it again on load (see
+// services/firmware/manifest.ts): the build output lives on the web server it
+// was downloaded from, so a tampered host must not be able to swap a binary in.
+interface ServedManifest extends FirmwareManifest {
+  signature: string;
 }
 
 interface UpdateOverlayProps {
@@ -57,19 +67,41 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
   const [error, setError] = useState<string | null>(null);
   const [manifest, setManifest] = useState<FirmwareManifest | null>(null);
   const [selectedBoard, setSelectedBoard] = useState<FirmwareBoard | null>(null);
+  // Signature state of the served manifest: "pending" until verified, then
+  // "ok" or "rejected". A rejected manifest leaves `manifest` null, so no binary
+  // can be picked or flashed from it; the reason lives in `error`.
+  const [manifestTrust, setManifestTrust] = useState<"pending" | "ok" | "rejected">("pending");
+  // Set when the chip's flash size could not be read, so the board/image match
+  // is unverified. Shown rather than swallowed: the flash-size gate is the only
+  // thing standing between a wrong pick and a rewritten partition table.
+  const [flashSizeWarning, setFlashSizeWarning] = useState<string | null>(null);
 
   const esploaderRef = useRef<ESPLoader | null>(null);
   const transportRef = useRef<Transport | null>(null);
 
 
   useEffect(() => {
-    fetch("/firmware/manifest.json")
-      .then((res) => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`/firmware/${MANIFEST_FILE}`, { cache: "no-store" });
         if (!res.ok) throw new Error(`Failed to load firmware list (${res.status})`);
-        return res.json() as Promise<FirmwareManifest>;
-      })
-      .then(setManifest)
-      .catch((err: unknown) => setError(getErrorMessage(err)));
+        const served = (await res.json()) as ServedManifest;
+        if (typeof served.signature !== "string") {
+          throw new Error("Firmware list carries no signature");
+        }
+        const parsed = validateManifest(served);
+        await verifyManifestSignature(parsed, served.signature);
+        if (cancelled) return;
+        setManifest(parsed);
+        setManifestTrust("ok");
+      } catch (err: unknown) {
+        if (cancelled) return;
+        setManifestTrust("rejected");
+        setError(getErrorMessage(err));
+      }
+    })();
+    return () => { cancelled = true; };
   }, []);
 
   // Connect to ESP32
@@ -113,13 +145,24 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
       if (!esploaderRef.current) throw new Error("Device not connected");
       if (!selectedBoard) throw new Error("Select a board first");
       setError(null);
+      if (!manifest) throw new Error("Firmware list is not verified");
 
       setStatus(UpdateStatus.DOWNLOADING);
-      const result = await fetch(selectedBoard.url);
+      const result = await fetch(boardUrl(manifest.tag, selectedBoard));
       if (!result.ok) throw new Error("Failed to download firmware");
 
-      const arrayBuffer = await result.arrayBuffer();
-      const binaryStr = esploaderRef.current.ui8ToBstr(new Uint8Array(arrayBuffer));
+      const raw = new Uint8Array(await result.arrayBuffer());
+      // Second gate: the bytes on disk are checked against the signed manifest
+      // entry right before esptool writes them.
+      await verifyBinary(raw, selectedBoard);
+
+      // The image is merged with --flash_size from its asset name, so a wrong
+      // board pick does not fail loudly: it rewrites the partition table for the
+      // wrong chip. Checked here rather than on connect so the board chosen
+      // after connecting is covered too.
+      await assertFlashSizeMatches(selectedBoard.flashSize);
+
+      const binaryStr = esploaderRef.current.ui8ToBstr(raw);
 
       console.log(`Firmware size: ${binaryStr.length} bytes`);
 
@@ -145,6 +188,28 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
     } catch (err: unknown) {
       console.log(err);
       setStatus(`${UpdateStatus.ERROR}: ${getErrorMessage(err)}`);
+    }
+  };
+
+  // Shared by both write paths. esptool-js's getFlashSize() reports kilobytes and
+  // cannot identify every part, so "could not read" is surfaced instead of being
+  // treated as a match. A mismatch throws, and the caller aborts before writing.
+  const assertFlashSizeMatches = async (declaredFlashSize: string) => {
+    setFlashSizeWarning(null);
+    let detectedKb: number | undefined;
+    try {
+      detectedKb = await esploaderRef.current?.getFlashSize();
+    } catch (err) {
+      console.warn("Could not read the board's flash size", err);
+    }
+    if (typeof detectedKb !== "number" || detectedKb <= 0) {
+      setFlashSizeWarning(t('update.flashSizeUnknown'));
+      return;
+    }
+    const detected = `${detectedKb / 1024}MB`;
+    if (!matchesDetectedFlashSize(declaredFlashSize, detectedKb)) {
+      await disconnect();
+      throw new Error(t('update.flashSizeMismatch', { expected: declaredFlashSize, detected }));
     }
   };
 
@@ -240,6 +305,20 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
                 {t('update.firmwareTag', { tag: manifest.tag })}
               </span>
             )}
+            {manifestTrust === "ok" && (
+              <span
+                className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-2.5 py-1 font-header text-[11px] text-primary"
+                title={t('update.signatureKey', { fingerprint: formatPublicKeyFingerprint(PINNED_FIRMWARE_KEY) })}
+              >
+                <CheckBadgeIcon className="h-3.5 w-3.5" />
+                {t('update.signatureOk')}
+              </span>
+            )}
+            {manifestTrust === "rejected" && (
+              <span className="rounded-full border border-secondary/50 bg-secondary/10 px-2.5 py-1 font-header text-[11px] text-secondary">
+                {t('update.signatureBad')}
+              </span>
+            )}
             <button
               type="button"
               onClick={() => onChangeOverlay(null)}
@@ -284,19 +363,23 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
             </span>
             <div className="relative mt-1.5">
               <select
-                value={selectedBoard?.url ?? ""}
+                value={selectedBoard?.file ?? ""}
                 onChange={(e) => {
-                  const board = manifest?.boards.find((b) => b.url === e.target.value) ?? null;
+                  const board = manifest?.boards.find((b) => b.file === e.target.value) ?? null;
                   setSelectedBoard(board);
                 }}
                 disabled={busy || !manifest}
                 className="h-10 w-full appearance-none rounded-md border border-ash bg-well px-3 pr-9 font-header text-sm text-text outline-none transition-colors focus:border-primary/60 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
               >
                 <option value="" disabled>
-                  {manifest ? t('update.selectBoard') : t('update.loadingManifest')}
+                  {manifest
+                    ? t('update.selectBoard')
+                    : manifestTrust === "pending"
+                      ? t('update.loadingManifest')
+                      : t('update.manifestUnverified')}
                 </option>
                 {manifest?.boards.map((board) => (
-                  <option key={board.url} value={board.url}>
+                  <option key={board.file} value={board.file}>
                     {board.label}
                   </option>
                 ))}
@@ -337,6 +420,15 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
               </div>
               <p className="text-xs leading-relaxed text-dust">{t('update.pairingInstructions')}</p>
             </div>
+          )}
+
+          {/* What the signature does and does not prove: see PQC_PLAN.md, batch 4. */}
+          <p className="font-header text-[11px] leading-relaxed text-graphite">
+            {t('update.signatureScope')}
+          </p>
+
+          {flashSizeWarning && (
+            <p className="font-header text-[11px] leading-relaxed text-dust">{flashSizeWarning}</p>
           )}
 
           {shownError && (

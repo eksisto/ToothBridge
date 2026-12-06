@@ -1,0 +1,18 @@
+# Exact versions for the release job that holds FIRMWARE_SIGNING_KEY
+# (.github/workflows/firmware-release.yml, job `sign`).
+#
+# That job has the release signing key in its environment, so it must not
+# resolve dependencies at install time: a freshly published (or hijacked)
+# release of any of these packages would run its install hooks with the key one
+# step away. Bumping a version here is a deliberate, reviewable change.
+#
+# Verifier-only callers (CI's manifest job, the release job's re-verify step,
+# local use) install tools/firmware-signing-requirements.txt instead: they never
+# see the key, so they can keep taking security fixes automatically.
+#
+# cryptography 50.0.2 needs cffi at import time (the Rust bindings load
+# _cffi_backend), and cffi needs pycparser. Verified with a clean venv install
+# plus an ML-DSA-65 sign/verify round trip.
+cryptography==50.0.2
+cffi==2.1.1
+pycparser==3.12

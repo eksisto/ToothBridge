@@ -398,6 +398,40 @@ K_sess = HKDF-SHA256(salt = salt0 || transcript_hash,
 
 Suite 2 的握手不依赖任何经典公钥：被动录制的流量在 ML-KEM-1024 被破前不可解，身份替换由 ML-DSA-65 签名阻止。它仍不保护「配对时被完全冒充」的场景——发射端只有板子的 HID 承诺值作为带外锚点；如果用户跳过承诺值比对，安全性退化为 TOFU。UI 必须把承诺值比对做成配对流程的必经步骤。
 
+## 发布清单
+
+固件发布资产旁边有两个文件，与 `ToothBridgeFirmware_*.bin` 一起挂在 GitHub Release 上。它们不是 BLE 协议的一部分，但网页/桌面端的更新界面按它们判断资产来源。自己编译的固件不经过这里，用 `idf.py flash` 或 esptool 直接写。
+
+`manifest.json`：
+
+```json
+{
+  "version": 1,
+  "tag": "v3.1.0",
+  "boards": [
+    {
+      "board": "4MB_MBEDTLS_LED48",
+      "file": "ToothBridgeFirmware_4MB_MBEDTLS_LED48.bin",
+      "label": "4MB MBEDTLS LED48",
+      "flashSize": "4MB",
+      "size": 884816,
+      "sha256": "<64 个小写十六进制字符>"
+    }
+  ]
+}
+```
+
+`manifest.json.sig`：`base64(ML-DSA-65 签名)`，单行，无空白。
+
+被签名的字节是清单的规范化形式：键按字典序排列、无空白。两侧各实现一份，`tools/test_firmware_manifest.sh` 逐字节比对，改字段顺序会同时让两边失败。
+
+两个实现要在同一份字节上得出同一结论，因此清单受两条硬性约束：
+
+- 字段值限可打印 ASCII。Python 侧用 `ensure_ascii=True`，会把非 ASCII 字符转义成 `\uXXXX`；`JSON.stringify` 输出原样 UTF-8。两者对同一字符串得到的字节不同，所以任一侧遇到非 ASCII 都直接拒绝，而不是签出一份没人能验的清单。
+- 不接受未知字段。顶层额外字段会被解析器丢弃，丢弃后再算规范化字节就会和签名时的字节不一致；因此除构建期脚本附加的 `signature` 字段外，出现未知字段即拒绝。新增字段要两侧同时改，并同时升 `version`。
+
+校验顺序固定为：解析并校验字段 → 验证签名（对校验后的对象算规范化字节）→ 比对下载文件的长度与 SHA-256。任一步失败就停止，不回退到更旧的清单。`board` 与 `file` 必须一一对应，`file` 必须以 `ToothBridgeFirmware_` 开头且不含路径分隔符。
+
 ## 加密算法参数
 
 - AES-256-GCM，IV 12 字节（每包随机），tag 16 字节，无 AAD。

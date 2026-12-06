@@ -62,7 +62,7 @@ The first connection requires pairing. The device enters pairing mode after a 10
 
 ### ToothBrush desktop client (recommended)
 
-Requirements: Node 20+, a Rust toolchain, Bluetooth, and the Tauri 2 system dependencies for your platform (WebKitGTK and friends on Linux).
+Requirements: Node 22.18+, a Rust toolchain, Bluetooth, and the Tauri 2 system dependencies for your platform (WebKitGTK and friends on Linux).
 
 ```bash
 npm install
@@ -71,7 +71,7 @@ npm run dev          # development window
 npm run build        # Linux deb/rpm packages
 ```
 
-The build fetches the latest `ToothBridgeFirmware_*.bin` release assets so the app can flash firmware over Web Serial. Until a ToothBridge-named release exists, use `npm run dev` or point `web/scripts/fetch-firmware.mjs` at a local build.
+The build fetches the latest `ToothBridgeFirmware_*.bin` release assets so the in-app updater can flash firmware over Web Serial. Release images must pass signature verification: the manifest has to be signed by the key pinned in `web/src/services/firmware/firmwarePublicKey.json`, and the updater lists release images only. Firmware you build yourself is flashed with `idf.py flash` or esptool instead; the device does not verify signatures, so a self-built image boots exactly like a release one. See [docs/WEBAPP.md](docs/WEBAPP.md).
 
 ### Browser UI
 
@@ -103,7 +103,7 @@ Release variants cover 4 MB and 8 MB flash, software crypto or ATECC608B, differ
 - Pairing is out-of-band, so a passive BLE sniffer never sees the long-term identity material. Suite 2 removes static ECDH from new pairings entirely.
 - On ATECC608B hardware, long-term private keys are generated and kept inside the secure element. On software-crypto builds, physical access to the board can expose NVS-stored keys.
 - ToothBrush keeps secrets in the OS keyring. The local script library is optionally encrypted with Argon2id; passwordless mode deliberately does not encrypt local data.
-- Firmware signature verification is not implemented yet. Only flash firmware you built yourself or downloaded from a release you trust.
+- Release manifests are signed with ML-DSA-65, and both the web app and the CLI tools verify them against a built-in public key. A manifest or binary that fails verification is never flashed through the in-app updater. This covers the download path only: the ESP32-S3 ROM verifies RSA-3072, and secure boot and flash encryption are disabled. Firmware you build yourself is flashed with `idf.py flash` or esptool and never passes through this check.
 - The device accepts one BLE client at a time. USB MSC is read-only; files can only be written through the encrypted BLE path.
 
 The full threat model and the post-quantum migration plan are in [docs/PQC_PLAN.md](docs/PQC_PLAN.md) and [PROJECT_SUMMARY.md](PROJECT_SUMMARY.md).

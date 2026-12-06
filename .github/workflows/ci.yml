@@ -20,6 +20,36 @@ jobs:
       - name: Check weak cryptography
         run: python3 tools/check_crypto_policy.py
 
+  firmware-manifest:
+    name: Firmware manifest signing
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # tools/test_firmware_manifest.sh imports the TypeScript verifier
+          # straight into Node, which needs type stripping: Node >= 22.18.
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # ML-DSA-65 signing and verification (PQC_PLAN.md batch 4).
+      - name: Install signing dependencies
+        run: pip install -r tools/firmware-signing-requirements.txt
+      - name: Install web dependencies (noble ML-DSA verifier)
+        run: npm ci
+        working-directory: web
+      # The pinned key ships inside the app: if its recorded fingerprint does
+      # not match the key bytes, every client rejects a genuine release.
+      - name: Check pinned public key
+        run: python tools/firmware_signing_key.py show --public-key web/src/services/firmware/firmwarePublicKey.json
+      # Round trip, tamper detection, and Python-signer vs TypeScript-verifier
+      # canonical byte agreement. Uses a throwaway key, never the release key.
+      - name: Manifest sign and verify
+        run: tools/test_firmware_manifest.sh
+
   handshake-transport:
     name: Handshake transport host tests
     runs-on: ubuntu-latest
@@ -83,7 +113,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # Same floor the build scripts need (web/package.json engines).
+          node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Install dependencies

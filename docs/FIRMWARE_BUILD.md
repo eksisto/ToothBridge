@@ -188,6 +188,66 @@ idf.py -B build_8mb \
 
 这条链针对 octal PSRAM。SuperMini 不要用，PSRAM 模式不匹配（上文「编译方式是怎么回事」一节）。
 
+## 打发布包并签名
+
+Release 里发布的固件是一个 `.bin`：bootloader 在 0x0、分区表在 0x8000、应用在 0x10000。`idf.py build` 分别生成这三部分，再用 esptool 合并成一个文件：
+
+```bash
+python -m esptool --chip esp32s3 merge_bin \
+  -o ToothBridgeFirmware_<变体>.bin \
+  --flash_mode dio --flash_freq 80m --flash_size <4MB|8MB> \
+  0x0     build_<变体>/bootloader/bootloader.bin \
+  0x8000  build_<变体>/partition_table/partition-table.bin \
+  0x10000 build_<变体>/ToothBridge.bin
+```
+
+变体名与 defaults 文件的对应关系见 [FIRMWARE.md](FIRMWARE.md) 的发布产物表。
+
+合并后先检查布局，再签名：
+
+```bash
+python3 tools/check_firmware_layout.py --assets <目录>
+python3 tools/sign_firmware.py sign \
+  --tag <tag> \
+  --private-key <签名私钥文件> \
+  --out-dir <目录> <目录>/ToothBridgeFirmware_*.bin
+python3 tools/sign_firmware.py verify <目录>
+```
+
+两个子命令默认使用 `web/src/services/firmware/firmwarePublicKey.json` 里的公钥。漏掉这个参数不会跳过验证，仍然按仓库里的公钥验。要检查别处的产物时，显式传 `--public-key`。
+
+布局检查核对三件事：0x0 处必须是 ESP 镜像头；0x8000 处必须是分区表，否则说明这是没合并的应用镜像；文件大小必须装得进目标 flash。MSC 变体还会核对其分区表不重叠、不越界。
+
+签名需要 `cryptography >= 50`（ML-DSA-65）。首次使用先生成密钥对：
+
+```bash
+python3 tools/firmware_signing_key.py init \
+  --private-key <仓库外的私钥文件> \
+  --public-key web/src/services/firmware/firmwarePublicKey.json
+```
+
+私钥文件只存 32 字节 seed，权限 600，不要入库，也不要放进 `--out-dir`。公钥文件入库，指纹写进发布说明。私钥一旦丢失就只能换公钥：已发布版本的清单都通不过验证，用户必须更新应用。
+
+正式发布由 `.github/workflows/firmware-release.yml` 完成，分 build、sign、release 三个 job。sign job 从 `FIRMWARE_SIGNING_KEY` secret 读私钥，签完用内置公钥验一遍。release job 在上传前再验一遍。tag 构建前必须先配好这个 secret，否则会在 sign job 失败。
+
+签名工具依赖分两套。`tools/firmware-signing-lock.txt` 给持有私钥的 sign job 用，写死精确版本。`tools/firmware-signing-requirements.txt` 给只做验证的环境用，只写下限版本，能继续收到安全修复。升级 lock 里的版本要单独评审。
+
+签名只保护下载路径。ESP32-S3 的 ROM 只验 RSA-3072，不认识 ML-DSA 签名，所以设备被物理写入恶意 flash 后仍能启动。安全启动与 flash encryption 都没有启用。
+
+## 自己编译的固件不需要签名
+
+上面这套流程只用于发布 Release，不是刷固件的前提。自己编译的镜像有两种写入方式。
+
+第一种用 `idf.py`：
+
+```bash
+idf.py -B build_4mb flash monitor
+```
+
+第二种是上文「不用 idf.py 时」那组 esptool 命令，按 bootloader、分区表、应用三块写入。固件本身不验证签名，自己编译的镜像和 Release 镜像在板子上行为相同。网页端和桌面端的更新界面只列出 Release 里签名验证通过的镜像，不接受本地文件。
+
+合并镜像、自己签名、自己验证的完整命令在上文「打发布包并签名」。需要确认「我发出去的和我刷的是同一份」时用这些命令。只给自己刷机则不需要签名，也不需要密钥。
+
 ## 常见问题
 
 **生成的 `sdkconfig_supermini` 会不会进 git？** 不会。根 `.gitignore` 排除了 `firmware/sdkconfig_*` 和 `firmware/build*/`。要改配置，改 `sdkconfig.defaults.*` 文件后重新构建，不要提交生成的完整配置。

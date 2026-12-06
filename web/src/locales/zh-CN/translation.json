@@ -152,7 +152,14 @@
         "noBoardSelected": "尚未选择板型",
         "errorTitle": "更新失败",
         "pairingInstructions": "按住 ToothBridge 上的 BOOT 按钮不放，同时将它插入 USB 口，即可进入刷写模式。然后点击「连接设备」，在弹出的列表中选择它。",
-        "success": "固件写入完成。拔下 ToothBridge 再重新插上，即可开始使用。"
+        "success": "固件写入完成。拔下 ToothBridge 再重新插上，即可开始使用。",
+        "signatureOk": "签名已验证",
+        "signatureBad": "签名校验失败",
+        "signatureKey": "ML-DSA-65 公钥指纹：{{fingerprint}}",
+        "signatureScope": "刷写前，应用会验证发布清单上的 ML-DSA-65 签名。这能发现下载被替换或文件被篡改。它不保护启动链：ESP32-S3 的 ROM 只验 RSA-3072，flash 内容仍然没有启动时保护。",
+        "manifestUnverified": "固件列表未通过验签",
+        "flashSizeMismatch": "这块板子的 flash 是 {{detected}}，所选镜像是为 {{expected}} 构建的。请选择匹配的板型。",
+        "flashSizeUnknown": "未能读取板子的 flash 容量，因此没有校验所选镜像是否匹配。刷写前请确认板型选择正确。"
     },
     "editor": {
         "editScript": "编辑脚本",
