@@ -27,8 +27,14 @@ endif()
 # REQUIRES (not PRIV_REQUIRES) is required here: MbedTlsCrypto.h and
 # PartitionFlashRegion.h include mbedtls/ and esp_partition/ headers, so the
 # include directories have to propagate to consumers of this component.
+#
+# arduino-esp32 is PRIV_REQUIRES: it is used by KeyStore.cpp (Preferences/NVS)
+# and nothing in this component's public headers includes an Arduino header, so
+# the include path does not need to reach consumers. Keeping it private is what
+# lets KeyStore.h stay platform-neutral for the host tests.
 idf_component_register(
     SRCS ${storage_srcs}
     INCLUDE_DIRS "include"
     REQUIRES mbedtls esp_partition
+    PRIV_REQUIRES arduino-esp32
 )

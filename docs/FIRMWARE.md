@@ -69,10 +69,15 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 | `InternalBackend.h/.cpp` | 把 4 KB 擦除粒度的 flash 呈现为 512 B 扇区；分区必须是 4 KB 的整数倍，否则构造后 `valid()` 为 false、所有 I/O 失败 | 无（底层 `FlashRegion` 可注入） |
 | `MbedTlsCrypto.h/.cpp` | mbedTLS/硬件 AES 的 `XtsCipher` 与 `KeyWrapper` 实现 | mbedTLS |
 | `StorageCryptoSelfTest.h/.cpp` | 启动自检 | mbedTLS |
+| `KeyStore.h/.cpp` | 设备主密钥的读取/生成，目前存 NVS 明文 | Preferences（Arduino）、`esp_random` |
 | `PartitionFlashRegion.h/.cpp` | `FlashRegion` 的 esp_partition 实现 | esp_partition |
 | `CryptoVectors.h` | 由 `tools/storage_vectors.py` 生成的测试向量 | 无 |
 
-除 `MbedTlsCrypto` 和 `PartitionFlashRegion` 外都不依赖 IDF，因此可以在主机上编译。`tools/test_storage.sh` 用 OpenSSL 替换 crypto 后端、用一块假 NOR flash 替换 esp_partition（假 flash 会拒绝未擦除就写入，所以漏擦会直接失败），把同一份源码原生跑一遍（ASan + UBSan）。哪些源文件算“同一份”由 `components/storage/storage_sources.cmake` 定义，固件和主机测试都从它读，所以新增文件只需加一次。
+除 `MbedTlsCrypto`、`StorageCryptoSelfTest` 和 `PartitionFlashRegion` 外，其余源文件都能在主机上跑。`KeyStore` 的逻辑是平台中立的，但它通过 Arduino 的 `Preferences` 读 NVS、用 `esp_fill_random()` 取熵、用 `ESP_LOGx` 打日志，所以主机侧由 `tools/host_tests/stubs/` 顶掉这三个头。`tools/test_storage.sh` 用 OpenSSL 替换 crypto 后端、用一块假 NOR flash 替换 esp_partition（假 flash 会拒绝未擦除就写入，所以漏擦会直接失败）、用内存版 `Preferences` 替换 NVS，把同一份源码原生跑一遍（ASan + UBSan）。哪些源文件算“同一份”由 `components/storage/storage_sources.cmake` 定义，固件和主机测试都从它读，所以新增文件只需加一次。
+
+`KeyStore` 管全局唯一的设备主密钥：卷头的包装密钥由它经 HKDF 派生，主密钥丢了所有卷都解不开。**读失败时不生成新密钥**，只在确认 NVS 为空盘时才生成。“只生成一次”靠一把进程级互斥锁保证，所以并发调同一实例或多个实例都只会得到同一把密钥。调用方用 `KeyStore::instance()`。存储格式和失败码见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md) 5.8。
+
+`KeyStore.cpp` 对 Arduino 的依赖是 `PRIV_REQUIRES`（不是 `REQUIRES`）：`KeyStore.h` 不 include 任何 Arduino 头，所以这个依赖不需要传播给使用方，只有本组件的源文件需要那个 include 路径。
 
 `InternalBackend` 只有一块 4 KB 缓存：写不满一块时数据留在缓存里，读该块也走缓存；块是干净的（已经 flush）或换了块，读就落回 flash，所以 `sync()` 之后的回读是真在验证介质。写放大和擦除次数见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md) 5.7。
 

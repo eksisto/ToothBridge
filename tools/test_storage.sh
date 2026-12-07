@@ -28,8 +28,12 @@ CXXFLAGS=(
   -fno-omit-frame-pointer
   -fno-sanitize-recover=all
   -pthread
+  # KeyStore's RNG hook is compiled out of production images; the host tests
+  # are the only build that defines it.
+  -DSTORAGE_KEYSTORE_TEST_HOOKS
   -I "$ROOT/firmware/components/storage/include"
   -I "$ROOT/tools/host_tests"
+  -I "$ROOT/tools/host_tests/stubs"
 )
 
 if ! echo '#include <openssl/evp.h>' | "$CXX" -E -x c++ - >/dev/null 2>&1; then
@@ -53,7 +57,9 @@ fi
 
 # STORAGE_PORTABLE_SRC is the platform-neutral set. MbedTlsCrypto.cpp and
 # PartitionFlashRegion.cpp need IDF, so the host build substitutes
-# storage_crypto_openssl.cpp and storage_fake_flash.h for them.
+# storage_crypto_openssl.cpp and storage_fake_flash.h for them. KeyStore.cpp
+# includes <Preferences.h>, <esp_log.h> and <esp_random.h>, which
+# tools/host_tests/stubs/ provides in memory.
 STORAGE_SOURCES=(
   "${STORAGE_PORTABLE_SRC[@]}"
   "$ROOT/tools/host_tests/storage_crypto_openssl.cpp"
@@ -73,6 +79,7 @@ run_test() {
     "$BUILD_DIR/$name"
 }
 
+run_test storage_keystore_test "$ROOT/tools/host_tests/storage_keystore_test.cpp"
 run_test storage_header_test "$ROOT/tools/host_tests/storage_header_test.cpp"
 run_test storage_sbd_test "$ROOT/tools/host_tests/storage_sbd_test.cpp"
 run_test storage_internal_backend_test \

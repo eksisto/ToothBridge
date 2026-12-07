@@ -10,6 +10,7 @@
 # separately by each build, because they are replaced by host shims.
 set(STORAGE_PORTABLE_SRC
     src/InternalBackend.cpp
+    src/KeyStore.cpp
     src/SecureBlockDevice.cpp
     src/StorageCrypto.cpp
     src/VolumeHeader.cpp

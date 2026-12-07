@@ -169,7 +169,7 @@ mscSpike / BLE → FatFS → diskio.read/write → SecureBlockDevice
 
 ### 4.2 组件拆分
 
-新增 `firmware/components/storage/`。下表列出本计划涉及的全部文件，前六行已实现，后四行待实现。
+新增 `firmware/components/storage/`。下表列出本计划涉及的全部文件，`StorageManager`、`SdBackend`、`StorageConfig` 待实现。
 
 | 文件 | 职责 | 状态 |
 |---|---|---|
@@ -180,13 +180,13 @@ mscSpike / BLE → FatFS → diskio.read/write → SecureBlockDevice
 | `MbedTlsCrypto.h/.cpp` | mbedTLS / 硬件 AES 实现 | 已实现 |
 | `StorageCryptoSelfTest.h/.cpp` | 开机自检，用同一组向量验证设备侧密码学 | 已实现 |
 | `StorageManager.h/.cpp` | 选卷、挂载/卸载、状态机、格式化、容量、卡检测任务 | 待实现 |
-| `KeyStore.h/.cpp` | 主密钥读取/生成，NVS 与 eFuse 两种实现 | 待实现 |
+| `KeyStore.h/.cpp` | 主密钥读取/生成。当前只有 NVS 明文一种来源，eFuse 变体在阶段 5 | 已实现 |
 | `SdBackend.h/.cpp` | SDMMC host/card 初始化、读扇区、写扇区、卡信息 | 待实现 |
 | `InternalBackend.h/.cpp` | 4 KB 读改写、裸头部读写。底层是可注入的 `FlashRegion` | 已实现 |
 | `PartitionFlashRegion.h/.cpp` | `FlashRegion` 的 esp_partition 实现（仅固件） | 已实现 |
 | `StorageConfig.h` | 从 sdkconfig 读取引脚和选项，编译期校验 | 待实现 |
 
-`BlockDevice`、`StorageCrypto`、`VolumeHeader`、`SecureBlockDevice`、`InternalBackend` 都不依赖 IDF，可以在主机上编译测试。`tools/test_storage.sh` 用 OpenSSL 与一块假 NOR flash 实现同一组接口，把同一份核心源码原生跑一遍。只有 `MbedTlsCrypto` 与 `PartitionFlashRegion` 是设备专用。
+`BlockDevice`、`StorageCrypto`、`VolumeHeader`、`SecureBlockDevice`、`InternalBackend` 都不依赖 IDF，可以在主机上编译测试。`KeyStore` 的逻辑也是平台中立的，但它经 Arduino 的 `Preferences` 读 NVS、用 `esp_fill_random()` 取熵、用 `ESP_LOGx` 打日志，所以主机侧靠 `tools/host_tests/stubs/` 里的内存实现顶掉这三个头，跑的是同一份 `KeyStore.cpp`。`tools/test_storage.sh` 用 OpenSSL、一块假 NOR flash 和内存版 `Preferences` 实现同一组接口，把同一份核心源码原生跑一遍。只有 `MbedTlsCrypto`、`PartitionFlashRegion` 与 `StorageCryptoSelfTest` 是设备专用（无主机替代）。
 
 `mscSpike` 保留：
 
@@ -482,6 +482,33 @@ AES-XTS 只提供机密性，不提供数据认证。攻击者可以：
 2. `CONFIG_TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC=y`，直接 `esp_hmac_calculate()` 派生 KEK，NVS 里不存主密钥。
 
 主密钥和卷密钥都用 `esp_fill_random()` 生成。`hkdf_salt` 每卷生成一次，之后固定。GCM nonce 不随机生成，由 `seq` 派生（见 5.3），由结构保证不复用。
+
+**已实现的 KeyStore 行为**（`components/storage/src/KeyStore.cpp`，主机测试 `tools/host_tests/storage_keystore_test.cpp`）：
+
+| 场景 | 结果 |
+|---|---|
+| 首次启动，NVS 里没有命名空间 | 生成 32 B 主密钥，写入 `storage/masterkey`，读回比对通过后才返回 |
+| 已有主密钥 | 从 NVS 读出，之后由实例缓存，不再访问 NVS |
+| NVS 打不开 | 返回 `kReadFailed`，不生成、不覆盖，也不交出密钥 |
+| 条目存在但长度不对，或 magic/version 不匹配 | 返回 `kReadFailed` / `kCorrupt`，不覆盖 |
+| 写入失败或读回不一致 | 返回 `kWriteFailed`，不交出只在内存里的密钥 |
+| NVS 分区只读（命名空间已存在） | 返回 `kWriteFailed`，不交出密钥 |
+| RNG 返回全 0 | 返回 `kNoEntropy`，不落盘 |
+| 调用方传空指针 | 返回 `kInvalidArgument`，不访问 NVS |
+
+存储格式：`"TBMK"` + 2 B 版本 + 2 B 密钥长度 + 32 B 密钥，共 40 B。magic 和版本防止把别的工具或未来格式写的条目当成密钥。NVS 自带校验，没有再做一层校验和。
+
+有两种情况在 NVS 里长得一样：命名空间不存在（首次启动）和 NVS 整个打不开。`nvs_open(NVS_READONLY)` 对两者都返回 `NOT_FOUND`。`ensureMasterKey()` 用一次写入模式打开来区分：能创建命名空间说明是真正的空盘，可以生成；仍然失败则报错。这次探测本身会写一条命名空间记录（NVS 在创建命名空间时落盘），但绝不写密钥：只有探测成功返回 `kNoKey` 之后 `generateLocked()` 才会写，所以“读失败”不会变成“换一把新密钥”。
+
+`KeyStore` 因此只提供 `ensureMasterKey()`，没有“只在已存在时读取”的入口。这种入口无法区分上面两种情况，调用方拿到歧义的答案没有安全动作可做，只会在错误分支里生成新密钥。
+
+**锁和「只生成一次」的关系。** 读取-生成-缓存整个过程在一把**进程级**互斥锁内完成（`KeyStore::mutex()`，不是对象成员），所以并发场景分两种都只生成一把密钥：两个任务同时调同一实例，以及两个不同实例各自发现 NVS 为空。后一种用每对象一把锁也能通过「同一实例并发」的测试，但会真的生成两把密钥、后写的覆盖先写的，于是先返回的那个调用方拿到的是重启后就不存在的密钥。
+
+`testTwoInstancesGenerateOnce` 钉住这一条，而且是确定性的：它装一个“等第二个生成者”的 RNG 填充器，生成时最多等 150 ms。正确实现串行化生成，第二个调用者永远进不来，等到超时；把锁改回成员变量则每轮都会让两个调用者同时进生成、记下两次调用并失败。无需依赖调度器偶尔撞上那条毫秒级窗口。
+
+随机源的测试钩子 `setRandomFillerForTest()` 只在定义了 `STORAGE_KEYSTORE_TEST_HOOKS` 时编译（只有 `tools/test_storage.sh` 定义），生产镜像里没有这个开关。
+
+`StorageManager` 接进来时只用 `KeyStore::instance()`：另建实例不会出错，但会多一次 NVS 读、多一份主密钥副本，而且 `generated()` 只在真正生成密钥的那个实例上为真。
 
 两种方案都会烧 eFuse，必须提供 provisioning 文档和恢复说明。eFuse key 丢失等于所有加密卷永久不可读。
 
@@ -850,14 +877,14 @@ storage,  data, fat,     0x210000, 0x3F0000,
 | 扇区 XTS、tweak 构造、范围检查 | `src/SecureBlockDevice.cpp` | `tools/host_tests/storage_sbd_test.cpp` |
 | 参考向量（Python `cryptography`，按本文 5.2/5.3 独立实现） | `tools/storage_vectors.py` → `CryptoVectors.h` | `tools/test_storage.sh` 检查生成结果未漂移 |
 | mbedTLS / 硬件 AES 路径 | `src/MbedTlsCrypto.cpp` | 设备开机自检打印 `storage crypto self-test: pass` |
+| 设备主密钥读取/生成（NVS 明文） | `src/KeyStore.cpp` | `tools/host_tests/storage_keystore_test.cpp` |
 
-三者用同一份 `CryptoVectors.h`：主机侧用 OpenSSL 跑固件源码，设备侧用 mbedTLS 跑同一组向量，向量本身由 Python 独立实现生成。任一处偏离本文的布局都会失败。测试命令 `tools/test_storage.sh`，已接入 CI。
+头部、XTS 和密钥包装三方用同一份 `CryptoVectors.h`：主机侧用 OpenSSL 跑固件源码，设备侧用 mbedTLS 跑同一组向量，向量本身由 Python 独立实现生成。任一处偏离本文的布局都会失败。测试命令 `tools/test_storage.sh`，已接入 CI。
 
-**未完成**，需要真实 flash 分区才能验收：`KeyStore`、`StorageManager`，以及把 `mscSpike` 的 diskio 和 MSC 读路径接上去。
+**未完成**，需要真实 flash 分区才能验收：`StorageManager`，以及把 `mscSpike` 的 diskio 和 MSC 读路径接上去。`KeyStore` 的代码和主机测试已经完成，"首次启动只生成一次"要等它被 `StorageManager` 调用之后才能在板上确认。
 
 剩余步骤：
 
-- 实现 `KeyStore`：NVS 主密钥读取/生成。
 - 实现 `StorageManager` 骨架：选卷、挂载、容量。
 - 把 `mscSpike` 的 diskio、容量、MSC 读路径改为调用 `StorageManager`。
 - 内部卷首次启动生成头部并格式化，保留测试文件。
