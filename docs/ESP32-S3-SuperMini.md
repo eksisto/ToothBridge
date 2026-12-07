@@ -37,6 +37,8 @@ WS2812 RGB LED 的 DIN 接 GP48。
 
 类别：**安全** = 无启动/系统角色（18 个），优先选用；**注意** = 承担 UART/JTAG/FSPI/strapping 角色（17 个），占用前看说明。
 
+引脚方向、上下拉和 strapping 说明的来源是《ESP32-S3 Series Datasheet》的 Strapping Pins 一节和附录里的引脚定义表；板上实际引出的位置以丝印为准。改这一列前先对一遍数据手册，不要凭开发板厂商的引脚图推断——厂商图会把 strapping 脚标成"仅输入"之类的错。
+
 | 引脚 | GPIO | 类别 | ADC | 说明 |
 |:---:|:---|:---|:---|:---|
 | 1 | 5V | 电源 | — | 5V 输入 |
@@ -74,7 +76,7 @@ WS2812 RGB LED 的 DIN 接 GP48。
 | 33 | GP41 | 注意 | — | JTAG TDI（MTDI） |
 | 34 | GP45 | 注意 | — | strapping：复位时选择 flash/PSRAM 电压（3.3V / 1.8V） |
 | 35 | GP42 | 注意 | — | JTAG TMS（MTMS）；焊盘在背面，序号位于 GP45 与 GP46 之间 |
-| 36 | GP46 | 注意 | — | strapping：与 GPIO0 共同决定启动模式；仅输入（无输出驱动），建议保留 |
+| 36 | GP46 | 注意 | — | strapping：与 GPIO0 共同决定启动模式；I/O，内部弱下拉；建议保留 |
 | 37 | GP47 | 注意 | — | 普通 GPIO（仅 1.8V octal 存储型号才用作差分时钟） |
 | 38 | GP48 | 注意 | — | 红色 LED 与 WS2812 DIN 共用此脚 |
 
