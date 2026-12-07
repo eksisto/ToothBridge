@@ -22,6 +22,8 @@
 #include "diskio.h"
 #include "diskio_impl.h"
 
+#include "storage/StorageCryptoSelfTest.h"
+
 #include "tusb.h"
 
 static const char* TAG = "MSC_SPIKE";
@@ -604,6 +606,26 @@ done:
 
 void mscSpikeInit()
 {
+  // Check the XTS / HKDF / GCM wiring against the vectors committed in
+  // storage/CryptoVectors.h before any volume exists. Takes milliseconds and
+  // needs no storage medium.
+  //
+  // This is a gate, not a log line: if the crypto path disagrees with the
+  // reference vectors then every sector this firmware writes is suspect, and
+  // mounting or formatting a volume would corrupt it further. Staying not-ready
+  // keeps the USB volume absent, so the host sees "no storage" instead of a
+  // corrupt FAT.
+  {
+    char err[96] = {};
+    if (!storage::runCryptoSelfTest(err, sizeof(err))) {
+      ESP_LOGE(TAG, "storage crypto self-test FAILED: %s", err);
+      ESP_LOGE(TAG, "storage disabled; not mounting or formatting any volume");
+      s_ready = false;
+      return;
+    }
+    ESP_LOGI(TAG, "storage crypto self-test: pass");
+  }
+
   ESP_LOGI(TAG, "PSRAM total=%u free=%u",
            (unsigned)heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));

@@ -15,6 +15,7 @@ if(CONFIG_TOOTHPASTE_MSC_SPIKE)
     set(storage_srcs
         ${STORAGE_PORTABLE_SRC}
         "${CMAKE_CURRENT_LIST_DIR}/src/MbedTlsCrypto.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/src/StorageCryptoSelfTest.cpp"
     )
 else()
     set(storage_srcs "")
