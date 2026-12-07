@@ -258,7 +258,7 @@ def main(argv: list[str]) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sign = sub.add_parser("sign", help="write manifest.json and manifest.json.sig")
-    sign.add_argument("--tag", required=True, help="release tag, e.g. v3.1.0")
+    sign.add_argument("--tag", required=True, help="release tag, e.g. fw-v3.1.0")
     sign.add_argument("--private-key", required=True, type=Path,
                       help="signing key JSON (CI secret MATERIAL); never commit it")
     sign.add_argument("--public-key", type=Path, default=DEFAULT_PUBLIC_KEY,

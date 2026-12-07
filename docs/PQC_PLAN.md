@@ -389,7 +389,7 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 
 刷机侧：
 
-- `web/scripts/fetch-firmware.mjs` 在构建期取最新 Release，先验 `manifest.json` 的签名，再逐个下载二进制并比对 SHA-256。签名或哈希不通过就整轮失败，**不**回退到旧清单：回退会让被篡改的发布源更容易绕过检查。离线开发用 `FIRMWARE_SOURCE_DIR=<dir>` 读本地目录，走同一套校验；校验用内置公钥，所以本地目录里的清单也得由对应私钥签，没有发布私钥的贡献者要换成自己的密钥对（[WEBAPP.md](WEBAPP.md)「用自己的密钥离线联调」）。
+- `web/scripts/fetch-firmware.mjs` 在构建期取最新的 `fw-v*` Release，先验 `manifest.json` 的签名，再逐个下载二进制并比对 SHA-256。签名或哈希不通过就整轮失败，**不**回退到旧清单：回退会让被篡改的发布源更容易绕过检查。离线开发用 `FIRMWARE_SOURCE_DIR=<dir>` 读本地目录，走同一套校验；校验用内置公钥，所以本地目录里的清单也得由对应私钥签，没有发布私钥的贡献者要换成自己的密钥对（[WEBAPP.md](WEBAPP.md)「用自己的密钥离线联调」）。
 - `UpdateOverlay` 在加载时再验一次签名（`/firmware/manifest.json` 里带 `signature` 字段），刷写前对下载到的字节再验一次哈希。签名验证不通过时板型列表为空，无法选中任何镜像。
 - `UpdateOverlay` 另有一个「本地固件文件」来源，给自建固件用。它和 Release 镜像只能选一个，不共享状态，写入后清空选择，所以不会留下「关了校验忘了开」的状态。本地文件没有签名可验，只做结构检查（`src/services/firmware/image.ts`：镜像头、分区表魔数、头部声明的 flash 容量、文件大小），Release 镜像的验证强度不变。
 - 刷写前读一次 flash 容量，与所选镜像声明的 `flashSize` 比对（`matchesDetectedFlashSize()`：esptool-js 的 `getFlashSize()` 返回的是 KB，清单里存的是 `"4MB"` 这类字符串），不一致就断开并拒绝写入；读不到容量时在 UI 上明示「未校验板型」，不当作匹配。合并镜像带 `--flash_size`，选错板型不会报错，只会写坏分区表。
@@ -398,6 +398,7 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 发布工作流：
 
 - `.github/workflows/firmware-release.yml` 拆成 build、sign、release 三个 job。build 产出各变体的合并镜像。sign 在 tag 构建时用 secret 里的私钥签名，再用内置公钥验一遍，打印指纹。release 在上传前再验一次。
+- 固件发布由 `fw-v*` tag 触发，桌面发布由 `app-v*` tag 触发。二者不再共用一个 `v*` 前缀：共用一个前缀时两个工作流会为同一个 tag 同时创建或更新同一个 Release，后写入的那一边会拿到 422 already_exists 失败。`fetch-firmware.mjs` 也不再读 `releases/latest`，改为取最新的 `fw-v*` Release。拆分前发的 `v*` Release 不再被认得，下一次固件发布用 `fw-v*` 打就重新接上。
 - 签名工具依赖分两套：持有私钥的 sign job 读 `tools/firmware-signing-lock.txt` 的精确版本（含 `cffi`/`pycparser`，cryptography 导入时需要）；只做验证的环境读 `tools/firmware-signing-requirements.txt` 的下限版本，能继续收到安全修复。
 - 变体列表补上 `4MB_MBEDTLS_LED48_MSC`（SuperMini 的 MSC 变体）。此前只发布用单个 defaults 文件的四个变体，SuperMini 只能手工编译。
 - `tools/check_firmware_layout.py` 在签名前检查合并镜像：0x0 处是 ESP 镜像头、0x8000 处是分区表（防止把未合并的 app 镜像发出去）、大小不超过所在 flash、MSC 变体的分区表不越界且不重叠。

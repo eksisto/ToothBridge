@@ -41,7 +41,7 @@ fingerprint="$("$PYTHON" -c "import json,sys;print(json.load(open(sys.argv[1]))[
 
 sign() {
   "$PYTHON" "$ROOT/tools/sign_firmware.py" sign \
-    --tag v0.0.1-test \
+    --tag fw-v0.0.1-test \
     --private-key "$BUILD_DIR/key.json" \
     --public-key "$BUILD_DIR/public.json" \
     --out-dir "$BUILD_DIR/release" \
@@ -67,7 +67,7 @@ echo "PASS sign/verify round trip"
 import json, sys
 doc = json.load(open(sys.argv[1]))
 assert doc["version"] == 1, doc["version"]
-assert doc["tag"] == "v0.0.1-test", doc["tag"]
+assert doc["tag"] == "fw-v0.0.1-test", doc["tag"]
 files = {b["file"]: b for b in doc["boards"]}
 assert files["ToothBridgeFirmware_4MB_MBEDTLS_LED48.bin"]["flashSize"] == "4MB"
 assert files["ToothBridgeFirmware_8MB_MBEDTLS.bin"]["flashSize"] == "8MB"

@@ -31,7 +31,7 @@ Release 产物（`ToothBridgeFirmware_*.bin`）与变体文件的对应关系：
 | `4MB_MBEDTLS_LED48` | `sdkconfig.defaults` + `sdkconfig.defaults.4mb_mbedtls_led48` |
 | `4MB_MBEDTLS_LED48_MSC` | `sdkconfig.defaults` + `sdkconfig.defaults.4mb_mbedtls_led48` + `sdkconfig.defaults.4mb_mbedtls_led48_msc` |
 
-发布由 `.github/workflows/firmware-release.yml` 完成。工作流先把每个变体的三部分合并成一个镜像，用 `tools/check_firmware_layout.py` 检查布局，再用 ML-DSA-65 对 `manifest.json` 签名（`tools/sign_firmware.py`）。网页端和桌面端的更新界面只列出签名验证通过的镜像，见 [PROTOCOL.md](PROTOCOL.md)「发布清单」。自己编译的固件不经过这些检查，用 `idf.py flash`、esptool 或更新界面的「本地固件文件」入口写入，见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)「自己编译的固件不需要签名」。
+发布由 `.github/workflows/firmware-release.yml` 完成，由 `fw-v*` tag 触发。工作流先把每个变体的三部分合并成一个镜像，用 `tools/check_firmware_layout.py` 检查布局，再用 ML-DSA-65 对 `manifest.json` 签名（`tools/sign_firmware.py`）。网页端和桌面端的更新界面只列出签名验证通过的镜像，见 [PROTOCOL.md](PROTOCOL.md)「发布清单」。自己编译的固件不经过这些检查，用 `idf.py flash`、esptool 或更新界面的「本地固件文件」入口写入，见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)「自己编译的固件不需要签名」。
 
 构建命令（以 4 MB LED48 变体为例）：
 

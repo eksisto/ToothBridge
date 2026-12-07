@@ -407,7 +407,7 @@ Suite 2 的握手不依赖任何经典公钥：被动录制的流量在 ML-KEM-1
 ```json
 {
   "version": 1,
-  "tag": "v3.1.0",
+  "tag": "fw-v3.1.0",
   "boards": [
     {
       "board": "4MB_MBEDTLS_LED48",

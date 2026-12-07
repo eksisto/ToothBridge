@@ -1,9 +1,15 @@
 // Build-time firmware download (PQC_PLAN.md batch 4).
 //
-// Fetches the latest GitHub release, verifies the ML-DSA-65 signature over its
-// manifest.json with the pinned public key, downloads every listed binary and
-// checks each SHA-256 against the signed manifest. Nothing is written to disk
-// until the signature and every hash have passed.
+// Fetches the newest firmware release, verifies the ML-DSA-65 signature over
+// its manifest.json with the pinned public key, downloads every listed binary
+// and checks each SHA-256 against the signed manifest. Nothing is written to
+// disk until the signature and every hash have passed.
+//
+// "Newest firmware release" means the newest release tagged fw-v*, not the
+// newest release in the repository: desktop releases are tagged app-v* and do
+// not carry a manifest, so `releases/latest` would either point at the app
+// release or, with a shared tag prefix, at whichever of the two happened to be
+// published last.
 //
 // Output layout (public/firmware/):
 //
@@ -39,8 +45,15 @@ import {
     verifyBinary,
     verifyManifestSignature,
 } from "../src/services/firmware/manifest.ts";
+import {
+    FIRMWARE_TAG_PREFIX,
+    pickFirmwareRelease,
+} from "../src/services/firmware/releases.ts";
 
 const REPO = "eksisto/ToothBridge";
+const API = `https://api.github.com/repos/${REPO}`;
+const RELEASES_PER_PAGE = 100;
+const MAX_RELEASE_PAGES = 5;
 
 const firmwareDir = join(dirname(fileURLToPath(import.meta.url)), "..", "public", "firmware");
 const manifestPath = join(firmwareDir, MANIFEST_FILE);
@@ -141,7 +154,7 @@ async function readLocalRelease(dir) {
 }
 
 async function readGitHubRelease() {
-    const release = JSON.parse(await fetchText(`https://api.github.com/repos/${REPO}/releases/latest`));
+    const release = await findNewestFirmwareRelease();
     const tag = release.tag_name;
     const manifestText = await readReleaseFile(release, tag, MANIFEST_FILE);
     const signatureText = await readReleaseFile(release, tag, SIGNATURE_FILE);
@@ -153,6 +166,24 @@ async function readGitHubRelease() {
         return fetchBytes(asset.browser_download_url);
     };
     return { tag, manifestText, signatureText, binaryFor };
+}
+
+// Pages newest first, so the first firmware release encountered is the newest.
+// Without a match on a page, keep walking until the list runs out.
+async function findNewestFirmwareRelease() {
+    for (let page = 1; page <= MAX_RELEASE_PAGES; page++) {
+        const url = `${API}/releases?per_page=${RELEASES_PER_PAGE}&page=${page}`;
+        const releases = JSON.parse(await fetchText(url));
+        if (!Array.isArray(releases)) {
+            throw new Error(`${url} did not return a release list`);
+        }
+        const firmware = pickFirmwareRelease(releases);
+        if (firmware) return firmware;
+        if (releases.length < RELEASES_PER_PAGE) break;
+    }
+    throw new VerificationError(
+        `No ${FIRMWARE_TAG_PREFIX}* release found; refusing to fall back to a release without a signed manifest`,
+    );
 }
 
 main().catch(async (err) => {

@@ -4,6 +4,11 @@ name: Build and Release Firmware
 # with ML-DSA-65 and publishes the binaries together with manifest.json and
 # manifest.json.sig (PQC_PLAN.md batch 4).
 #
+# Trigger: firmware tags only (fw-v*), never the app's (app-v*). The two
+# workflows publish different releases; sharing one tag prefix made them race on
+# the same release object, so one of them failed with 422 already_exists
+# depending on which finished last. See desktop-release.yml for the app side.
+#
 # Trust boundary: the signature protects the download path. It does not make
 # the boot chain quantum-safe, because the ESP32-S3 ROM verifies RSA-3072 only.
 # The web app and tools/sign_firmware.py verify the manifest against the public
@@ -17,7 +22,7 @@ name: Build and Release Firmware
 on:
   push:
     tags:
-      - 'v*'
+      - 'fw-v*'
   workflow_dispatch:
 
 jobs:
@@ -90,7 +95,7 @@ jobs:
     runs-on: ubuntu-latest
     # Only tagged builds are published, so only they get signed. A manually
     # dispatched run still produces build artifacts for inspection.
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/fw-v')
 
     steps:
       - name: Checkout repository
@@ -161,7 +166,7 @@ jobs:
     name: Create GitHub Release
     needs: sign
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/fw-v')
     permissions:
       contents: write
 

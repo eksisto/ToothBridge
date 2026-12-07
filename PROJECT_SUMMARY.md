@@ -52,7 +52,7 @@ ESP32-S3 固件（接收端）：解密，按包类型分发
 
 | 命令 | 作用 |
 |---|---|
-| `npm run dev` | 启动开发服务器（0.0.0.0:1420，端口与 `src-tauri/tauri.conf.json` 的 `devUrl` 绑定）。前置脚本先从 GitHub Release 拉取固件二进制 |
+| `npm run dev` | 启动开发服务器（0.0.0.0:1420，端口与 `src-tauri/tauri.conf.json` 的 `devUrl` 绑定）。前置脚本先从最新的 `fw-v*` GitHub Release 拉取固件二进制 |
 | `npm run build` | 生产构建，产物在 `dist/`（同样先拉固件；Tauri 打包时自动调用） |
 | `npm run typecheck` | TypeScript 类型检查（两个 tsconfig 各跑一次） |
 | `npm test` | vitest 单测（协议解包、版本门控） |
@@ -124,6 +124,6 @@ python3 tools/ble_probe.py
 
 ## CI
 
-- `firmware-release.yml`：tag 推送时构建五个固件变体，把每个变体的三部分合并成一个镜像，检查布局，用 ML-DSA-65 对 `manifest.json` 签名，然后发布 Release。`web/scripts/fetch-firmware.mjs` 从该 Release 拉取并验证签名。
-- `desktop-release.yml`：tag 推送时构建 ToothBrush（deb / rpm）并发布 Release。
+- `firmware-release.yml`：`fw-v*` tag 推送时构建五个固件变体，把每个变体的三部分合并成一个镜像，检查布局，用 ML-DSA-65 对 `manifest.json` 签名，然后发布 Release。`web/scripts/fetch-firmware.mjs` 从最新的 `fw-v*` Release 拉取并验证签名。
+- `desktop-release.yml`：`app-v*` tag 推送时构建 ToothBrush（deb / rpm）并发布 Release。
 - `ci.yml`：密码策略检查、握手与 PQC 主机测试、Python 探针自检、网页类型检查与单测、发布清单签名往返与篡改检测（`tools/test_firmware_manifest.sh`）。

@@ -228,7 +228,7 @@ python3 tools/firmware_signing_key.py init \
 
 私钥文件只存 32 字节 seed，权限 600，不要入库，也不要放进 `--out-dir`。公钥文件入库，指纹写进发布说明。私钥一旦丢失就只能换公钥：已发布版本的清单都通不过验证，用户必须更新应用。
 
-正式发布由 `.github/workflows/firmware-release.yml` 完成，分 build、sign、release 三个 job。sign job 从 `FIRMWARE_SIGNING_KEY` secret 读私钥，签完用内置公钥验一遍。release job 在上传前再验一遍。tag 构建前必须先配好这个 secret，否则会在 sign job 失败。
+正式发布由 `.github/workflows/firmware-release.yml` 完成，由 `fw-v*` tag 触发，分 build、sign、release 三个 job。sign job 从 `FIRMWARE_SIGNING_KEY` secret 读私钥，签完用内置公钥验一遍。release job 在上传前再验一遍。tag 构建前必须先配好这个 secret，否则会在 sign job 失败。`fw-v` 前缀与桌面端的 `app-v` 分开，两个 workflow 各自创建自己的 Release，不会抢同一个 Release 对象。
 
 签名工具依赖分两套。`tools/firmware-signing-lock.txt` 给持有私钥的 sign job 用，写死精确版本。`tools/firmware-signing-requirements.txt` 给只做验证的环境用，只写下限版本，能继续收到安全修复。升级 lock 里的版本要单独评审。
 

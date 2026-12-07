@@ -29,7 +29,7 @@
 
 `predev` 和 `prebuild` 先执行 `npm run fetch-firmware`（`scripts/fetch-firmware.mjs`）：
 
-1. 取 GitHub Release（`eksisto/ToothBridge`）的 `manifest.json` 与 `manifest.json.sig`，用内置的 ML-DSA-65 公钥验证签名。签名不通过直接失败。
+1. 取最新的固件 Release（`eksisto/ToothBridge`）的 `manifest.json` 与 `manifest.json.sig`，用内置的 ML-DSA-65 公钥验证签名。签名不通过直接失败。“最新固件 Release”指 tag 以 `fw-v` 开头的那个。
 2. 逐个下载清单里的 `ToothBridgeFirmware_*.bin`，比对长度与 SHA-256。任一项不符即失败。
 3. 通过后把二进制写到 `public/firmware/<tag>/`，把清单加 `signature` 字段写成 `public/firmware/manifest.json`。
 
@@ -37,9 +37,11 @@ UpdateOverlay 加载时用同一套逻辑再验一次签名，刷写前对下载
 
 之所以在构建期做：Release 下载域名没有 CORS 头，浏览器拿不到文件内容。tag 在文件路径里，保证 PWA 运行时缓存不会用旧版本二进制冒充新版本。清单与二进制不预缓存（`vite.config.ts` 的 `globIgnores: ['firmware/**']`），否则应用更新后会拿到旧签名清单。
 
+清单与二进制在构建时打进应用包，所以**每个 app 版本只提供它构建时最新的那个 `fw-v*` Release 的固件**。要让用户通过应用内通道拿到新固件，必须重建并发布 app，只发固件不够。手动烧录不受这个限制：`idf.py flash`、esptool 和「本地固件文件」都不读这份清单。
+
 签名只保护下载路径：ESP32-S3 的 ROM 只验 RSA-3072，设备被物理改写 flash 后仍能启动。UI 和发布说明都不把这件事说成启动保护。
 
-失败行为：签名或哈希不通过时整轮失败，不回退到旧清单。`GITHUB_TOKEN` 可避免匿名限流（60 次/小时）。其他错误（断网、限流、API 变更）在 CI（设置了 `CI` 环境变量）中直接导致构建失败；本地运行时若已有 `public/firmware/manifest.json` 则保留并警告，否则失败——离线开发要求至少成功拉取过一次。`public/firmware/` 已 gitignore。
+失败行为：签名或哈希不通过时整轮失败，不回退到旧清单。`GITHUB_TOKEN` 可避免匿名限流（60 次/小时）。其他错误（断网、限流、API 变更）在 CI（设置了 `CI` 环境变量）中直接导致构建失败；本地运行时若已有 `public/firmware/manifest.json` 则保留并警告，否则失败——离线开发要求至少成功拉取过一次。找不到任何 `fw-v*` Release 属于校验类错误，一律退出码 1，不会退到 `app-v*` 或 `v*` Release 上。`public/firmware/` 已 gitignore。
 
 发布侧用 `tools/sign_firmware.py` 签名与验证，密钥用 `tools/firmware_signing_key.py` 生成。公钥固定在 `src/services/firmware/firmwarePublicKey.json`，指纹随发布说明公布。
 

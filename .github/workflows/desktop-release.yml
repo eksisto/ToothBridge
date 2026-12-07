@@ -1,9 +1,19 @@
 name: Build and Release ToothBrush
 
+# Trigger: app tags only (app-v*). Firmware releases use fw-v* and are built by
+# firmware-release.yml.
+#
+# The two prefixes are separate on purpose. With one shared `v*` prefix both
+# workflows ran for the same tag and both created or updated the same GitHub
+# release, so whichever lost the race failed with 422 already_exists. Separate
+# prefixes give each workflow its own release object.
+#
+# The bundle embeds the newest published firmware release (web/scripts/
+# fetch-firmware.mjs), so a firmware release has to exist before this runs.
 on:
   push:
     tags:
-      - 'v*'
+      - 'app-v*'
 
 permissions:
   contents: write
