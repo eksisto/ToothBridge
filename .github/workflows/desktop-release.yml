@@ -25,9 +25,9 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           # beforeBuildCommand runs web/'s build, whose fetch-firmware step
           # imports the TypeScript verifier: needs Node >= 22.18.
@@ -52,10 +52,13 @@ jobs:
 
       # Runs `tauri build`: beforeBuildCommand builds web/ (fetch-firmware +
       # vite build), then bundles deb/rpm and attaches them to the release.
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
+          # Bundles also go to the run as workflow artifacts, so a release
+          # problem never costs a rebuild.
+          uploadWorkflowArtifacts: true
           tagName: ${{ github.ref_name }}
           releaseName: 'ToothBrush ${{ github.ref_name }}'
           releaseBody: 'ToothBridge 桌面客户端 ToothBrush 的 Linux 安装包（deb / rpm）。'

@@ -55,7 +55,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -84,7 +84,7 @@ jobs:
             0x10000 firmware/build/ToothBridge.bin
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ToothBridgeFirmware_${{ matrix.config }}
           path: ToothBridgeFirmware_${{ matrix.config }}.bin
@@ -99,15 +99,15 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download all firmware artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           merge-multiple: true
           path: release-artifacts
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -154,7 +154,7 @@ jobs:
             --public-key web/src/services/firmware/firmwarePublicKey.json
 
       - name: Upload signed release
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: signed-release
           path: |
@@ -172,10 +172,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download signed release
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: signed-release
           path: release-artifacts
@@ -183,7 +183,7 @@ jobs:
       # Re-verify the bytes that are about to be uploaded. Anything that changed
       # between the signing job and here (or a broken download-artifact) stops
       # the release instead of publishing a manifest that does not match.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -201,7 +201,7 @@ jobs:
           echo "value=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Create release with firmware binaries
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             release-artifacts/*.bin
