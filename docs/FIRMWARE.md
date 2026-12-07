@@ -52,8 +52,38 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 |---|---|
 | `TOOTHPASTE_SOFTWARE_CRYPTO` | y：ECDH 全部在软件（mbedTLS PSA）完成。n：私钥操作走 ATECC608B，需链接 esp-cryptoauthlib |
 | `TOOTHPASTE_RGB_LED_PIN` | WS2812 数据线 GPIO，默认 12 |
+| `TOOTHPASTE_MSC_SPIKE` | 暴露只读 USB MSC 卷。同时 `select MBEDTLS_HKDF_C`，因为 `storage` 组件用 HKDF-SHA256 派生卷密钥的包装密钥 |
 
 选项启用时，构建系统给 `SecureSession` 组件定义 `USE_SOFTWARE_CRYPTO` 宏。`rgbRMT` 组件从选项读取引脚号。两条路径的代码差异见 [ARCHITECTURE.md](ARCHITECTURE.md)「双加密路径」。
+
+## 存储加密层
+
+`components/storage` 是存储加密的核心，目前包含卷密钥包装、A/B 卷头和 XTS 扇区块设备。设计与验收标准见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md)。
+
+| 文件 | 作用 | IDF 依赖 |
+|---|---|---|
+| `BlockDevice.h` | 密文块设备接口（`read` / `write` / `sync` / `sectorCount`） | 无 |
+| `StorageCrypto.h` | `XtsCipher`、`KeyWrapper` 接口与密钥长度常量 | 无 |
+| `VolumeHeader.h/.cpp` | 卷头序列化、A/B 双副本、seq 选择、掉电恢复 | 无 |
+| `SecureBlockDevice.h/.cpp` | 扇区 XTS 加解密、tweak 构造、范围检查 | 无 |
+| `MbedTlsCrypto.h/.cpp` | mbedTLS/硬件 AES 的 `XtsCipher` 与 `KeyWrapper` 实现 | mbedTLS |
+| `StorageCryptoSelfTest.h/.cpp` | 启动自检 | mbedTLS |
+| `CryptoVectors.h` | 由 `tools/storage_vectors.py` 生成的测试向量 | 无 |
+
+除 `MbedTlsCrypto` 外都不依赖 IDF，因此可以在主机上编译。`tools/test_storage.sh` 用 OpenSSL 替换 crypto 后端，把同一份源码原生跑一遍（ASan + UBSan）。哪些源文件算“同一份”由 `components/storage/storage_sources.cmake` 定义，固件和主机测试都从它读，所以新增文件只需加一次。
+
+`mscSpikeInit()` 在开机时对同一组向量跑一遍 mbedTLS 路径。**自检失败是硬门禁：** 密码学路径与向量不一致时，固件不会挂载或格式化任何卷，USB 卷也不会出现——打印 `storage disabled; not mounting or formatting any volume` 后直接返回。日志里的成功行是 `storage crypto self-test: pass`。
+
+**改密码学参数时要一起改。** tweak 构造、AAD 的范围、HKDF 的 info 字符串、字段偏移，任何一处改动都会让已格式化的卷无法解开，同时必须重新生成测试向量：
+
+```bash
+python3 tools/storage_vectors.py --write   # 重写 CryptoVectors.h
+tools/test_storage.sh                      # 主机侧交叉验证
+```
+
+`storage` 组件只在 `CONFIG_TOOTHPASTE_MSC_SPIKE=y` 时编译源码，其他变体只拿到头文件，不会把 XTS 代码带进镜像。
+
+**组件只注册一次。** `components/storage/CMakeLists.txt` 调用一次 `idf_component_register()`，用条件化的 `SRCS` 决定是否编译源码。不要改成先注册再 `return()` 的写法：在同一个 `CMakeLists.txt` 里第二次调用会覆盖第一次记录的 `REQUIRES`，mbedtls 的头文件路径会静默消失。依赖走 `REQUIRES`（不是 `PRIV_REQUIRES`），因为 `MbedTlsCrypto.h` 的 include 必须传给使用方。
 
 ## 日志级别
 
