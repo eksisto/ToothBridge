@@ -7,11 +7,14 @@
 # silently drops the dependency include directories. Conditioning SRCS instead
 # keeps a single registration for every variant.
 if(CONFIG_TOOTHPASTE_MSC_SPIKE)
+    # Platform-neutral sources come from the shared list that
+    # tools/test_storage.sh also reads.
+    include(${CMAKE_CURRENT_LIST_DIR}/storage_sources.cmake)
+    list(TRANSFORM STORAGE_PORTABLE_SRC PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
+
     set(storage_srcs
-        "src/MbedTlsCrypto.cpp"
-        "src/SecureBlockDevice.cpp"
-        "src/StorageCrypto.cpp"
-        "src/VolumeHeader.cpp"
+        ${STORAGE_PORTABLE_SRC}
+        "${CMAKE_CURRENT_LIST_DIR}/src/MbedTlsCrypto.cpp"
     )
 else()
     set(storage_srcs "")
