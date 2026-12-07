@@ -89,6 +89,16 @@ jobs:
       - name: Suite-2 ML-KEM-1024 / ML-DSA-65 interop
         run: tools/test_pq_interop.sh
 
+      # Storage crypto: XTS sector vectors, header A/B store, power-cut
+      # recovery. The same vectors run on the device (boot self-test), so this
+      # pins the layout in docs/SD_STORAGE_PLAN.md against OpenSSL.
+      - name: Storage crypto and volume header
+        run: |
+          if ! echo '#include <openssl/evp.h>' | gcc -E -x c - >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y libssl-dev
+          fi
+          tools/test_storage.sh
+
   python-probe:
     name: Python probe transport selftest
     runs-on: ubuntu-latest
