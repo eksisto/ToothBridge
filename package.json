@@ -1,6 +1,6 @@
 {
   "name": "toothbrush",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "ToothBrush desktop client for ToothBridge (Tauri 2 shell around the web UI)",
   "scripts": {
