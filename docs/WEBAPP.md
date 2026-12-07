@@ -54,7 +54,7 @@ UpdateOverlay 加载时用同一套逻辑再验一次签名，刷写前对下载
 
 两个来源只能选一个：选了 Release 镜像就清掉本地文件，反之亦然。本地文件不共享任何状态，写入完成后清空选择，所以不会出现「关掉校验后忘了打开」。Release 镜像的验证代码没有因此改动。
 
-本地文件的结构检查在 `src/services/firmware/image.ts`，与 `tools/check_firmware_layout.py` 对齐：
+本地文件的结构检查在 `src/services/firmware/image.ts`，检查项与 `tools/check_firmware_layout.py` 相同：
 
 1. `0x0` 处必须是 ESP 镜像头（`0xE9`）；
 2. `0x8000` 处必须是分区表魔数 `AA 50`。单独编出来的应用镜像也有同样的头部，靠这一项区分；否则刷进去只会静默重启循环；
@@ -150,5 +150,5 @@ Web 侧生成物是 `src/services/packetService/toothpacket/toothpacket_pb.js`�
 ## 固件版本兼容
 
 - 固件版本号定义在 `firmware/components/ble/ble.h`（`FIRMWARE_VERSION`），随响应通知下发。
-- Web 端兼容列表在 `BLEContext.tsx`（`supportedFirmwareVersions`），`^` 后缀表示「不低于」，如 `0.9.0^`。不兼容时连接状态置为 unsupported。
+- 网页端的兼容列表在 `BLEContext.tsx`（`supportedFirmwareVersions`），`^` 后缀表示「不低于」，如 `0.9.0^`。不兼容时连接状态置为 unsupported。
 - 连接验证（VERIFY/PONG）的版本门控在 `packetFunctions.ts` 的 `supportsVerify`：固件低于 0.10.0 不发 VERIFY，收到 CHALLENGE 直接 ready。判定逻辑的单测在 `packetFunctions.test.ts`（`npm test`）。

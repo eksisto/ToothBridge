@@ -113,7 +113,7 @@ Suite 2 不依赖 ATECC 的 ECDH：板子 ML-DSA-65 私钥存 NVS `pqcident`，�
 
 改 `SecureSession` 时两条路径都要验证，没有硬件 ATECC 时至少要保证软件路径可编译可运行。
 
-## Web 端分层
+## 前端代码分层
 
 代码在 `web/src/`，分四层：
 

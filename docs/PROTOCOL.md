@@ -7,13 +7,13 @@
 - `firmware/components/ble/ble.h`：UUID、固件版本号、包长上限
 - `firmware/components/SecureSession/`：加密参数
 
-`tools/ble_probe.py` 按本协议实现了独立的发射端，整条链路经实测验证。
+`tools/ble_probe.py` 按本协议实现了独立的发射端，整条数据路径经实测验证。
 
 ## GATT 布局
 
 | 名称 | UUID | 用途 |
 |---|---|---|
-| 服务 | `19b10000-e8f2-537e-4f6c-d104768a1214` | 设备广播该服务，Web 端按此过滤扫描 |
+| 服务 | `19b10000-e8f2-537e-4f6c-d104768a1214` | 设备广播该服务，网页端按此过滤扫描 |
 | 数据写入 | `6856e119-2c7b-455a-bf42-cf7ddd2c5907` | 发射端 → 板子，write-without-response，载荷为 `DataPacket` |
 | 响应通知 | `6856e119-2c7b-455a-bf42-cf7ddd2c5908` | 板子 → 发射端，notify，载荷为 `ResponsePacket` |
 | MAC 读取 | `19b10002-e8f2-537e-4f6c-d104768a1214` | 返回真实 MAC。Web BLE 对 MAC 做混淆，本地存储键需要真实 MAC |
@@ -350,7 +350,7 @@ Suite 2 不再使用 ECDH：身份是 ML-DSA-65（FIPS 204）签名，密钥交�
 
 整套 suite 2 握手有 15 秒总时限（固件 `v3Poll`），单条消息仍受 5000 ms 重组超时限制；超时后固件进入失败状态并拒绝数据，断开或新的 AUTH 才能重来。
 
-Suite 2 要求 ATT MTU ≥ 256：ML-DSA-65 签名 3309 B，在 32 片上限下每片至少要 104 B，160 B 的推荐分片正好是 MTU 256 的 `mtu - 96`。MTU 185 的链路无法在现有分片上限内传完签名，连接会停在 suite 2 握手；这类主机应继续使用 v1/v2，直到分片上限或签名参数调整。网页端不知道 MTU，固定用 160 B 分片。
+Suite 2 要求 ATT MTU ≥ 256：ML-DSA-65 签名 3309 B，在 32 片上限下每片至少要 104 B，160 B 的推荐分片正好是 MTU 256 的 `mtu - 96`。MTU 185 的连接无法在现有分片上限内传完签名，连接会停在 suite 2 握手；这类主机应继续使用 v1/v2，直到分片上限或签名参数调整。网页端不知道 MTU，固定用 160 B 分片。
 
 ### 签名与 transcript
 
@@ -440,6 +440,6 @@ Suite 2 的握手不依赖任何经典公钥：被动录制的流量在 ML-KEM-1
 
 ## 验证工具
 
-`tools/ble_probe.py` 是独立于浏览器的发射端实现（Python，bleak + cryptography），用于验证板子整条链路：BLE 写入 → protobuf 解析 → 身份认证 → 密钥派生 → 解密 → USB HID 输出。首次使用需配对（`--pubkey-file` 配合长按 BOOT），之后一条命令自检，音量变化作为自动判据。固件 ≥ 0.15.0 默认走 suite 2：探针读取身份分片、校验 44 字符承诺值、生成 ML-DSA-65 身份；`--v2` / `--v1` 强制旧路径，`--re-pair` 清除整套身份重来。
+`tools/ble_probe.py` 是独立于浏览器的发射端实现（Python，bleak + cryptography），用于验证板子的整条数据路径：BLE 写入 → protobuf 解析 → 身份认证 → 密钥派生 → 解密 → USB HID 输出。首次使用需配对（`--pubkey-file` 配合长按 BOOT），之后一条命令自检，音量变化作为自动判据。固件 ≥ 0.15.0 默认走 suite 2：探针读取身份分片、校验 44 字符承诺值、生成 ML-DSA-65 身份；`--v2` / `--v1` 强制旧路径，`--re-pair` 清除整套身份重来。
 
 不敲键盘的验证模式：`--verify-only` 只做 AUTH → CHALLENGE → VERIFY/PONG 并打印固件版本与 `caps`；`--handshake-dummy N` 发送 N 字节假握手消息验证分片重组；`--handshake-partial` 只发第一片、保持连接 6.5 秒验证超时释放；`--test-unsupported-suite` 验证未知 `cryptoSuite` 被明确拒绝。后三项可和 `--verify-only` 组合，判据在固件 UART 日志（见 [SERIAL_DEBUG.md](SERIAL_DEBUG.md)）。

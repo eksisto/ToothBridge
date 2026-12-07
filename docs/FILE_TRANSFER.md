@@ -1,9 +1,9 @@
 # 文件传输
 
-文件传输的目标：在 ToothBrush 里拖入/粘贴/选择文件，经现有 AES-GCM BLE 通道传到
+文件传输的目标：在 ToothBrush 里拖入/粘贴/选择文件，经现有的 AES-GCM 加密 BLE 连接传到
 ToothBridge，落到只读 MSC 卷的 `UPLOADS/` 目录，目标机打开磁盘即可取用。
 
-> 状态：**断线复位、取消、256 KB / 1 MB 端到端已在 0.11.1 上板验收通过**（2026-11-26，
+> 状态：**断线复位、取消、256 KB / 1 MB 端到端已在 0.11.1 真机验收通过**（2026-11-26，
 > SuperMini + Linux，P0 修复后 6/6 项 PASS，吞吐 14.2 KiB/s）。
 > 小文件 / 图片 / 粘贴 / 清空 / 超限 / MTU 256 / App 本体计时仍待补；详见下方「实测记录」。
 
@@ -71,12 +71,12 @@ ESP32-S3
 取消按钮（`FILE_ABORT`）。旧固件（≤0.11.0）传输中断开 BLE 后，
 下一次 FILE_BEGIN 会被 "transfer already active" 拒绝，只能重启板子。
 
-上板测试以 ToothBrush 桌面端自己的身份运行（密钥运行时从 OS 钥匙串读取，
+真机测试以 ToothBrush 桌面端自己的身份运行（密钥运行时从 OS 钥匙串读取，
 bleak 客户端），SuperMini + Debian 13，MTU 517 / 2M PHY / 420 B 分片：
 
 | 项 | 结果 |
 |---|---|
-| 固件版本 | PASS：FILE_CAPS 链路确认 fw=0.11.1 |
+| 固件版本 | PASS：FILE_CAPS 协商确认 fw=0.11.1 |
 | P0 断线复位 | PASS：BEGIN + 4 分片后强制断开 → 重连 → 新 BEGIN 被接受 |
 | 取消 | PASS：FILE_ABORT 回 code=0x10 "aborted"；随后新 BEGIN 立即被接受 |
 | 256 KB 全流程 | PASS：发送 18.05 s，总 22.73 s，目标机文件 SHA-256 一致 |
@@ -168,7 +168,7 @@ npm run dev     # 或 npm run build
 | 图片 | BMP/PNG/JPEG | PENDING（拖入/粘贴路径） |
 | 粘贴 | 剪贴板图片 | PENDING |
 | 清空 | 清空按钮 | PENDING |
-| 中断 | 传输中取消/断开 | PASS（0.11.1 上板实测：断线后新 BEGIN 被接受、FILE_ABORT 回 aborted，2026-11-26） |
+| 中断 | 传输中取消/断开 | PASS（0.11.1 真机实测：断线后新 BEGIN 被接受、FILE_ABORT 回 aborted，2026-11-26） |
 | USB | 传输后 | PASS：4 接口 + HID 恢复 |
 | 超限 | 文件 > maxFile | PENDING |
 | 吞吐 | 记录 App 分段计时 | 探针路径 PASS：14.2 KiB/s（0.11.1，1 MB/256 KB 同速率）；App 本体计时待补 |

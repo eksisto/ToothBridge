@@ -4,9 +4,9 @@
 
 ## 项目定位
 
-ToothBridge 是一个硬件级 BLE 剪贴板，解决「在不装任何软件的设备上输入密码」的问题。它是 Brisk4t 的 ToothPaste 的大幅修改分支；本仓库继续开发 ESP32-S3 固件，并提供 ToothBrush 桌面客户端。用户在 ToothBrush 客户端（本仓库的 Tauri 桌面应用）里打字或控制鼠标，输入经 BLE 传给一个 ESP32-S3 小设备，设备再以 USB 键盘 + 鼠标的身份把内容「敲」进目标主机。BIOS、物理隔离（air-gapped）系统、公用电脑等只有键盘可用的场景都能用。
+ToothBridge 是一个硬件级 BLE 剪贴板，解决「在不装任何软件的设备上输入密码」的问题。它是 Brisk4t 的 ToothPaste 的大幅修改分支；本仓库继续开发 ESP32-S3 固件，并提供 ToothBrush 桌面客户端。用户在 ToothBrush 客户端（本仓库的 Tauri 桌面应用）里打字或控制鼠标，输入经 BLE 传给一个 ESP32-S3 小设备。设备以 USB 键盘和鼠标的身份，把内容「敲」进目标主机。BIOS、物理隔离（air-gapped）系统、公用电脑等只有键盘可用的场景都能用。
 
-数据全程用 AES-256-GCM 加密。密钥经 ECDH（P-256）与带外公钥交换协商，公钥不经 BLE 明文传输。V2.0 硬件把 ECDH 私钥放进 ATECC608B 安全芯片，私钥不落 ESP32 flash。
+数据全程用 AES-256-GCM 加密。密钥经 ECDH（P-256）与带外公钥交换协商，公钥不经 BLE 明文传输。V2.0 硬件把 ECDH 私钥放进 ATECC608B 安全芯片，私钥不写进 ESP32 的 flash。
 
 系统完全本地运行：无服务器、无账号、无云同步。风险边界见下文「安全模型」。
 
@@ -18,11 +18,11 @@ ToothBridge 是一个硬件级 BLE 剪贴板，解决「在不装任何软件的
 | `src-tauri/` | ToothBrush 桌面壳（Tauri 2 + Rust：btleplug BLE、OS 钥匙串、可选全局输入捕获） | — |
 | `firmware/` | ESP32-S3 固件（ESP-IDF，组件见 `firmware/components/`） | [docs/FIRMWARE.md](docs/FIRMWARE.md) |
 | `shared/` | 前后端共享的 Protobuf 协议定义（`toothpacket.proto` + `.options`） | [docs/PROTOCOL.md](docs/PROTOCOL.md) |
-| `tools/` | `ble_probe.py`：独立于浏览器的板侧链路自检探针（Python） | [docs/PROTOCOL.md](docs/PROTOCOL.md) 末节 |
+| `tools/` | `ble_probe.py`：不经浏览器、直接连板子做自检的探针（Python） | [docs/PROTOCOL.md](docs/PROTOCOL.md) 末节 |
 | `hardware/` | PCB 生产文件（Gerber、PDF、渲染图、3D 模型），无代码 | — |
 | `docs/` | 项目文档 | 下文「文档索引」 |
 
-## 核心数据链路
+## 核心数据流
 
 ```
 ToothBrush 客户端 UI（发射端，`web/` 前端跑在 Tauri WebView 或浏览器）
@@ -95,7 +95,7 @@ python3 tools/ble_probe.py
 - **发射端与接收端必须先配对**。公钥交换是带外的：板子把公钥以键盘打字的方式输出到所插主机，人工粘贴到网页端。长按 BOOT 键 10 秒进入配对模式。
 - **连接经 VERIFY/PONG 验证后可用**。密钥不匹配时网页显示重新配对提示，设备菜单的 Re-pair Device 入口随时可重配，不需要清浏览器数据。
 - **板子是单客户端设备**。已连接时，BLE 探针等其它客户端无法同时连接。
-- **桌面端与浏览器共用同一份 UI**。宿主检测在 `web/src/services/transport/index.ts`（Tauri → Rust 传输，浏览器 → Web BLE），改 UI 时两种形态都要过一遍。
+- **桌面端与浏览器共用同一份 UI**。宿主检测在 `web/src/services/transport/index.ts`（Tauri → Rust 传输，浏览器 → Web BLE），改 UI 时两种形态都要测一遍。
 - **协议对包大小有硬限制**，改 `shared/toothpacket.proto` 前先读 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 - **固件有两条加密路径**：软件（mbedTLS PSA）与硬件（ATECC608B），由 `CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO` 切换，`SecureSession.cpp` 用 `USE_SOFTWARE_CRYPTO` 宏区分。改加密相关代码时两条路径都要验证。
 - **固件日志默认输出密钥材料**。`main/log_config.cpp` 当前为 `LOG_BUILD_DEBUG` 模式，发布前切到 `LOG_BUILD_PROD`。

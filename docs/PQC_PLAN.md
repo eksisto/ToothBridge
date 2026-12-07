@@ -44,7 +44,7 @@ NSA 公告要求 NSS 的运营方立即加速向量子抗性算法迁移，并�
 
 **静态-静态 ECDH 没有前向保密。** 双方每次连接都用同一对公钥算出同一个共享秘密，会话密钥等于 HKDF(公开 salt, 共享秘密)。代码见 `SecureSession.cpp:594` 与 `ECDHContext.tsx:350-356`。salt 通过 CHALLENGE 明文下发，所以拿到静态私钥或共享秘密的人能解开任何一次录制的会话。换成量子攻击也是同一条路径：录下流量，等 ECDH 可破，全部解开。这是本次迁移的主因。
 
-发射端本地对共享秘密的保护不足，进一步放大了这个问题。桌面端优先存 OS 钥匙串，没有 secret-service 时回退到加密 IndexedDB。浏览器端把秘密加密后存 IndexedDB，口令模式用 Argon2id 派生密钥，passwordless 模式用硬编码密钥（`EncryptedStorage.ts:175-176`），等于不设防。
+发射端本地对共享秘密的保护不足，进一步放大了这个问题。桌面端优先存 OS 钥匙串，没有 secret-service 时回退到加密 IndexedDB。网页端把秘密加密后存 IndexedDB，口令模式用 Argon2id 派生密钥，passwordless 模式用硬编码密钥（`EncryptedStorage.ts:175-176`），等于不设防。
 
 **身份标签只有 48 位。** `hashKey()` 用 MD5 取前 12 个十六进制字符，标签直接决定板子用槽位里哪把私钥做 ECDH。要利用它，攻击者还需要板子侧的静态公钥，而这把公钥不在空口传输，所以不是现成的远程漏洞。但身份绑定的强度不该由 48 位决定，迁移时会改到这段代码，顺手换成 SHA-256 截断 128 位，成本几乎为零。
 
@@ -226,7 +226,7 @@ KEM_PUB 用 K0 加密，目的是让主动攻击者无法替换它。没有这�
 | 0 盘点与护栏 | 本文档评审定稿。CI 加规则：禁止新增 MD5、SHA-1、RSA-2048 以下。协议扩展草案写进 `PROTOCOL.md` | 本文档、协议草案 | 评审通过 |
 | 1 分片与协商 | proto 扩展。固件分片重组加超时。`caps` 位域。TS 与 Python probe 同步。旧路径行为不变 | 可承载任意长度握手消息的传输层 | v1 连接全部回归通过。分片 fuzz 不崩溃。半包按时释放 |
 | 2 混合密钥交换 | 固件引入 ML-KEM-768 实现。每次连接生成临时密钥对。KEM_PUB 用 K0 加密。组合器与 transcript 绑定。VERIFY 扩展 | v2 握手可用，可由 `caps` 位域开关 | 泄露静态私钥后，录制流量仍无法解开。降级测试通过。性能基线记录 |
-| 3 默认启用与迁移 | 新配对强制 v2（对端支持时）。旧配对提示重新配对。标签改 SHA-256 截断 128 位 | 默认走 v2 | 5 槽 LRU 行为不变。旧配对可重配。三平台回归矩阵通过 |
+| 3 默认启用与迁移 | 新配对强制 v2（对端支持时）。旧配对提示重新配对。标签改 SHA-256 截断 128 位 | 默认走 v2 | 5 槽 LRU 行为不变。旧配对可重配。三个平台的回归测试通过 |
 | 4 固件真实性（发布资产） | 发布流程用 ML-DSA-65 签 `manifest.json`。构建期与刷机前都验证签名，公钥内置 | 签名清单、验证工具、拒绝未签名资产 | 篡改清单/二进制/签名都被拒绝；三个客户端结论一致 |
 | 5 纯 PQC 身份 | ML-DSA 身份签名。ML-KEM-1024。退役 ECDH | 不含 ECC 的握手 | 无 ECC 互操作通过。活跃量子攻击模型下的替换测试通过 |
 
@@ -239,7 +239,7 @@ KEM_PUB 用 K0 加密，目的是让主动攻击者无法替换它。没有这�
 | 0 | 已实施，评审待维护者确认 | 本文档；`tools/check_crypto_policy.py` + `.github/crypto-policy-allowlist.json` + `.github/workflows/ci.yml`；[PROTOCOL.md](PROTOCOL.md) 的「握手分片传输」「v2 密钥交换草案」两节 |
 | 1 | 已实施，真机回归通过 | proto 扩展；固件 `handshake_reassembly.{h,cpp}` + caps + suite 校验；`web/src/services/packetService/handshake.ts` + vitest；`tools/ble_probe.py` 的 caps/分片/重组/`--selftest`，以及无 HID 的 `--verify-only` 验证模式 |
 | 2 | 已实施，真机 v2 通过 | `firmware/components/pqc`（PQClean ML-KEM-768）；`ble_v2.{h,cpp}` + K0/K_sess/transcript；分片传输复用；noble / cryptography 客户端；caps 固化与降级拒绝 |
-| 3 | 已实施，真机通过 | 配对标签改 SHA-256 截断 128 位；`SlotManager` 标签版本迁移；新配对在 v2 完成前不落盘；caps 增加 `PAIRING_LABEL_SHA256`；网页端旧配对状态与重配提示；探针 `--re-pair`；固件 0.14.0 |
+| 3 | 已实施，真机通过 | 配对标签改 SHA-256 截断 128 位；`SlotManager` 标签版本迁移；新配对在 v2 完成前不写入配对槽；caps 增加 `PAIRING_LABEL_SHA256`；网页端旧配对状态与重配提示；探针 `--re-pair`；固件 0.14.0 |
 | 5 | 已实施，真机通过 | suite 2：ML-DSA-65 身份签名 + ML-KEM-1024；身份包经只读 GATT 分片读取、HID 输出 44 字符承诺值；新配对不再生成 ECDH 密钥；固件 0.15.0 |
 | 4 | 已实施（发布资产部分），真机写入通过 | `tools/sign_firmware.py` + `tools/firmware_signing_key.py` + `tools/check_firmware_layout.py`；`web/src/services/firmware/manifest.ts` + vitest；`fetch-firmware.mjs` 与 `UpdateOverlay` 两处都验证签名；发布工作流分 build、sign、release 三个 job；变体列表补上 SuperMini 的 MSC 变体 |
 
@@ -328,7 +328,7 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
   - 迁移：启动日志出现 `Dropping 160-byte pre-v2 pairing table`、`swpkeys` 擦除与 `Peer registrations were reset...`；caps 从 `0x103` 变为 `0x107`（新增 `PAIRING_LABEL_SHA256`）。
   - 旧配对：0.13.0 配对的探针身份收到 `PEER_UNKNOWN`，探针打印 `fw=0.14.0` 与 SHA-256 标签迁移提示。
   - 重新配对：`--re-pair` 后 v2 VERIFY/PONG 通过（caps `0x107`，握手增量约 106–157 ms）。
-  - 重启持久化：重启后 `labelver=2` 正常加载，迁移日志不再出现；探针 v2 重连 PASS（118.7 ms），说明 deferred commit 已落盘且 `pk<slot>` 私钥可读。
+  - 重启持久化：重启后 `labelver=2` 正常加载，迁移日志不再出现；探针 v2 重连 PASS（118.7 ms），说明 deferred commit 已写入存储，且 `pk<slot>` 私钥可读。
   - v1 兼容：同一身份 `--v1` 重连 VERIFY/PONG PASS（固件仍接受旧客户端）。
   - 中断 v2：新身份请求 v2，收到 CHALLENGE 后在 KEM_CT 前断开；同身份 v1 重连得到 `PEER_UNKNOWN`，证明没有留下 v1 可用登记；原有探针配对不受影响，随后 v2 重连仍 PASS。
 - 未完成：网页端通过 Web Bluetooth 的真机端到端（浏览器原生设备选择器无法自动操作）；v1 **新配对**（只验证了 v1 重连）；多设备 LRU 淘汰的真机覆盖。
@@ -339,8 +339,8 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 
 协议：
 
-- 身份是 ML-DSA-65（FIPS 204）。选 65 而不是 87：公钥 1952 B、签名 3309 B，已经足够覆盖 BLE 一次握手的预算；87 的公钥 2592 B、签名 4627 B，在 32 片上限下会把最小 MTU 推得更高，收益不明显。将来需要 CNSA 2.0 级别时按算法 ID 升 87，不改传输层。身份包 = 12 B 头（`TPQ1`、版本、算法 ID、公钥长度）+ 1952 B 公钥。配对标签 = `SHA-256(身份包)` 截断 128 位，沿用 32 字符十六进制格式，因此和批次 3 的 ECDH 标签共用 `SlotManager`，不需要再迁移表。
-- 带外信道改成承诺制：板子经 HID 输出 `base64(SHA-256(身份包))` 的 44 字符；身份包本体走 13 个 160 B 只读 GATT 特征值（`19b10003`–`19b1000f`），发射端拼接后自己算哈希比对。选 160 B 而不是 512 B，是为了让 MTU 185/256 的主机一次读响应取完一片，不依赖 Read Blob；160 B 也是网页端 suite-2 握手分片的大小。
+- 身份是 ML-DSA-65（FIPS 204）。选 65 而不是 87：公钥 1952 B、签名 3309 B，已经足够覆盖 BLE 一次握手的预算。87 的公钥 2592 B、签名 4627 B，在 32 片上限下会把最小 MTU 推得更高，收益不明显。将来需要 CNSA 2.0 级别时按算法 ID 升 87，不改传输层。身份包 = 12 B 头（`TPQ1`、版本、算法 ID、公钥长度）+ 1952 B 公钥。配对标签 = `SHA-256(身份包)` 截断 128 位，沿用 32 字符十六进制格式，因此和批次 3 的 ECDH 标签共用 `SlotManager`，不需要再迁移表。
+- 带外信道改成承诺制：板子经 HID 输出 `base64(SHA-256(身份包))` 的 44 字符；身份包本体走 13 个 160 B 只读 GATT 特征值（`19b10003`–`19b1000f`），发射端拼接后自己算哈希比对。选 160 B 而不是 512 B，是为了让 MTU 185/256 的主机一次读响应取完一片，不依赖 Read Blob。160 B 也是网页端 suite-2 握手分片的大小。
 - 握手（全部明文 `HandshakePacket`，由 salt 和签名保护）：AUTH（32 字符标签）→ CHALLENGE(salt0) → CLIENT_IDENTITY（type 3）→ KEM_PUB（type 1，ML-KEM-1024，1568 B）+ BOARD_SIG（type 4）→ KEM_CT（type 2）+ CLIENT_SIG（type 5）→ VERIFY/PONG（suite 2）。BOARD_SIG 绑定 salt、双方身份包和 KEM_PUB；CLIENT_SIG 再绑定 KEM_CT。替换任一环节都会让签名验证失败。
 - `K_sess = HKDF-SHA256(salt0 || transcript_hash, ikm = ss_kem, info = "toothpaste-v3 aead")`。transcript 布局和签名载荷见 [PROTOCOL.md](PROTOCOL.md)「Suite 2」。
 - 固件在 CLIENT_SIG 验证通过后才把发射端标签写入配对槽；失败、超时、断连都不留登记。新配对不再生成 ECDH 密钥，配对模式只打印承诺值。
@@ -391,7 +391,7 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 
 - `web/scripts/fetch-firmware.mjs` 在构建期取最新 Release，先验 `manifest.json` 的签名，再逐个下载二进制并比对 SHA-256。签名或哈希不通过就整轮失败，**不**回退到旧清单：回退会让被篡改的发布源更容易绕过检查。离线开发用 `FIRMWARE_SOURCE_DIR=<dir>` 读本地目录，走同一套校验；校验用内置公钥，所以本地目录里的清单也得由对应私钥签，没有发布私钥的贡献者要换成自己的密钥对（[WEBAPP.md](WEBAPP.md)「用自己的密钥离线联调」）。
 - `UpdateOverlay` 在加载时再验一次签名（`/firmware/manifest.json` 里带 `signature` 字段），刷写前对下载到的字节再验一次哈希。签名验证不通过时板型列表为空，无法选中任何镜像。
-- `UpdateOverlay` 另有一个「本地固件文件」来源，给自建固件用。它和 Release 镜像只能选一个，不共享状态，写入后清空选择，所以不会留下「关了校验忘了开」的状态：本地文件没有签名可验，只做结构检查（`src/services/firmware/image.ts`：镜像头、分区表魔数、头部声明的 flash 容量、文件大小），Release 镜像的验证强度不变。
+- `UpdateOverlay` 另有一个「本地固件文件」来源，给自建固件用。它和 Release 镜像只能选一个，不共享状态，写入后清空选择，所以不会留下「关了校验忘了开」的状态。本地文件没有签名可验，只做结构检查（`src/services/firmware/image.ts`：镜像头、分区表魔数、头部声明的 flash 容量、文件大小），Release 镜像的验证强度不变。
 - 刷写前读一次 flash 容量，与所选镜像声明的 `flashSize` 比对（`matchesDetectedFlashSize()`：esptool-js 的 `getFlashSize()` 返回的是 KB，清单里存的是 `"4MB"` 这类字符串），不一致就断开并拒绝写入；读不到容量时在 UI 上明示「未校验板型」，不当作匹配。合并镜像带 `--flash_size`，选错板型不会报错，只会写坏分区表。
 - 清单与二进制在 PWA 里不预缓存（`workbox.globIgnores: ['firmware/**']`），避免应用更新后拿到旧签名清单。
 
