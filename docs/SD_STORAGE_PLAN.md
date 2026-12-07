@@ -229,7 +229,7 @@ class StorageManager {
 };
 ```
 
-`SecureBlockDevice` 只暴露 `readSectors/writeSectors`。头部读写走 backend 的 `rawRead/rawWrite`，不经过 SBD。InternalBackend 的裸头部写入要先 flush 4 KB 数据缓存，避免丢掉还没写进卡里的卷扇区。
+`SecureBlockDevice` 只暴露 `readSectors/writeSectors`。头部读写不经过 SBD，直接落在 backend 上。目前 `VolumeHeaderStore` 用的是普通 `read/write/sync`：每个副本写一个 512 B 扇区，走 `InternalBackend` 的 4 KB 缓存。`rawRead/rawWrite` 已经提供（由 `StorageManager` 的格式化、重建路径使用），把头部也改成裸接口是后续步骤。裸写入在动任何块之前先 flush 4 KB 数据缓存并失效缓存，避免丢掉还没写进介质的卷扇区，也避免失败后用陈旧缓存重建块。
 
 ### 4.4 读、写、格式化、切换
 
@@ -459,6 +459,13 @@ AES-XTS 只提供机密性，不提供数据认证。攻击者可以：
 - 结论：不放进默认发布。作为独立 `sdkconfig.defaults.*_flashenc` 变体和文档，给明确知道后果的用户。
 
 本计划第一阶段实现方案 A。方案 B 放到第五阶段的可选加固。
+
+**写放大与擦除次数。** InternalBackend 要把 512 B 扇区写进 4 KB 擦除块，只能"读整块 → 改 → 擦 → 编程"。写满整块时跳过那次读；写不满一块时该块留在缓存里，直到下一个块被载入或调用 `sync()`。代价取决于工作负载：
+
+- 顺序写整块（MSC 一次写 4 KB 就是这种）：每 8 个扇区一次擦除 + 一次编程。
+- 交错写两个块（FatFS 每次写文件都先改 FAT 扇区再写数据扇区）：**每写 512 B 就要一次擦除**，8 倍写放大。
+
+`tools/host_tests/storage_internal_backend_test.cpp` 用假 flash 数到过这两个数字：交错写 128 个扇区 = 128 次擦除 + 128 次编程；顺序写 64 个扇区 = 8 次擦除。4 KB 擦除是几十毫秒级，所以内部卷的写吞吐上限大致是"每个扇区一次擦除的时间"。第一阶段够用（BLE 侧只有 14.2 KiB/s），阶段 4 如果要提吞吐，先把缓存改成 2 块 write-back（多 4 KB RAM），再在真机上量一遍。
 
 ### 5.8 主密钥存储
 
@@ -930,10 +937,14 @@ storage,  data, fat,     0x210000, 0x3F0000,
   - 跨 3 个擦除块的多扇区读写正确。
   - 越界读写被拒。
   - `rawRead` 先 flush 缓存；`rawWrite` 不破坏同块邻居。
+  - 零长度的 `rawRead`/`rawWrite` 是 no-op，不擦任何块。
+  - `rawWrite` 中途失败后缓存失效，随后写同块邻居不会把旧字节写回介质。
+  - `sync()` 之后的读走介质：介质被改坏时读到的是介质，不是缓存副本。
+  - 整块写入跳过 4 KB 读，只写部分块时仍然先读。
   - 头部区（最后 16 扇区，跨 2 个擦除块）可写。
   - `eraseAll` 后整分区为 0xFF。
   - 介质故障上报后恢复可用。
-  - 擦除块大小非 4 KB 时拒绝工作。
+  - 擦除块非 4 KB、分区不是整块数、空分区都拒绝工作（`valid()` 为 false，所有 I/O 失败）。
   - 端到端：`InternalBackend` → `VolumeHeaderStore`，以及 `InternalBackend` → `SecureBlockDevice`。
 - `tools/host_tests/storage_sbd_test.cpp` 覆盖：
   - XTS 512 B 与 Python 向量逐字节一致，往返正确。
@@ -1004,6 +1015,7 @@ storage,  data, fat,     0x210000, 0x3F0000,
 ### 10.6 性能
 
 - XTS 单扇区加解密时间，4 KB/64 KB 批量时间。
+- 内部卷写放大：交错写两个块时的擦除次数，和 §5.7 里主机侧量到的"每个扇区一次擦除"对比。超过预期就上 2 块 write-back 缓存。
 - SD 顺序读/写吞吐（20/40 MHz）。
 - MSC 读 1 MB 文件耗时。
 - BLE 256 KB/1 MB 传输耗时，与 0.11.1 的 14.2 KiB/s 对比。

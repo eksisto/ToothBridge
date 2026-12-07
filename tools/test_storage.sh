@@ -75,6 +75,8 @@ run_test() {
 
 run_test storage_header_test "$ROOT/tools/host_tests/storage_header_test.cpp"
 run_test storage_sbd_test "$ROOT/tools/host_tests/storage_sbd_test.cpp"
+run_test storage_internal_backend_test \
+  "$ROOT/tools/host_tests/storage_internal_backend_test.cpp"
 
 # The vectors are generated from the spec, so the committed header must match
 # what the generator produces today. Catches a hand-edited vector.
