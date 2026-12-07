@@ -10,6 +10,7 @@ if(CONFIG_TOOTHPASTE_MSC_SPIKE)
     set(storage_srcs
         "src/MbedTlsCrypto.cpp"
         "src/StorageCrypto.cpp"
+        "src/VolumeHeader.cpp"
     )
 else()
     set(storage_srcs "")
