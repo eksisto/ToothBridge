@@ -11,7 +11,6 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_partition.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -19,10 +18,13 @@
 #include "mbedtls/sha256.h"
 
 #include "ff.h"
-#include "diskio.h"
-#include "diskio_impl.h"
 
+#include "mscSpikeDiskio.h"
+#include "mscSpikeTestFiles.h"
+#include "storage/BlockDevice.h"
 #include "storage/StorageCryptoSelfTest.h"
+#include "storage/StorageManager.h"
+#include "storage/StorageManagerDevice.h"
 
 #include "tusb.h"
 
@@ -31,22 +33,18 @@ static const char* TAG = "MSC_SPIKE";
 // TinyUSB's SCSI enum only lists MODE SENSE(6); MODE SENSE(10) is 0x5A.
 #define SCSI_CMD_MODE_SENSE_10 0x5A
 
-static const uint32_t kBlockSize = 512;    // USB MSC logical block size
-static const uint32_t kEraseBlock = 4096;  // physical flash erase block
-static const int kSectorsPerEraseBlock = (int)(kEraseBlock / kBlockSize);
+static const uint32_t kBlockSize = storage::kSectorSize;
 
-static const esp_partition_t* s_partition = nullptr;
+// The volume lives behind StorageManager: it owns the partition, the volume
+// header and the XTS layer. This file only mounts FatFS on the drive the manager
+// exposes and serves the MSC callbacks from it.
+//
+// s_storage is a pointer rather than an object because the MSC callbacks are
+// plain C functions and FatFS re-enters the diskio driver from whichever task
+// mounts the volume.
+static storage::StorageManager* s_storage = nullptr;
 static FATFS s_fs;
 static bool s_ready = false;
-static uint32_t s_block_count = 0;
-static uint32_t s_sector_count = 0;
-
-// Single 4 KB write cache: FatFS writes 512-byte sectors, flash needs 4 KB
-// read-modify-erase-write cycles. Only used while formatting/populating the
-// volume at boot; the host sees a read-only volume afterwards.
-static uint32_t s_cache_block = UINT32_MAX;
-static bool s_cache_dirty = false;
-static uint8_t s_cache[kEraseBlock];
 static uint8_t s_bounce[8192];
 
 // File staging: whole file lives in PSRAM until EndTransfer(), then the USB
@@ -65,291 +63,15 @@ static mbedtls_sha256_context s_sha;
 
 static FIL s_upload_fil;
 static bool s_fat_mounted = false;
-static BYTE s_fat_pdrv = 0xFF;
-static char s_fat_drv[3] = {0, 0, 0};
 
-static void put16le(uint8_t* p, uint16_t v)
+// StorageManager::format() calls this between writing the FORMATTING header and
+// clearing it. f_mkfs writes through the diskio driver, which is already
+// registered, so the new filesystem is laid down encrypted like every other
+// sector.
+static bool mscSpikeMkfs(void*, storage::StorageManager* manager)
 {
-  p[0] = (uint8_t)(v & 0xff);
-  p[1] = (uint8_t)(v >> 8);
-}
+  (void)manager;
 
-static void put32le(uint8_t* p, uint32_t v)
-{
-  p[0] = (uint8_t)(v & 0xff);
-  p[1] = (uint8_t)((v >> 8) & 0xff);
-  p[2] = (uint8_t)((v >> 16) & 0xff);
-  p[3] = (uint8_t)((v >> 24) & 0xff);
-}
-
-// ---------------------------------------------------------------- diskio ---
-
-static DRESULT flushCache()
-{
-  if (s_cache_block == UINT32_MAX || !s_cache_dirty) {
-    return RES_OK;
-  }
-  const size_t addr = (size_t)s_cache_block * kEraseBlock;
-  esp_err_t err = esp_partition_erase_range(s_partition, addr, kEraseBlock);
-  if (err == ESP_OK) {
-    err = esp_partition_write(s_partition, addr, s_cache, kEraseBlock);
-  }
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "cache flush at 0x%lx failed: %s", (unsigned long)addr,
-             esp_err_to_name(err));
-    return RES_ERROR;
-  }
-  s_cache_dirty = false;
-  return RES_OK;
-}
-
-static DSTATUS diskStatus(BYTE pdrv)
-{
-  (void)pdrv;
-  return 0;
-}
-
-static DSTATUS diskInit(BYTE pdrv)
-{
-  (void)pdrv;
-  return s_partition != nullptr ? 0 : STA_NOINIT;
-}
-
-static DRESULT diskRead(BYTE pdrv, BYTE* buff, uint32_t sector, unsigned count)
-{
-  (void)pdrv;
-  if (s_partition == nullptr) return RES_NOTRDY;
-
-  for (unsigned i = 0; i < count; i++) {
-    const uint32_t byte_addr = (sector + i) * kBlockSize;
-    const uint32_t blk = byte_addr / kEraseBlock;
-    const uint32_t off = byte_addr % kEraseBlock;
-    if (blk == s_cache_block) {
-      memcpy(buff + (size_t)i * kBlockSize, s_cache + off, kBlockSize);
-    } else if (esp_partition_read(s_partition, byte_addr,
-                                  buff + (size_t)i * kBlockSize, kBlockSize) != ESP_OK) {
-      return RES_ERROR;
-    }
-  }
-  return RES_OK;
-}
-
-static DRESULT diskWrite(BYTE pdrv, const BYTE* buff, uint32_t sector, unsigned count)
-{
-  (void)pdrv;
-  if (s_partition == nullptr) return RES_NOTRDY;
-
-  for (unsigned i = 0; i < count; i++) {
-    const uint32_t byte_addr = (sector + i) * kBlockSize;
-    const uint32_t blk = byte_addr / kEraseBlock;
-    const uint32_t off = byte_addr % kEraseBlock;
-    if (blk != s_cache_block) {
-      if (flushCache() != RES_OK) return RES_ERROR;
-      if (esp_partition_read(s_partition, (size_t)blk * kEraseBlock, s_cache,
-                             kEraseBlock) != ESP_OK) {
-        return RES_ERROR;
-      }
-      s_cache_block = blk;
-      s_cache_dirty = false;
-    }
-    memcpy(s_cache + off, buff + (size_t)i * kBlockSize, kBlockSize);
-    s_cache_dirty = true;
-    if (off + kBlockSize >= kEraseBlock && flushCache() != RES_OK) {
-      return RES_ERROR;
-    }
-  }
-  return RES_OK;
-}
-
-static DRESULT diskIoctl(BYTE pdrv, BYTE cmd, void* buff)
-{
-  (void)pdrv;
-  switch (cmd) {
-    case CTRL_SYNC:
-      return flushCache();
-    case GET_SECTOR_COUNT:
-      *(DWORD*)buff = s_sector_count;
-      return RES_OK;
-    case GET_SECTOR_SIZE:
-      *(WORD*)buff = (WORD)kBlockSize;
-      return RES_OK;
-    case GET_BLOCK_SIZE:
-      *(DWORD*)buff = (DWORD)kSectorsPerEraseBlock;
-      return RES_OK;
-    case CTRL_TRIM:
-      return RES_OK;
-    default:
-      return RES_PARERR;
-  }
-}
-
-static const ff_diskio_impl_t kDiskio = {
-    .init = &diskInit,
-    .status = &diskStatus,
-    .read = &diskRead,
-    .write = &diskWrite,
-    .ioctl = &diskIoctl,
-};
-
-// ----------------------------------------------------------- test files ---
-
-static bool writeFile(const char* path, const void* data, size_t len)
-{
-  FIL f;
-  UINT written = 0;
-  if (f_open(&f, path, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) {
-    ESP_LOGE(TAG, "open %s failed", path);
-    return false;
-  }
-  if (len > 0 && (f_write(&f, data, len, &written) != FR_OK || written != len)) {
-    ESP_LOGE(TAG, "write %s failed (%u/%u)", path, (unsigned)written, (unsigned)len);
-    f_close(&f);
-    return false;
-  }
-  if (f_close(&f) != FR_OK) {
-    ESP_LOGE(TAG, "close %s failed", path);
-    return false;
-  }
-  return true;
-}
-
-// 24-bit bottom-up BMP. A real image so hosts exercise their preview path.
-static bool writeBmp(const char* path, int width, int height)
-{
-  FIL f;
-  UINT written = 0;
-  if (f_open(&f, path, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) {
-    ESP_LOGE(TAG, "open %s failed", path);
-    return false;
-  }
-
-  const uint32_t row_bytes = ((uint32_t)width * 3 + 3) & ~3u;
-  const uint32_t pixel_bytes = row_bytes * (uint32_t)height;
-  const uint32_t file_size = 54 + pixel_bytes;
-
-  uint8_t header[54] = {};
-  header[0] = 'B';
-  header[1] = 'M';
-  put32le(header + 2, file_size);
-  put32le(header + 10, 54);
-  put32le(header + 14, 40);
-  put32le(header + 18, (uint32_t)width);
-  put32le(header + 22, (uint32_t)height);
-  put16le(header + 26, 1);
-  put16le(header + 28, 24);
-  put32le(header + 34, pixel_bytes);
-  put32le(header + 38, 2835);
-  put32le(header + 42, 2835);
-
-  bool ok = f_write(&f, header, sizeof(header), &written) == FR_OK && written == sizeof(header);
-
-  uint8_t row[512];
-  for (int y = 0; ok && y < height; y++) {
-    for (int x = 0; x < width; x++) {
-      uint8_t* p = row + x * 3;
-      p[0] = (uint8_t)(x & 0xff);
-      p[1] = (uint8_t)(y & 0xff);
-      p[2] = (uint8_t)((x + y) & 0xff);
-    }
-    for (uint32_t i = (uint32_t)width * 3; i < row_bytes; i++) {
-      row[i] = 0;
-    }
-    if (f_write(&f, row, row_bytes, &written) != FR_OK || written != row_bytes) {
-      ok = false;
-    }
-  }
-
-  if (f_close(&f) != FR_OK) {
-    ok = false;
-  }
-  if (!ok) {
-    ESP_LOGE(TAG, "write %s failed", path);
-  }
-  return ok;
-}
-
-static bool writePattern(const char* path, size_t len)
-{
-  FIL f;
-  UINT written = 0;
-  if (f_open(&f, path, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) {
-    ESP_LOGE(TAG, "open %s failed", path);
-    return false;
-  }
-
-  static uint8_t chunk[4096];
-  size_t left = len;
-  uint32_t seed = 0x12345678;
-  bool ok = true;
-  while (left > 0 && ok) {
-    size_t n = left < sizeof(chunk) ? left : sizeof(chunk);
-    for (size_t i = 0; i < n; i++) {
-      seed = seed * 1664525u + 1013904223u;
-      chunk[i] = (uint8_t)(seed >> 24);
-    }
-    if (f_write(&f, chunk, n, &written) != FR_OK || written != n) {
-      ok = false;
-    }
-    left -= n;
-  }
-
-  if (f_close(&f) != FR_OK) {
-    ok = false;
-  }
-  if (!ok) {
-    ESP_LOGE(TAG, "write %s failed", path);
-  }
-  return ok;
-}
-
-static void createTestFiles()
-{
-  static const char readme[] =
-      "ToothBridge MSC spike\r\n"
-      "====================\r\n"
-      "\r\n"
-      "This disk is a read-only test volume exposed by an ESP32-S3.\r\n"
-      "Nothing here is written to the target machine.\r\n"
-      "\r\n"
-      "Files:\r\n"
-      "  IMAGE.BMP    128x128 24-bit test image\r\n"
-      "  PATTERN.BIN  256 KB pattern data\r\n"
-      "  LONG-...txt  long file name test\r\n"
-      "  CJK .txt     UTF-8 file name test\r\n"
-      "\r\n";
-
-  // FatFS label syntax is "<drive>:<label>", not a path.
-  FRESULT lr = f_setlabel("0:TOOTHBRIDGE");
-  if (lr != FR_OK) {
-    ESP_LOGW(TAG, "f_setlabel failed: %d", (int)lr);
-  }
-
-  writeFile("0:/README.TXT", readme, sizeof(readme) - 1);
-  writeBmp("0:/IMAGE.BMP", 128, 128);
-  writePattern("0:/PATTERN.BIN", 256 * 1024);
-
-  static const char long_body[] = "long filename body\n";
-  writeFile("0:/Long File Name - Test 0123456789.txt", long_body, sizeof(long_body) - 1);
-
-  static const char cjk_body[] = "UTF-8 filename test\n";
-  writeFile("0:/\xE4\xB8\xAD\xE6\x96\x87\xE6\x96\x87\xE4\xBB\xB6\xE5\x90\x8D.txt",
-            cjk_body, sizeof(cjk_body) - 1);
-
-  writeFile("0:/EMPTY.TXT", nullptr, 0);
-
-  FILINFO folder_info;
-  if (f_mkdir("0:/FOLDER") == FR_OK || f_stat("0:/FOLDER", &folder_info) == FR_OK) {
-    static const char inside[] = "inside folder\n";
-    writeFile("0:/FOLDER/INSIDE.TXT", inside, sizeof(inside) - 1);
-  } else {
-    ESP_LOGW(TAG, "mkdir FOLDER failed");
-  }
-
-  ESP_LOGI(TAG, "test files written");
-}
-
-static bool formatFat16(const char* drv)
-{
   MKFS_PARM opt = {};
   opt.fmt = FM_FAT;   // FatFS picks FAT12/FAT16; ~2.4 MB with 512 B clusters is FAT16
   opt.n_fat = 2;
@@ -362,13 +84,36 @@ static bool formatFat16(const char* drv)
     ESP_LOGE(TAG, "no memory for mkfs work buffer");
     return false;
   }
-  FRESULT fr = f_mkfs(drv, &opt, work, 8192);
+  FRESULT fr = f_mkfs(mscdisk::drive(), &opt, work, 8192);
   free(work);
   if (fr != FR_OK) {
     ESP_LOGE(TAG, "f_mkfs failed: %d", (int)fr);
     return false;
   }
-  ESP_LOGI(TAG, "formatted %s as FAT", drv);
+
+  // FatFS label syntax is "<drive>:<label>", not a path. Set here rather than
+  // with the test files so a rebuilt volume is labelled even when the files are
+  // already there.
+  //
+  // f_setlabel() goes through mount_volume(), which starts at `fs = FatFs[vol]`
+  // and fails with FR_NOT_ENABLED (12) when nothing has registered a work area
+  // for the drive yet - which is the case inside format(), before the caller's
+  // f_mount(). So mount, label, unmount here: the caller still mounts from a
+  // clean state, and s_fat_mounted stays false.
+  const FRESULT mr = f_mount(&s_fs, mscdisk::drive(), 1);
+  if (mr != FR_OK) {
+    ESP_LOGW(TAG, "cannot mount the new volume to label it: %d", (int)mr);
+  } else {
+    char label[16];
+    snprintf(label, sizeof(label), "%sTOOTHBRIDGE", mscdisk::drive());
+    const FRESULT lr = f_setlabel(label);
+    if (lr != FR_OK) {
+      ESP_LOGW(TAG, "f_setlabel failed: %d", (int)lr);
+    }
+    f_mount(nullptr, mscdisk::drive(), 0);
+  }
+
+  ESP_LOGI(TAG, "formatted %s as FAT", mscdisk::drive());
   return true;
 }
 
@@ -386,32 +131,26 @@ static void updateFreeBytes()
 {
   DWORD nclst = 0;
   FATFS* fs = nullptr;
-  if (f_getfree("0:", &nclst, &fs) == FR_OK && fs != nullptr) {
+  if (f_getfree(mscdisk::drive(), &nclst, &fs) == FR_OK && fs != nullptr) {
     s_free_bytes = (uint32_t)nclst * fs->csize * kBlockSize;
+  }
+  // The manager reports it through FILE_CAPS; without this the host and the
+  // App see zero free bytes after every reboot.
+  if (s_storage != nullptr) {
+    s_storage->setFreeBytes(s_free_bytes);
   }
 }
 
 static bool mountFatForWrite(char* err, size_t errlen)
 {
   if (s_fat_mounted) return true;
-
-  BYTE pdrv = 0xFF;
-  if (ff_diskio_get_drive(&pdrv) != ESP_OK) {
-    setErr(err, errlen, "no FatFS drive slot");
+  if (s_storage == nullptr || s_storage->state() != storage::StorageState::kReady) {
+    setErr(err, errlen, "no storage volume");
     return false;
   }
-  ff_diskio_register(pdrv, &kDiskio);
-  s_fat_pdrv = pdrv;
-  s_fat_drv[0] = (char)('0' + pdrv);
-  s_fat_drv[1] = ':';
-  s_fat_drv[2] = '\0';
-  s_cache_block = UINT32_MAX;
-  s_cache_dirty = false;
 
-  FRESULT fr = f_mount(&s_fs, s_fat_drv, 1);
+  FRESULT fr = f_mount(&s_fs, mscdisk::drive(), 1);
   if (fr != FR_OK) {
-    ff_diskio_unregister(pdrv);
-    s_fat_pdrv = 0xFF;
     setErr(err, errlen, "mount failed");
     return false;
   }
@@ -422,11 +161,81 @@ static bool mountFatForWrite(char* err, size_t errlen)
 static void unmountFatAfterWrite()
 {
   if (!s_fat_mounted) return;
-  f_mount(nullptr, s_fat_drv, 0);
-  flushCache();
-  ff_diskio_unregister(s_fat_pdrv);
-  s_fat_pdrv = 0xFF;
+  f_mount(nullptr, mscdisk::drive(), 0);
+  // FatFS' own sync only helps if the diskio CTRL_SYNC reached the medium; make
+  // sure the internal 4 KB cache is flushed before the host can read again.
+  if (s_storage != nullptr) {
+    s_storage->flush();
+  }
   s_fat_mounted = false;
+}
+
+// Opens the volume and mounts it, rebuilding it when the medium carries
+// nothing this device can use. Runs before anything is mounted and before the
+// USB volume exists, so a failure here leaves a clean "no storage" state.
+//
+// The rebuild decision lives here rather than inside StorageManager::open(),
+// because the answer differs per volume: the internal partition is a device
+// cache and is always rebuilt, an SD card (phase 2) must ask the user first.
+static bool bringUpVolume()
+{
+  int err = s_storage->open(storage::StorageTarget::kActive);
+  switch (err) {
+    case storage::kStorageOk:
+      break;
+    case storage::kStorageErrNoVolume:
+    case storage::kStorageErrNeedsFormat:
+    case storage::kStorageErrForeign:
+      // kForeign still gets a loud line: it means the flash carries a volume
+      // this device key cannot open, which is different from a blank one.
+      ESP_LOGW(TAG, "rebuilding internal volume (%s)",
+               storage::StorageErrorName(err));
+      err = s_storage->format(storage::StorageTarget::kInternal,
+                              /*confirmed=*/true, &mscSpikeMkfs, nullptr);
+      if (err != storage::kStorageOk) {
+        ESP_LOGE(TAG, "rebuild failed: %s", storage::StorageErrorName(err));
+        return false;
+      }
+      break;
+    default:
+      // Not fixable by formatting: no partition, an unreadable medium, or no
+      // master key. Formatting over any of those destroys a volume the right
+      // hardware would still open.
+      ESP_LOGE(TAG, "storage open failed: %s; MSC stays not ready",
+               storage::StorageErrorName(err));
+      return false;
+  }
+
+  if (s_storage->volumeSectors() == 0) {
+    ESP_LOGE(TAG, "volume reports zero sectors");
+    return false;
+  }
+
+  FRESULT fr = f_mount(&s_fs, mscdisk::drive(), 1);
+  if (fr == FR_OK && s_fs.fs_type == FS_FAT12) {
+    // A 2.4 MB volume with 512 B clusters can land on FAT12, which some hosts
+    // handle badly. Force FAT16 by rebuilding.
+    ESP_LOGW(TAG, "volume is FAT12; rebuilding as FAT16");
+    f_mount(nullptr, mscdisk::drive(), 0);
+    fr = FR_NO_FILESYSTEM;
+  }
+
+  if (fr != FR_OK) {
+    ESP_LOGW(TAG, "mount failed (%d), rebuilding the volume", (int)fr);
+    err = s_storage->format(storage::StorageTarget::kInternal,
+                            /*confirmed=*/true, &mscSpikeMkfs, nullptr);
+    if (err != storage::kStorageOk) {
+      ESP_LOGE(TAG, "rebuild failed: %s", storage::StorageErrorName(err));
+      return false;
+    }
+    fr = f_mount(&s_fs, mscdisk::drive(), 1);
+    if (fr != FR_OK) {
+      ESP_LOGE(TAG, "mount after rebuild failed: %d", (int)fr);
+      return false;
+    }
+  }
+  s_fat_mounted = true;
+  return true;
 }
 
 static void detachUsbForWrite()
@@ -508,11 +317,11 @@ static bool sanitizeName(const char* in, char* out, size_t outlen)
 
 static bool ensureUploads(char* err, size_t errlen)
 {
-  FRESULT fr = f_mkdir("0:/UPLOADS");
+  FRESULT fr = f_mkdir(mscdisk::Path("UPLOADS"));
   if (fr == FR_OK || fr == FR_EXIST) return true;
 
   FILINFO info;
-  if (f_stat("0:/UPLOADS", &info) == FR_OK && (info.fattrib & AM_DIR)) {
+  if (f_stat(mscdisk::Path("UPLOADS"), &info) == FR_OK && (info.fattrib & AM_DIR)) {
     return true;
   }
   setErr(err, errlen, "mkdir UPLOADS failed");
@@ -538,7 +347,9 @@ static bool storeFile(const char* name, const uint8_t* data, size_t size,
   bool file_open = false;
   FRESULT fr = FR_OK;
   char final_path[192];
-  char tmp_path[] = "0:/UPLOADS/TPART.TMP";
+  char tmp_path[64];
+  snprintf(tmp_path, sizeof(tmp_path), "%s/UPLOADS/TPART.TMP",
+           mscdisk::drive());
 
   if (!mountFatForWrite(err, errlen)) goto done;
   if (!ensureUploads(err, errlen)) goto done;
@@ -576,7 +387,8 @@ static bool storeFile(const char* name, const uint8_t* data, size_t size,
     file_open = false;
   }
 
-  snprintf(final_path, sizeof(final_path), "0:/UPLOADS/%s", name);
+  snprintf(final_path, sizeof(final_path), "%s/UPLOADS/%s",
+           mscdisk::drive(), name);
   f_unlink(final_path);
   if (f_rename(tmp_path, final_path) != FR_OK) {
     setErr(err, errlen, "rename failed");
@@ -647,58 +459,37 @@ void mscSpikeInit()
     ESP_LOGI(TAG, "file staging buffer: %u bytes", (unsigned)s_file_buf_size);
   }
 
-  s_partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
-                                         ESP_PARTITION_SUBTYPE_DATA_FAT, "storage");
-  if (s_partition == nullptr) {
-    ESP_LOGE(TAG, "storage partition not found; MSC stays not ready");
+  // The volume: the internal flash partition behind an A/B volume header and
+  // AES-XTS. StorageManager opens an existing volume and reports what is wrong
+  // with it; it never formats on its own, so the decision to rebuild stays here
+  // where the log line explains it.
+  static storage::StorageManager s_manager(storage::DeviceStoragePlatform());
+  s_storage = &s_manager;
+
+  // Bind the diskio driver first. A rebuild runs f_mkfs inside format(), and
+  // f_mkfs asks the driver for GET_SECTOR_COUNT: with no driver registered that
+  // call dereferences a null slot in FatFS' s_impls[] table.
+  if (!mscdisk::bind(s_storage)) {
+    s_storage = nullptr;
+    s_ready = false;
     return;
   }
-  ESP_LOGI(TAG, "storage partition '%s' at 0x%lx size=%lu",
-           s_partition->label, (unsigned long)s_partition->address,
-           (unsigned long)s_partition->size);
-  s_sector_count = (uint32_t)(s_partition->size / kBlockSize);
 
-  BYTE pdrv = 0xFF;
-  if (ff_diskio_get_drive(&pdrv) != ESP_OK) {
-    ESP_LOGE(TAG, "no free FatFS drive slot");
+  if (!bringUpVolume()) {
+    mscdisk::unbind();
+    s_storage = nullptr;
+    s_ready = false;
     return;
   }
-  ff_diskio_register(pdrv, &kDiskio);
-  char drv[3] = {(char)('0' + pdrv), ':', 0};
 
-  FRESULT fr = f_mount(&s_fs, drv, 1);
-  if (fr == FR_OK && s_fs.fs_type == FS_FAT12) {
-    ESP_LOGW(TAG, "volume is FAT12; reformatting to force FAT16");
-    f_mount(nullptr, drv, 0);
-    fr = FR_NO_FILESYSTEM;
-  }
-
-  if (fr != FR_OK) {
-    ESP_LOGW(TAG, "mount failed (%d), formatting", (int)fr);
-    // Each 4 KB block is read-modify-erase-written by diskWrite(), so there is
-    // no need to erase the whole 2.4 MB partition up front.
-    s_cache_block = UINT32_MAX;
-    s_cache_dirty = false;
-
-    if (!formatFat16(drv)) {
-      ff_diskio_unregister(pdrv);
-      return;
-    }
-    fr = f_mount(&s_fs, drv, 1);
-    if (fr != FR_OK) {
-      ESP_LOGE(TAG, "mount after format failed: %d", (int)fr);
-      ff_diskio_unregister(pdrv);
-      return;
-    }
-  }
-
+  uint32_t volume_sectors = s_storage->volumeSectors();
   ESP_LOGI(TAG, "mounted %s, fs_type=%u, sectors=%lu, cluster=%u",
-           drv, (unsigned)s_fs.fs_type, (unsigned long)s_sector_count,
-           (unsigned)s_fs.csize);
+           mscdisk::drive(), (unsigned)s_fs.fs_type,
+           (unsigned long)volume_sectors, (unsigned)s_fs.csize);
 
   FILINFO info;
-  if (f_stat("0:/README.TXT", &info) != FR_OK) {
-    createTestFiles();
+  if (f_stat(mscdisk::Path("README.TXT"), &info) != FR_OK) {
+    mscfiles::createTestFiles();
   }
 
   if (!ensureUploads(nullptr, 0)) {
@@ -707,22 +498,16 @@ void mscSpikeInit()
   updateFreeBytes();
   ESP_LOGI(TAG, "free bytes after init: %u", (unsigned)s_free_bytes);
 
-  // Flush FatFS and release the diskio driver. The volume is now a plain
-  // FAT16 image in the storage partition; the MSC callbacks read it directly.
-  f_mount(nullptr, drv, 0);
-  if (flushCache() != RES_OK) {
-    ESP_LOGE(TAG, "final cache flush failed");
-  }
-  ff_diskio_unregister(pdrv);
+  // Unmount FatFS but keep the diskio driver registered: the MSC callbacks read
+  // the volume directly through the manager, and a file write mounts it again
+  // through mountFatForWrite(). Going through unmountFatAfterWrite() rather than
+  // calling f_mount() here is what keeps s_fat_mounted honest - left true, the
+  // next mountFatForWrite() would return success with no filesystem mounted.
+  unmountFatAfterWrite();
 
-  s_block_count = (uint32_t)(s_partition->size / kBlockSize);
-  if (s_block_count == 0) {
-    ESP_LOGE(TAG, "zero-sized volume");
-    return;
-  }
   s_ready = true;
   ESP_LOGI(TAG, "MSC ready: %lu blocks x %lu bytes (read-only), staging=%u",
-           (unsigned long)s_block_count, (unsigned long)kBlockSize,
+           (unsigned long)volume_sectors, (unsigned long)kBlockSize,
            (unsigned)s_file_buf_size);
 }
 
@@ -733,15 +518,25 @@ bool mscSpikeGetCaps(MscSpikeCaps* caps)
   if (caps == nullptr) return false;
 
   const bool buffer_ok = (s_file_buf != nullptr && s_file_buf_size > 0);
-  caps->ready = s_ready && buffer_ok;
-  caps->total_bytes = (s_partition != nullptr) ? (uint32_t)s_partition->size : 0;
-  caps->free_bytes = s_free_bytes;
+  caps->ready = s_ready && buffer_ok && s_storage != nullptr;
+
+  // Volume geometry and free space come from the manager, which owns both. The
+  // 8 KB header area is not addressable by the host or by FatFS, so reporting
+  // the partition size here would be a lie the first read at the end of the
+  // volume would expose. max_file is the manager's answer too: it already holds
+  // back the FatFS metadata margin, and a second copy of that formula here is
+  // how the host and the App start disagreeing.
+  const storage::StorageStatus st =
+      s_storage != nullptr ? s_storage->status() : storage::StorageStatus{};
+  caps->total_bytes = (uint32_t)st.total_bytes;
+  caps->free_bytes = (uint32_t)st.free_bytes;
   caps->buffer_bytes = (uint32_t)s_file_buf_size;
 
-  const uint32_t free_for_file = (s_free_bytes > 65536) ? s_free_bytes - 65536 : 0;
-  caps->max_file = (uint32_t)s_file_buf_size < free_for_file
-                       ? (uint32_t)s_file_buf_size
-                       : free_for_file;
+  // The staging buffer is a second ceiling the manager knows nothing about.
+  const uint64_t by_volume = st.max_file;
+  caps->max_file = (uint32_t)(by_volume < (uint64_t)s_file_buf_size
+                                  ? by_volume
+                                  : (uint64_t)s_file_buf_size);
   return caps->ready;
 }
 
@@ -764,7 +559,8 @@ bool mscSpikeBeginTransfer(uint32_t id, const char* name, uint32_t size,
     setErr(err, errlen, "missing sha256");
     return false;
   }
-  if (s_free_bytes > 0 && size + 65536 > s_free_bytes) {
+  // max_file already carries the FatFS metadata margin and the volume ceiling.
+  if (s_storage->status().max_file < size) {
     setErr(err, errlen, "not enough flash space");
     return false;
   }
@@ -870,19 +666,20 @@ uint8_t mscSpikeClearUploads(char* err, size_t errlen)
   if (mountFatForWrite(err, errlen)) {
     FF_DIR dir;
     FILINFO info;
-    FRESULT fr = f_opendir(&dir, "0:/UPLOADS");
+    FRESULT fr = f_opendir(&dir, mscdisk::Path("UPLOADS"));
     if (fr == FR_OK) {
       while (f_readdir(&dir, &info) == FR_OK && info.fname[0] != '\0') {
         if (!(info.fattrib & AM_DIR)) {
           char path[320];
-          snprintf(path, sizeof(path), "0:/UPLOADS/%.250s", info.fname);
+          snprintf(path, sizeof(path), "%s/UPLOADS/%.200s", mscdisk::drive(),
+                   info.fname);
           f_unlink(path);
         }
       }
       f_closedir(&dir);
     }
-    f_unlink("0:/UPLOADS");
-    f_mkdir("0:/UPLOADS");
+    f_unlink(mscdisk::Path("UPLOADS"));
+    f_mkdir(mscdisk::Path("UPLOADS"));
     updateFreeBytes();
     ok = true;
   }
@@ -895,6 +692,20 @@ uint8_t mscSpikeClearUploads(char* err, size_t errlen)
 }
 
 // ---------------------------------------------------------------- MSC ------
+
+// Maps a StorageManager read failure to a SCSI sense code. A range error is the
+// host asking for sectors past the medium, which is ILLEGAL REQUEST; a medium
+// error is the flash or bus failing, which the host may retry.
+static void setReadSense(uint8_t lun, int err)
+{
+  if (err == storage::kStorageErrRange) {
+    tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00);
+  } else if (err == storage::kStorageErrNotReady) {
+    tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x3A, 0x00);
+  } else {
+    tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x11, 0x00);
+  }
+}
 
 extern "C" {
 
@@ -922,7 +733,10 @@ bool tud_msc_test_unit_ready_cb(uint8_t lun)
 void tud_msc_capacity_cb(uint8_t lun, uint32_t* block_count, uint16_t* block_size)
 {
   (void)lun;
-  *block_count = s_block_count;
+  // The manager owns the geometry. It reports 0 unless the volume is ready, so a
+  // host that asks during a rebuild sees an empty medium instead of a capacity
+  // with unreadable sectors behind it.
+  *block_count = s_storage != nullptr ? s_storage->volumeSectors() : 0;
   *block_size = (uint16_t)kBlockSize;
 }
 
@@ -944,22 +758,34 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void* buff
     return -1;
   }
 
+  if (s_storage == nullptr) {
+    tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x3A, 0x00);
+    return -1;
+  }
+
   const uint64_t start = (uint64_t)lba * kBlockSize + offset;
-  const uint64_t volume_bytes = (uint64_t)s_block_count * kBlockSize;
+  const uint64_t volume_bytes =
+      (uint64_t)s_storage->volumeSectors() * kBlockSize;
   if (start + bufsize > volume_bytes) {
     tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00); // LBA out of range
     return -1;
   }
 
+  // Aligned reads go straight into the caller's buffer: StorageManager decrypts
+  // into it. Reads of an aligned range are what the host issues for the block
+  // layer.
   if (offset == 0 && (bufsize % kBlockSize) == 0) {
-    if (esp_partition_read(s_partition, (size_t)start, buffer, bufsize) != ESP_OK) {
-      tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x11, 0x00);
+    const int err = s_storage->readSectors(lba, buffer, bufsize / kBlockSize);
+    if (err != storage::kStorageOk) {
+      setReadSense(lun, err);
       return -1;
     }
     return (int32_t)bufsize;
   }
 
-  // Safety net for partial-block reads: read whole blocks and slice.
+  // Safety net for partial-block reads: decrypt whole sectors into the bounce
+  // buffer, then slice. The volume is encrypted per sector, so a partial sector
+  // cannot be decrypted in place.
   const uint32_t first = (uint32_t)(start / kBlockSize);
   const uint32_t last = (uint32_t)((start + bufsize - 1) / kBlockSize);
   const uint32_t total = (last - first + 1) * kBlockSize;
@@ -967,8 +793,9 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void* buff
     tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00);
     return -1;
   }
-  if (esp_partition_read(s_partition, (size_t)first * kBlockSize, s_bounce, total) != ESP_OK) {
-    tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x11, 0x00);
+  const int err = s_storage->readSectors(first, s_bounce, last - first + 1);
+  if (err != storage::kStorageOk) {
+    setReadSense(lun, err);
     return -1;
   }
   memcpy(buffer, s_bounce + (start - (uint64_t)first * kBlockSize), bufsize);

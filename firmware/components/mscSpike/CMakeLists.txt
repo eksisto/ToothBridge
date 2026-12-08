@@ -1,7 +1,7 @@
 idf_component_register(
-    SRCS "mscSpike.cpp"
+    SRCS "mscSpike.cpp" "mscSpikeDiskio.cpp" "mscSpikeTestFiles.cpp"
     INCLUDE_DIRS "."
-    REQUIRES esp_tinyusb espressif__tinyusb fatfs esp_partition mbedtls esp_timer storage
+    REQUIRES esp_tinyusb espressif__tinyusb fatfs mbedtls esp_timer storage
 )
 
 if(CONFIG_TOOTHPASTE_MSC_SPIKE)

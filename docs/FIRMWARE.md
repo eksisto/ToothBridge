@@ -58,7 +58,7 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 
 ## 存储加密层
 
-`components/storage` 是存储加密的核心，目前包含卷密钥包装、A/B 卷头和 XTS 扇区块设备。设计与验收标准见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md)。
+`components/storage` 是存储加密的核心，目前包含卷密钥包装、A/B 卷头、XTS 扇区块设备和卷生命周期。设计与验收标准见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md)；上板之后怎么确认“分区里确实是密文”，由 `tools/check_ciphertext_dump.py`（闪存分区镜像的明文特征与逐扇区熵）和 `tools/compare_boot_dumps.py`（两次启动的卷头密钥材料对比）承担，判据写在脚本头部。
 
 | 文件 | 作用 | IDF 依赖 |
 |---|---|---|
@@ -70,6 +70,8 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 | `MbedTlsCrypto.h/.cpp` | mbedTLS/硬件 AES 的 `XtsCipher` 与 `KeyWrapper` 实现 | mbedTLS |
 | `StorageCryptoSelfTest.h/.cpp` | 启动自检 | mbedTLS |
 | `KeyStore.h/.cpp` | 设备主密钥的读取/生成，目前存 NVS 明文 | Preferences（Arduino）、`esp_random` |
+| `StorageManager.h/.cpp` | 打开/关闭卷、扇区读写、格式化、容量、状态。平台相关部分由 `StoragePlatform` 注入 | `esp_log`（主机测试用 stub） |
+| `StorageManagerDevice.h/.cpp` | 设备版平台注入：`storage` 分区、mbedTLS、KeyStore | esp_partition、mbedTLS |
 | `PartitionFlashRegion.h/.cpp` | `FlashRegion` 的 esp_partition 实现 | esp_partition |
 | `CryptoVectors.h` | 由 `tools/storage_vectors.py` 生成的测试向量 | 无 |
 
@@ -81,6 +83,10 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 
 `InternalBackend` 只有一块 4 KB 缓存：写不满一块时数据留在缓存里，读该块也走缓存；块是干净的（已经 flush）或换了块，读就落回 flash，所以 `sync()` 之后的回读是真在验证介质。写放大和擦除次数见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md) 5.7。
 
+`mscSpike` 不再直接碰 `esp_partition`，也不再自带宽带缓存。它拆成三个文件：`mscSpike.cpp`（BLE 暂存、MSC 回调、启动流程）、`mscSpikeDiskio.cpp`（diskio 驱动、pdrv 与盘符、`mscdisk::Path()`）、`mscSpikeTestFiles.cpp`（首次建卷的兼容性测试文件）。容量、剩余空间和 `max_file` 只向 `StorageManager` 要，没有第二份缓存。
+
+启动顺序不能换：自检 → `mscdisk::bind()` → `open()`（必要时 `format()`）→ `f_mount()`。`format()` 内部同步调用 `f_mkfs`，而 `f_mkfs` 会经 diskio 问 `GET_SECTOR_COUNT`；驱动没注册时 IDF 的 `ff_diskio_*` 会解引用空槽，返回 0 则 `f_mkfs` 直接 `FR_MKFS_ABORTED`。`diskIoctl(GET_SECTOR_COUNT)` 因此直接转发 `StorageManager::volumeSectors()`，不读本地副本。
+
 `mscSpikeInit()` 在开机时对同一组向量跑一遍 mbedTLS 路径。**自检失败是硬门禁：** 密码学路径与向量不一致时，固件不会挂载或格式化任何卷，USB 卷也不会出现——打印 `storage disabled; not mounting or formatting any volume` 后直接返回。日志里的成功行是 `storage crypto self-test: pass`。
 
 **改密码学参数时要一起改。** tweak 构造、AAD 的范围、HKDF 的 info 字符串、字段偏移，任何一处改动都会让已格式化的卷无法解开，同时必须重新生成测试向量：
@@ -91,6 +97,13 @@ tools/test_storage.sh                      # 主机侧交叉验证
 ```
 
 `storage` 组件只在 `CONFIG_TOOTHPASTE_MSC_SPIKE=y` 时编译源码，其他变体只拿到头文件，不会把 XTS 代码带进镜像。
+
+上板调试时踩过的四个坑，改这几处之前先看一眼：
+
+- **`f_mkfs()` 不需要挂载，`f_setlabel()` 需要。** `f_setlabel()` 内部调 `mount_volume()`，第一句是 `if (!FatFs[vol]) return FR_NOT_ENABLED;`，而这个工作区只有 `f_mount()` 会建。格式化钩子里两者相邻，很容易想当然 —— 症状是卷建好了但卷标永远为空，日志里 `f_setlabel failed: 12`。
+- **FAT 卷序列号不能当“卷是否重建”的判据。** FatFS 拿 `get_fattime()` 当卷序列号，板子没有 RTC，每次建卷都得到同一个 UUID。判断是否重建看日志里的 `rebuilding` / `formatted`。
+- **验密文要看 flash 分区，不要看主机可见的块设备。** MSC 读路径逐扇区解密，`/dev/sdX` 拿到的就是明文 FAT，拿它做熵判据必然失败。
+- **格式化很慢。** 4976 扇区建卷实测 23.4 s，写 307 KB 测试文件 7.1 s（≈ 43 KB/s），期间 USB 是断开的。
 
 **组件只注册一次。** `components/storage/CMakeLists.txt` 调用一次 `idf_component_register()`，用条件化的 `SRCS` 决定是否编译源码。不要改成先注册再 `return()` 的写法：在同一个 `CMakeLists.txt` 里第二次调用会覆盖第一次记录的 `REQUIRES`，mbedtls 和 esp_partition 的头文件路径会静默消失。依赖走 `REQUIRES`（不是 `PRIV_REQUIRES`），因为 `MbedTlsCrypto.h` 和 `PartitionFlashRegion.h` 的 include 必须传给使用方。
 
