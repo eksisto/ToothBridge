@@ -13,5 +13,6 @@ set(STORAGE_PORTABLE_SRC
     src/KeyStore.cpp
     src/SecureBlockDevice.cpp
     src/StorageCrypto.cpp
+    src/StorageManager.cpp
     src/VolumeHeader.cpp
 )

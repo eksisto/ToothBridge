@@ -13,12 +13,13 @@ include(${CMAKE_CURRENT_LIST_DIR}/storage_sources.cmake)
 
 if(CONFIG_TOOTHPASTE_MSC_SPIKE)
     list(TRANSFORM STORAGE_PORTABLE_SRC PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
-    # Only these three need IDF; the host build replaces them with shims.
+    # Only these four need IDF; the host build replaces them with shims.
     set(storage_srcs
         ${STORAGE_PORTABLE_SRC}
         "${CMAKE_CURRENT_LIST_DIR}/src/MbedTlsCrypto.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/src/PartitionFlashRegion.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/src/StorageCryptoSelfTest.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/src/StorageManagerDevice.cpp"
     )
 else()
     set(storage_srcs "")

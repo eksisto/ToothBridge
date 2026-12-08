@@ -169,7 +169,7 @@ mscSpike / BLE → FatFS → diskio.read/write → SecureBlockDevice
 
 ### 4.2 组件拆分
 
-新增 `firmware/components/storage/`。下表列出本计划涉及的全部文件，`StorageManager`、`SdBackend`、`StorageConfig` 待实现。
+新增 `firmware/components/storage/`。下表列出本计划涉及的全部文件，`SdBackend`、`StorageConfig` 待实现。
 
 | 文件 | 职责 | 状态 |
 |---|---|---|
@@ -179,11 +179,12 @@ mscSpike / BLE → FatFS → diskio.read/write → SecureBlockDevice
 | `SecureBlockDevice.h/.cpp` | XTS 加解密、扇区 I/O、卷密钥生命周期。下文简称 SBD | 已实现 |
 | `MbedTlsCrypto.h/.cpp` | mbedTLS / 硬件 AES 实现 | 已实现 |
 | `StorageCryptoSelfTest.h/.cpp` | 开机自检，用同一组向量验证设备侧密码学 | 已实现 |
-| `StorageManager.h/.cpp` | 选卷、挂载/卸载、状态机、格式化、容量、卡检测任务 | 待实现 |
+| `StorageManager.h/.cpp` | 选卷、挂载/卸载、状态机、格式化、容量。阶段 1 只做内部卷，卡检测在阶段 3 | 已实现（内部卷） |
 | `KeyStore.h/.cpp` | 主密钥读取/生成。当前只有 NVS 明文一种来源，eFuse 变体在阶段 5 | 已实现 |
 | `SdBackend.h/.cpp` | SDMMC host/card 初始化、读扇区、写扇区、卡信息 | 待实现 |
 | `InternalBackend.h/.cpp` | 4 KB 读改写、裸头部读写。底层是可注入的 `FlashRegion` | 已实现 |
 | `PartitionFlashRegion.h/.cpp` | `FlashRegion` 的 esp_partition 实现（仅固件） | 已实现 |
+| `StorageManagerDevice.h/.cpp` | 设备版平台注入：`storage` 分区、mbedTLS、KeyStore | 已实现 |
 | `StorageConfig.h` | 从 sdkconfig 读取引脚和选项，编译期校验 | 待实现 |
 
 `BlockDevice`、`StorageCrypto`、`VolumeHeader`、`SecureBlockDevice`、`InternalBackend` 都不依赖 IDF，可以在主机上编译测试。`KeyStore` 的逻辑也是平台中立的，但它经 Arduino 的 `Preferences` 读 NVS、用 `esp_fill_random()` 取熵、用 `ESP_LOGx` 打日志，所以主机侧靠 `tools/host_tests/stubs/` 里的内存实现顶掉这三个头，跑的是同一份 `KeyStore.cpp`。`tools/test_storage.sh` 用 OpenSSL、一块假 NOR flash 和内存版 `Preferences` 实现同一组接口，把同一份核心源码原生跑一遍。只有 `MbedTlsCrypto`、`PartitionFlashRegion` 与 `StorageCryptoSelfTest` 是设备专用（无主机替代）。
@@ -195,7 +196,27 @@ mscSpike / BLE → FatFS → diskio.read/write → SecureBlockDevice
 - USB 断开/重连
 - `UPLOADS/` 文件写入、清空
 
-`mscSpike` 不再直接碰 `esp_partition` 和 SDMMC。当前代码里硬编码的 `"0:"` 路径要改成 `StorageManager::drive()`，避免以后注册到别的 pdrv 时路径错位。
+`mscSpike` 不再直接碰 `esp_partition` 和 SDMMC。盘符和路径集中在一处：`mscSpikeDiskio.cpp` 注册 diskio、持有 pdrv 与 `"<n>:"`，其余文件通过 `mscdisk::Path()` 拼路径；容量和剩余空间只向 `StorageManager` 要，不在别处缓存第二份。
+
+`mscSpike` 的源文件按职责拆开，避免一个文件同时承担卷生命周期、FatFS 接线和测试夹具：
+
+| 文件 | 职责 |
+|---|---|
+| `mscSpike.cpp` | BLE 暂存、`FILE_*`、USB 断开/重连、MSC 回调、启动流程 |
+| `mscSpikeDiskio.cpp` | diskio 驱动、pdrv 与盘符、`Path()`、`GET_SECTOR_COUNT` |
+| `mscSpikeTestFiles.cpp` | 首次建卷时写入的兼容性测试文件 |
+
+**启动顺序不能换。** diskio 必须在 `open()` / `format()` 之前注册：
+
+```
+自检 → ff_diskio_get_drive + setDrive + ff_diskio_register
+     → StorageManager::open() →（必要时）format() → f_mount()
+```
+
+`format()` 在内部同步调用 `f_mkfs`，而 `f_mkfs` 会经 diskio 问 `GET_SECTOR_COUNT`。驱动没注册时 IDF 的 `ff_diskio_*` 会解引用 `s_impls[]` 里的空槽；`GET_SECTOR_COUNT` 若返回 0，`f_mkfs` 直接 `FR_MKFS_ABORTED`。所以这两条也一并成立：
+
+- `diskIoctl(GET_SECTOR_COUNT)` 返回 `StorageManager::volumeSectors()`，不读本地缓存；
+- 卷几何在 `mkfs` 钩子执行前就已就位（`state()` 为 `kReady`），`storage_manager_test.cpp` 的 `testMkfsHookWritesThroughTheVolume` 钉住这一条。
 
 ### 4.3 建议 API
 
@@ -248,6 +269,20 @@ mscSpikeInit()
 tudsetup() 枚举 USB
   → storage.start() 启动卡检测任务
 ```
+
+阶段 1 的实际顺序（`mscSpike.cpp` 的 `mscSpikeInit`，diskio 先于任何卷操作）：
+
+```
+自检 runCryptoSelfTest()            → 失败则整机不挂载、不格式化
+mscdisk::bind(manager)              → ff_diskio_get_drive + setDrive + register
+bringUpVolume()                     → open()，必要时 format(mkfs)，然后 f_mount()
+createTestFiles() / UPLOADS/        → 仅当 README.TXT 不存在
+updateFreeBytes() → setFreeBytes()  → 供 FILE_CAPS 与 max_file
+f_mount(nullptr) + flush()          → MSC 之后只经 manager 读
+tudsetup() 枚举 USB
+```
+
+`bringUpVolume()` 是唯一决定"要不要重建"的地方：`kNoVolume` / `kNeedsFormat` / `kForeign` 重建内部卷，`kNoMedium` / `kIo` / `kCrypto` 只报告并停在 not-ready。后者格式化只会毁掉一个还能救的卷。
 
 卡检测任务必须在 `tudsetup()` 之后启动。否则卡检测事件可能在 TinyUSB 驱动安装前调用 `tud_disconnect()`。`storage.start()` 先读一次 CD 电平，和启动时的选择对账，再进入事件循环。
 
@@ -867,7 +902,7 @@ storage,  data, fat,     0x210000, 0x3F0000,
 
 ### 阶段 1：存储抽象 + 内部卷加密（3–5 天）
 
-**已完成（2026-12）：与硬件无关的部分。** 这些代码不碰任何存储介质，因此在板子焊好之前就能验收。
+**已完成（2026-12）：全部代码。** 前七项与硬件无关，板子焊好之前就能验收；`StorageManager` 与 `mscSpike` 的接线能编译、主机测试通过，但真正跑起来需要一块烧好固件的板子。
 
 | 交付 | 位置 | 验收 |
 |---|---|---|
@@ -878,18 +913,17 @@ storage,  data, fat,     0x210000, 0x3F0000,
 | 参考向量（Python `cryptography`，按本文 5.2/5.3 独立实现） | `tools/storage_vectors.py` → `CryptoVectors.h` | `tools/test_storage.sh` 检查生成结果未漂移 |
 | mbedTLS / 硬件 AES 路径 | `src/MbedTlsCrypto.cpp` | 设备开机自检打印 `storage crypto self-test: pass` |
 | 设备主密钥读取/生成（NVS 明文） | `src/KeyStore.cpp` | `tools/host_tests/storage_keystore_test.cpp` |
+| 内部卷生命周期：打开、扇区 I/O、格式化、故障区分 | `src/StorageManager.cpp` | `tools/host_tests/storage_manager_test.cpp` |
 
 头部、XTS 和密钥包装三方用同一份 `CryptoVectors.h`：主机侧用 OpenSSL 跑固件源码，设备侧用 mbedTLS 跑同一组向量，向量本身由 Python 独立实现生成。任一处偏离本文的布局都会失败。测试命令 `tools/test_storage.sh`，已接入 CI。
 
-**未完成**，需要真实 flash 分区才能验收：`StorageManager`，以及把 `mscSpike` 的 diskio 和 MSC 读路径接上去。`KeyStore` 的代码和主机测试已经完成，"首次启动只生成一次"要等它被 `StorageManager` 调用之后才能在板上确认。
+`StorageManager` 和 `mscSpike` 的接线也已完成，代码层面阶段 1 的全部条目都已就位。**设备侧验收未做**：`tools/verify_msc.sh`、dump `storage` 分区看明文、两次启动确认主密钥只生成一次，都要一块烧好固件的 SuperMini。
 
-剩余步骤：
+剩余步骤（都需要硬件）：
 
-- 实现 `StorageManager` 骨架：选卷、挂载、容量。
-- 把 `mscSpike` 的 diskio、容量、MSC 读路径改为调用 `StorageManager`。
-- 内部卷首次启动生成头部并格式化，保留测试文件。
 - 现有 `tools/verify_msc.sh` 全部通过。
 - 直接 dump `storage` 分区，确认没有文件名/内容明文。
+- 串口日志确认 `generated a device master key` 只在首次启动出现。
 
 验收：不插 SD 时功能与当前固件一致，内部卷已加密。
 

@@ -80,6 +80,7 @@ run_test() {
 }
 
 run_test storage_keystore_test "$ROOT/tools/host_tests/storage_keystore_test.cpp"
+run_test storage_manager_test "$ROOT/tools/host_tests/storage_manager_test.cpp"
 run_test storage_header_test "$ROOT/tools/host_tests/storage_header_test.cpp"
 run_test storage_sbd_test "$ROOT/tools/host_tests/storage_sbd_test.cpp"
 run_test storage_internal_backend_test \
