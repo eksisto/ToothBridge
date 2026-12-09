@@ -9,6 +9,7 @@ import {
     capsSuiteBit,
     fragmentHandshakeMessage,
     hasCapability,
+    hasFragmentTransport,
     maxHandshakeFragmentBytes,
     supportsCryptoSuite,
     supportsHandshakeFragmentation,
@@ -33,9 +34,18 @@ describe("capability bitfield", () => {
     });
 
     it("recognizes the handshake fragment bit", () => {
-        expect(supportsHandshakeFragmentation(CAPS.HANDSHAKE_FRAGMENT)).toBe(true);
+        // Transport bit plus at least one message-level bit, as 0.13.0+ sets it.
+        expect(supportsHandshakeFragmentation(CAPS.HANDSHAKE_FRAGMENT | CAPS.HANDSHAKE_V2)).toBe(true);
+        expect(supportsHandshakeFragmentation(CAPS.HANDSHAKE_FRAGMENT | CAPS.PQC_IDENTITY)).toBe(true);
+        expect(hasFragmentTransport(CAPS.HANDSHAKE_FRAGMENT)).toBe(true);
         // Unknown higher bits must not clear a known bit
-        expect(supportsHandshakeFragmentation(0x8000_0000 | CAPS.HANDSHAKE_FRAGMENT)).toBe(true);
+        expect(supportsHandshakeFragmentation(0x8000_0000 | CAPS.HANDSHAKE_FRAGMENT | CAPS.HANDSHAKE_V2)).toBe(true);
+    });
+
+    it("does not treat a bare 0.12.0 transport bit as a usable handshake", () => {
+        // 0.12.0 only implemented the transport and dropped every message.
+        expect(supportsHandshakeFragmentation(CAPS.HANDSHAKE_FRAGMENT)).toBe(false);
+        expect(hasFragmentTransport(CAPS.HANDSHAKE_FRAGMENT)).toBe(true);
     });
 
     it("maps crypto suites to caps bits 8..15", () => {

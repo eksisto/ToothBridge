@@ -57,7 +57,22 @@ export function hasCapability(caps: number | null | undefined, flag: number): bo
     return ((caps ?? 0) & flag) === flag;
 }
 
+// True when the receiver can carry a handshake message through the fragment
+// transport. Both the transport bit and the message-level bit are required:
+// a device that only sets HANDSHAKE_FRAGMENT (0.12.0-era firmware) has no
+// consumer for the bytes and would drop every fragment after reassembly.
 export function supportsHandshakeFragmentation(caps: number | null | undefined): boolean {
+    if (!hasCapability(caps, CAPS.HANDSHAKE_FRAGMENT)) return false;
+    return hasCapability(caps, CAPS.HANDSHAKE_V2) || hasCapability(caps, CAPS.PQC_IDENTITY);
+}
+
+/**
+ * True when the receiver understands the fragment transport itself, without
+ * asking whether any handshake message is implemented on top of it.
+ *
+ * Prefer supportsHandshakeFragmentation() at call sites: this is the raw bit.
+ */
+export function hasFragmentTransport(caps: number | null | undefined): boolean {
     return hasCapability(caps, CAPS.HANDSHAKE_FRAGMENT);
 }
 
