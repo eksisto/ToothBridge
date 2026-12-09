@@ -14,10 +14,14 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.ico', 'ToothPaste.png', 'ToothPaste.svg', 'ToothPaste.glb', 'ToothPaste_GLB.glb'],
       manifest: {
-        name: 'ToothBridge Copy-Paste Web Application',
-        short_name: 'ToothBridge App',
-        description: 'Wireless clipboard synchronization via Bluetooth Low Energy',
-        theme_color: '#000000',
+        // Browser install surface: this is ToothBrush (the client UI), not
+        // ToothBridge (the project / the device). index.html's <title> says the
+        // same. The theme color matches index.html's <meta name="theme-color">
+        // so an installed window and the page share one background.
+        name: 'ToothBrush',
+        short_name: 'ToothBrush',
+        description: 'Wireless clipboard and input bridge over Bluetooth Low Energy',
+        theme_color: '#0B0E12',
         background_color: '#ffffff',
         display: 'standalone',
         display_override: ['standalone', 'window-controls-overlay'],

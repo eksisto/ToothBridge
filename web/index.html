@@ -16,7 +16,7 @@
 
     <!-- Open Graph / Social Media -->
     <meta property="og:type" content="website" />
-    <meta property="og:title" content="ToothBridge" />
+    <meta property="og:title" content="ToothBrush" />
     <meta property="og:description" content="A better copy-paste." />
     <meta property="og:image" content="/AboutPreview.png" />
     <meta property="og:image:width" content="1588" />
@@ -24,15 +24,17 @@
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="ToothBridge" />
+    <meta name="twitter:title" content="ToothBrush" />
     <meta name="twitter:description" content="A better copy-paste." />
     <meta name="twitter:image" content="/AboutPreview.png" />
 
     <!-- Apple touch icon -->
     <link rel="apple-touch-icon" href="/ToothPaste.png" />
 
-    <!-- Manifest -->
-    <link rel="manifest" href="/manifest.json" />
+    <!-- No hand-written manifest link: VitePWA injects /manifest.webmanifest
+         from vite.config.ts during the build. Keeping both meant index.html's
+         stale public/manifest.json won (the browser uses the first rel=manifest)
+         and the configured scope/display_override/theme_color never applied. -->
 
     <title>ToothBrush</title>
   </head>
