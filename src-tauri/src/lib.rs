@@ -1,12 +1,40 @@
 mod ble;
 mod input;
+mod input_event;
 mod secrets;
 
 // Forward WebView console output to the process stdout so desktop issues are
-// diagnosable from a terminal
+// diagnosable from a terminal. Control characters are escaped: a compromised
+// or buggy page must not be able to inject terminal escape sequences or
+// fabricate log lines.
 #[tauri::command]
 fn debug_log(message: String) {
-    println!("[web] {message}");
+    println!("[web] {}", escape_log(&message));
+}
+
+fn escape_log(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    for ch in message.chars() {
+        match ch {
+            '\x1b' => out.push_str("\\x1b"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\0"),
+            '\n' => out.push_str("\\n"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escape_log;
+
+    #[test]
+    fn escapes_terminal_control_characters() {
+        assert_eq!(escape_log("a\x1b[2Jb"), "a\\x1b[2Jb");
+        assert_eq!(escape_log("x\r\ny\0"), "x\\r\\ny\\0");
+    }
 }
 
 // Open an http(s) link in the system browser. Tauri's WebView cannot hand a

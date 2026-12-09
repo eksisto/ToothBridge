@@ -5,6 +5,9 @@
 //! capture as unavailable so the frontend stays on the window-focused DOM
 //! capture path.
 
+// The event payload types live outside the feature gate (input_event.rs) so
+// the contract test runs without pulling in rdev; grab_impl imports them.
+
 #[cfg(not(feature = "global-input"))]
 mod stub {
     use tauri::AppHandle;
@@ -36,40 +39,29 @@ mod stub {
 
 #[cfg(feature = "global-input")]
 mod grab_impl {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::mpsc::RecvTimeoutError;
     use std::thread;
     use std::time::{Duration, Instant};
 
     use rdev::{grab, Button, Event, EventType, Key};
-    use serde::Serialize;
     use tauri::{AppHandle, Emitter};
+
+    use crate::input_event::{InputEvent, InputFrame};
 
     static GRAB_ACTIVE: AtomicBool = AtomicBool::new(false);
     static GRAB_RUNNING: AtomicBool = AtomicBool::new(false);
+    // Bumped on every start/stop. The grab callback notices the change and
+    // drops the modifier state it accumulated in the previous session; a
+    // Ctrl+F12 exit used to leave ControlLatched until a real release arrived.
+    static GRAB_GENERATION: AtomicU64 = AtomicU64::new(0);
 
     const MOVE_BATCH_MS: u64 = 20;
+    // One MousePacket carries at most 20 frames (shared/toothpacket.options);
+    // older frames are dropped so a 8 kHz mouse cannot overflow the packet.
+    const MAX_PENDING_FRAMES: usize = 20;
+    const GRAB_START_TIMEOUT_MS: u64 = 200;
     const ESCAPE_KEY: Key = Key::F12;
-
-    #[derive(Serialize, Clone)]
-    pub struct InputFrame {
-        pub x: i32,
-        pub y: i32,
-    }
-
-    #[derive(Serialize, Clone)]
-    pub struct InputEvent {
-        // "key_down" | "mouse_frames" | "mouse_down" | "mouse_up" | "wheel"
-        pub kind: String,
-        // rdev key translated to the JS `e.key`-style names the HIDMap expects
-        pub key: Option<String>,
-        // active modifiers at event time ("Control" / "Shift" / "Alt" / "Meta")
-        pub modifiers: Vec<String>,
-        // 1 = left, 2 = right, 3 = middle
-        pub button: Option<u8>,
-        pub frames: Option<Vec<InputFrame>>,
-        // wheel steps, negative = down/left
-        pub delta_y: Option<i64>,
-    }
 
     #[tauri::command]
     pub async fn input_capture_mode() -> String {
@@ -88,13 +80,17 @@ mod grab_impl {
     #[tauri::command]
     pub async fn input_start_grab(app: AppHandle) -> Result<String, String> {
         if GRAB_RUNNING.load(Ordering::SeqCst) {
+            // Same grab thread, new capture session: force the callback to
+            // drop stale modifier/frame state on its next event.
+            GRAB_GENERATION.fetch_add(1, Ordering::SeqCst);
             GRAB_ACTIVE.store(true, Ordering::SeqCst);
             return Ok("restarted".into());
         }
 
-        let app = app.clone();
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
         GRAB_RUNNING.store(true, Ordering::SeqCst);
         GRAB_ACTIVE.store(true, Ordering::SeqCst);
+        GRAB_GENERATION.fetch_add(1, Ordering::SeqCst);
 
         thread::spawn(move || {
             // Grab-callback state. rdev's grab takes an Fn callback, so the
@@ -105,19 +101,32 @@ mod grab_impl {
                 pending: Vec<InputFrame>,
                 last_flush: Instant,
                 modifiers: Vec<Key>,
+                generation: u64,
             }
             let state = std::cell::RefCell::new(GrabState {
                 last_pos: None,
                 pending: Vec::new(),
                 last_flush: Instant::now(),
                 modifiers: Vec::new(),
+                generation: GRAB_GENERATION.load(Ordering::SeqCst),
             });
 
-            let _ = grab(move |event: Event| -> Option<Event> {
+            let result = grab(move |event: Event| -> Option<Event> {
+                let st = &mut *state.borrow_mut();
+                let generation = GRAB_GENERATION.load(Ordering::SeqCst);
+                if st.generation != generation {
+                    // New capture session (or a stop): nothing from the old
+                    // session may leak into it. Handlers and the host both
+                    // treat a fresh session as "no buttons held".
+                    st.generation = generation;
+                    st.modifiers.clear();
+                    st.last_pos = None;
+                    st.pending.clear();
+                }
+
                 if !GRAB_ACTIVE.load(Ordering::SeqCst) {
                     return Some(event); // capture off: everything passes through
                 }
-                let st = &mut *state.borrow_mut();
 
                 match &event.event_type {
                     EventType::KeyPress(k) | EventType::KeyRelease(k) => {
@@ -128,8 +137,16 @@ mod grab_impl {
                         // reacts to it.
                         if *k == ESCAPE_KEY && pressed && st.modifiers.iter().any(|m| m == &Key::ControlLeft || m == &Key::ControlRight) {
                             GRAB_ACTIVE.store(false, Ordering::SeqCst);
-                            let _ = app.emit("input-capture-stopped", ());
                             flush_frames(&app, &mut st.pending);
+                            // Ctrl's release arrives while the grab is off and
+                            // used to be dropped, so the next session saw a
+                            // held Control. Clear it locally and bump the
+                            // generation for the events already in flight.
+                            st.modifiers.clear();
+                            st.last_pos = None;
+                            GRAB_GENERATION.fetch_add(1, Ordering::SeqCst);
+                            st.generation = GRAB_GENERATION.load(Ordering::SeqCst);
+                            let _ = app.emit("input-capture-stopped", ());
                             return None;
                         }
 
@@ -216,14 +233,39 @@ mod grab_impl {
 
                 None // swallow everything while capturing
             });
+
+            // grab() only returns when the loop stops. Reaching this point
+            // before the startup probe times out means it failed to start
+            // (no permission, Wayland, no X11); report that instead of
+            // claiming the capture is active.
+            GRAB_ACTIVE.store(false, Ordering::SeqCst);
+            GRAB_RUNNING.store(false, Ordering::SeqCst);
+            let _ = result_tx.send(result.map_err(|error| format!("grab failed: {error:?}")));
         });
 
-        Ok("started".into())
+        match result_rx.recv_timeout(Duration::from_millis(GRAB_START_TIMEOUT_MS)) {
+            Ok(Ok(())) => {
+                reset_grab_flags();
+                Err("global input capture stopped immediately".into())
+            }
+            Ok(Err(error)) => {
+                reset_grab_flags();
+                Err(error)
+            }
+            Err(RecvTimeoutError::Timeout) => Ok("started".into()),
+            Err(RecvTimeoutError::Disconnected) => {
+                reset_grab_flags();
+                Err("global input capture thread exited before it started".into())
+            }
+        }
     }
 
     #[tauri::command]
     pub async fn input_stop_grab() -> Result<(), String> {
         GRAB_ACTIVE.store(false, Ordering::SeqCst);
+        // The next callback clears the modifier/frame state without waiting
+        // for a real key release (Ctrl+F12 has the same problem).
+        GRAB_GENERATION.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
@@ -232,9 +274,22 @@ mod grab_impl {
         GRAB_ACTIVE.load(Ordering::SeqCst)
     }
 
+    fn reset_grab_flags() {
+        GRAB_ACTIVE.store(false, Ordering::SeqCst);
+        GRAB_RUNNING.store(false, Ordering::SeqCst);
+        GRAB_GENERATION.fetch_add(1, Ordering::SeqCst);
+    }
+
     fn flush_frames(app: &AppHandle, pending: &mut Vec<InputFrame>) {
         if pending.is_empty() {
             return;
+        }
+        // Drop the oldest frames rather than letting the packet overflow the
+        // firmware's 20-frame array (the whole packet would be discarded).
+        // Click events are emitted separately, so their order is preserved.
+        if pending.len() > MAX_PENDING_FRAMES {
+            let excess = pending.len() - MAX_PENDING_FRAMES;
+            pending.drain(..excess);
         }
         let frames = std::mem::take(pending);
         let _ = app.emit("input-event", InputEvent {

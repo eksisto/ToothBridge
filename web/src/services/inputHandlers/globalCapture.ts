@@ -27,6 +27,59 @@ interface InputEventPayload {
     deltaY: number | null;
 }
 
+export type { InputEventPayload };
+
+// Field names above must match src-tauri/src/input_event.rs; the Rust side
+// serialises with #[serde(rename_all = "camelCase")] and both tests compare
+// against shared/input_event_contract.json. `delta_y` on the Rust struct is
+// `deltaY` here — that mismatch silently dropped every wheel event once.
+
+/**
+ * Map one grab event onto the same packet handlers the DOM capture path uses.
+ * Pure (except for the handler call) so the wheel/click mapping is testable
+ * without a WebView.
+ */
+export function dispatchInputEvent(e: InputEventPayload, send: SendEncrypted): void {
+    switch (e.kind) {
+        case "key_down": {
+            const key = e.key ?? "";
+            const mods = e.modifiers ?? [];
+            if (key.length === 1) {
+                // Printable: mirror the DOM capture path — Shift+char and
+                // real combos go as keycodes (preserves capitalization and
+                // shortcuts), bare characters as text stream
+                if (mods.length > 0) {
+                    keyboardHandler.sendKeyCode(key, mods, send);
+                } else {
+                    keyboardHandler.sendKeyboardString(key, send);
+                }
+            } else if (HIDMap[key] !== undefined) {
+                keyboardHandler.sendKeyCode(key, mods, send);
+            }
+            break;
+        }
+        case "mouse_frames":
+            if (e.frames && e.frames.length > 0) {
+                mouseHandler.sendMouseReport(e.frames, 0, 0, 0, 0, send);
+            }
+            break;
+        case "mouse_down":
+        case "mouse_up": {
+            // Click reports use 1 = down, 2 = release (matches the DOM path)
+            const v = e.kind === "mouse_down" ? 1 : 2;
+            if (e.button === 1) mouseHandler.sendMouseClick(v, 0, 0, send);
+            else if (e.button === 2) mouseHandler.sendMouseClick(0, v, 0, send);
+            else if (e.button === 3) mouseHandler.sendMouseClick(0, 0, v, send);
+            break;
+        }
+        case "wheel":
+            if (typeof e.deltaY === "number" && e.deltaY !== 0) {
+                mouseHandler.sendMouseScroll(e.deltaY > 0 ? -1 : 1, send);
+            }
+            break;
+    }
+}
+
 export type CaptureMode = "x11" | "wayland" | "none";
 
 export interface GlobalCaptureController {
@@ -38,7 +91,7 @@ export interface GlobalCaptureController {
     stop: () => void;
 }
 
-export function useGlobalCapture(sendEncrypted: SendEncrypted): GlobalCaptureController {
+export function useGlobalCapture(sendEncrypted: SendEncrypted, enabled = true): GlobalCaptureController {
     const [mode, setMode] = useState<CaptureMode | null>(null);
     const [active, setActive] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -46,6 +99,11 @@ export function useGlobalCapture(sendEncrypted: SendEncrypted): GlobalCaptureCon
     const unlistenStoppedRef = useRef<UnlistenFn | null>(null);
     const sendRef = useRef(sendEncrypted);
     sendRef.current = sendEncrypted;
+    // The grab keeps swallowing OS events while the link is down; without
+    // this gate those keys never reach the target and never reach the local
+    // window either.
+    const enabledRef = useRef(enabled);
+    enabledRef.current = enabled;
 
     // Probe the capture capability once on the desktop host
     useEffect(() => {
@@ -64,43 +122,8 @@ export function useGlobalCapture(sendEncrypted: SendEncrypted): GlobalCaptureCon
     }, []);
 
     const dispatch = useCallback((e: InputEventPayload) => {
-        const send = sendRef.current;
-        switch (e.kind) {
-            case "key_down": {
-                const key = e.key ?? "";
-                const mods = e.modifiers ?? [];
-                if (key.length === 1) {
-                    // Printable: mirror the DOM capture path — Shift+char and
-                    // real combos go as keycodes (preserves capitalization and
-                    // shortcuts), bare characters as text stream
-                    if (mods.length > 0) {
-                        keyboardHandler.sendKeyCode(key, mods, send);
-                    } else {
-                        keyboardHandler.sendKeyboardString(key, send);
-                    }
-                } else if (HIDMap[key] !== undefined) {
-                    keyboardHandler.sendKeyCode(key, mods, send);
-                }
-                break;
-            }
-            case "mouse_frames":
-                if (e.frames && e.frames.length > 0) {
-                    mouseHandler.sendMouseReport(e.frames, 0, 0, 0, 0, send);
-                }
-                break;
-            case "mouse_down":
-            case "mouse_up": {
-                // Click reports use 1 = down, 2 = release (matches the DOM path)
-                const v = e.kind === "mouse_down" ? 1 : 2;
-                if (e.button === 1) mouseHandler.sendMouseClick(v, 0, 0, send);
-                else if (e.button === 2) mouseHandler.sendMouseClick(0, v, 0, send);
-                else if (e.button === 3) mouseHandler.sendMouseClick(0, 0, v, send);
-                break;
-            }
-            case "wheel":
-                if (e.deltaY) mouseHandler.sendMouseScroll(e.deltaY > 0 ? -1 : 1, send);
-                break;
-        }
+        if (!enabledRef.current) return;
+        dispatchInputEvent(e, sendRef.current);
     }, []);
 
     const teardown = useCallback(() => {
@@ -113,11 +136,22 @@ export function useGlobalCapture(sendEncrypted: SendEncrypted): GlobalCaptureCon
     const start = useCallback(() => {
         setError(null);
         if (!isTauriHost()) return;
+        if (mode !== null && mode !== "x11") {
+            // The button is disabled in this state too; this guards other
+            // callers (and makes the failure visible instead of claiming
+            // that capture is running).
+            setError("Global input capture is unavailable in this session; using window-focused capture.");
+            return;
+        }
         void (async () => {
             try {
                 const { invoke } = await import("@tauri-apps/api/core");
                 const { listen } = await import("@tauri-apps/api/event");
                 await invoke("input_start_grab");
+                // The start command only resolves once the grab loop is
+                // actually running; an immediate failure (Wayland, missing
+                // /dev/input permission) comes back as an Err instead of a
+                // silently inactive capture.
                 if (!unlistenRef.current) {
                     unlistenRef.current = await listen<InputEventPayload>("input-event", (ev) => dispatch(ev.payload));
                     // Escape hotkey (Ctrl+F12) stops the grab on the Rust side
@@ -128,7 +162,7 @@ export function useGlobalCapture(sendEncrypted: SendEncrypted): GlobalCaptureCon
                 setError(String(e));
             }
         })();
-    }, [dispatch]);
+    }, [dispatch, mode]);
 
     const stop = useCallback(() => {
         setActive(false);
@@ -145,6 +179,25 @@ export function useGlobalCapture(sendEncrypted: SendEncrypted): GlobalCaptureCon
     }, [teardown]);
 
     useEffect(() => teardown, [teardown]);
+
+    // Stop the OS grab when the link drops or the view unmounts: the grab
+    // swallows every key locally, so leaving it running with no target makes
+    // the whole machine look like it stopped accepting input.
+    useEffect(() => {
+        if (!enabled && active) {
+            setActive(false);
+            teardown();
+            if (!isTauriHost()) return;
+            void (async () => {
+                try {
+                    const { invoke } = await import("@tauri-apps/api/core");
+                    await invoke("input_stop_grab");
+                } catch {
+                    // grab already stopped
+                }
+            })();
+        }
+    }, [enabled, active, teardown]);
 
     return { mode, active, error, start, stop };
 }

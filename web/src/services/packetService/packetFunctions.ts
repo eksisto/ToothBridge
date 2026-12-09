@@ -7,6 +7,19 @@ export interface MouseFrameLike {
     y: number;
 }
 
+// One MousePacket carries at most this many frames (shared/toothpacket.options
+// `frames max_count:20`). A longer packet is rejected wholesale by the
+// firmware's nanopb decoder, losing the movement and any click in it.
+export const MAX_MOUSE_FRAMES_PER_PACKET = 20;
+
+// Integer field helper: protobuf int32 rejects fractional values outright
+// (`invalid int32` from the encoder), and the firmware indexes a frame array
+// with the count.
+function toInt32(value: number | undefined | null): number {
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.trunc(n) : 0;
+}
+
 // Create an unencrypted DataPacket from an input string.
 // cryptoSuite is the handshake intent on AUTH: 0 = legacy, 1 = request v2.
 export function createUnencryptedPacket(inputString: string, cryptoSuite = 0): Uint8Array<ArrayBuffer> {
@@ -53,21 +66,32 @@ export function createMousePacket(x: number, y: number, leftClick = 0, rightClic
 }
 
 // Return an EncryptedData packet containing a MousePacket
+//
+// Frames beyond MAX_MOUSE_FRAMES_PER_PACKET are dropped (oldest first) instead
+// of producing a packet the firmware discards; clicks and wheel always survive
+// because they are not part of the frame list.
 export function createMouseStream(frames: MouseFrameLike[], leftClick = 0, rightClick = 0, middleClick = 0, scrollDelta = 0): EncryptedData {
     const mousePacket = create(ToothPacketPB.MousePacketSchema, {});
 
-    for (const frame of frames) {
+    const capped = frames.length > MAX_MOUSE_FRAMES_PER_PACKET
+        ? frames.slice(frames.length - MAX_MOUSE_FRAMES_PER_PACKET)
+        : frames;
+
+    for (const frame of capped) {
         const pbFrame = create(ToothPacketPB.FrameSchema, {});
         pbFrame.x = Math.round(frame.x);
         pbFrame.y = Math.round(frame.y);
         mousePacket.frames.push(pbFrame);
     }
 
-    mousePacket.numFrames = frames.length;
-    mousePacket.lClick = Number(leftClick);
-    mousePacket.rClick = Number(rightClick);
-    mousePacket.mClick = Number(middleClick);
-    mousePacket.wheel = scrollDelta;
+    mousePacket.numFrames = capped.length;
+    mousePacket.lClick = toInt32(leftClick);
+    mousePacket.rClick = toInt32(rightClick);
+    mousePacket.mClick = toInt32(middleClick);
+    // Wheel is an int32 on the wire. Fractional deltas (touchpad, Firefox's
+    // line-based deltaMode) used to make the encoder throw and the scroll
+    // report vanish; truncate to whole notches like the DOM path does.
+    mousePacket.wheel = toInt32(scrollDelta);
 
     const encryptedPacket = create(ToothPacketPB.EncryptedDataSchema, {
         packetType: ToothPacketPB.EncryptedData_PacketType.MOUSE,

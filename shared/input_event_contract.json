@@ -1,0 +1,8 @@
+{
+  "kind": "wheel",
+  "key": null,
+  "modifiers": ["Shift"],
+  "button": null,
+  "frames": [{ "x": 1, "y": -2 }],
+  "deltaY": -1
+}

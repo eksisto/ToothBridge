@@ -15,8 +15,18 @@ function ErrorFallback({ error }: FallbackProps) {
 installExternalLinkHandler();
 
 
-// Desktop: mirror console output to the Rust process stdout for diagnostics
+// Desktop: mirror warnings and errors to the Rust process stdout for
+// diagnostics. Plain logs stay local unless the user opts in (localStorage
+// debugLog=1): input paths used to log every keystroke, and that became a
+// plaintext trace in the terminal/journal as soon as forwarding existed.
 if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    const debugLogs = (() => {
+        try {
+            return localStorage.getItem("debugLog") === "1";
+        } catch {
+            return false;
+        }
+    })();
     const forward = (level: string, original: (...args: unknown[]) => void) => (...args: unknown[]) => {
         const text = args
             .map((a) => {
@@ -32,7 +42,9 @@ if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
         );
         original(...args);
     };
-    console.log = forward("log", console.log.bind(console));
+    if (debugLogs) {
+        console.log = forward("log", console.log.bind(console));
+    }
     console.warn = forward("warn", console.warn.bind(console));
     console.error = forward("error", console.error.bind(console));
 }
