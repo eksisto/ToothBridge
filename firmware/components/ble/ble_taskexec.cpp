@@ -271,6 +271,25 @@ static void reportUnsupportedSuite(uint32_t suite)
   stateManager->setState(DROP);
 }
 
+// A fragment that cannot be accepted voids the whole message. docs/PROTOCOL.md
+// requires a dropped message to be cleared and never resumed, and both client
+// implementations reset their reassembler on any error. Every rejection path
+// before feed() must call this; feed() itself already resets on kError.
+static void discardPartialHandshake()
+{
+  if (!lockHandshake()) {
+    // Only possible when the mutex was never created; feed() cannot have run
+    // either, so there is no partial message to clear.
+    ESP_LOGE(TAG, "HANDSHAKE reassembly lock unavailable; partial message kept");
+    return;
+  }
+  if (s_handshake.active()) {
+    ESP_LOGW(TAG, "HANDSHAKE partial message discarded");
+  }
+  s_handshake.reset();
+  unlockHandshake();
+}
+
 // Decrypt one HANDSHAKE_PACKET fragment and feed the reassembler. Only
 // accepted while a v2 handshake is in progress; fragments are protected with
 // K0, not the session key. A completed KEM_CT installs K_sess.
@@ -281,6 +300,7 @@ static void handleHandshakeFragment(toothpaste_DataPacket* packet, SecureSession
     return;
   }
   if (packet->cryptoSuite != 0) {
+    discardPartialHandshake();
     reportUnsupportedSuite(packet->cryptoSuite);
     return;
   }
@@ -290,7 +310,7 @@ static void handleHandshakeFragment(toothpaste_DataPacket* packet, SecureSession
   if (packet->dataLen > packet->encryptedData.size) {
     ESP_LOGW(TAG, "HANDSHAKE dataLen=%lu exceeds ciphertext=%u, dropped",
              (unsigned long)packet->dataLen, (unsigned)packet->encryptedData.size);
-    stateManager->setState(DROP);
+    discardPartialHandshake();
     return;
   }
 
@@ -298,6 +318,7 @@ static void handleHandshakeFragment(toothpaste_DataPacket* packet, SecureSession
   uint8_t plaintext[480];
   if (!toothpaste::v2DecryptFragment(session, packet, plaintext)) {
     ESP_LOGE(TAG, "HANDSHAKE fragment decryption failed");
+    discardPartialHandshake();
     if (!decryptFailedNotified) {
       decryptFailedNotified = true;
       notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_DECRYPT_FAILED,
@@ -311,14 +332,14 @@ static void handleHandshakeFragment(toothpaste_DataPacket* packet, SecureSession
   pb_istream_t stream = pb_istream_from_buffer(plaintext, packet->dataLen);
   if (!pb_decode(&stream, toothpaste_HandshakePacket_fields, &fragment)) {
     ESP_LOGE(TAG, "HANDSHAKE protobuf decode failed: %s", PB_GET_ERROR(&stream));
-    stateManager->setState(DROP);
+    discardPartialHandshake();
     return;
   }
 
   if (fragment.type > 0xFF) {
     ESP_LOGW(TAG, "HANDSHAKE type=%lu out of range, dropped",
              (unsigned long)fragment.type);
-    stateManager->setState(DROP);
+    discardPartialHandshake();
     return;
   }
 
@@ -366,6 +387,7 @@ static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* sessi
   if (packet->cryptoSuite != 2) {
     ESP_LOGW(TAG, "Suite-2 handshake fragment with cryptoSuite=%lu dropped",
              (unsigned long)packet->cryptoSuite);
+    discardPartialHandshake();
     stateManager->setState(DROP);
     return;
   }
@@ -373,7 +395,7 @@ static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* sessi
   if (packet->dataLen > packet->encryptedData.size) {
     ESP_LOGW(TAG, "Suite-2 dataLen=%lu exceeds payload=%u, dropped",
              (unsigned long)packet->dataLen, (unsigned)packet->encryptedData.size);
-    stateManager->setState(DROP);
+    discardPartialHandshake();
     return;
   }
 
@@ -382,14 +404,14 @@ static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* sessi
                                                packet->encryptedData.size);
   if (!pb_decode(&stream, toothpaste_HandshakePacket_fields, &fragment)) {
     ESP_LOGE(TAG, "Suite-2 handshake decode failed: %s", PB_GET_ERROR(&stream));
-    stateManager->setState(DROP);
+    discardPartialHandshake();
     return;
   }
 
   if (fragment.type > 0xFF) {
     ESP_LOGW(TAG, "Suite-2 handshake type=%lu out of range, dropped",
              (unsigned long)fragment.type);
-    stateManager->setState(DROP);
+    discardPartialHandshake();
     return;
   }
 
@@ -772,6 +794,7 @@ void packetTask(void* params)
         }
         else if (toothpaste::v3Active()) {
           ESP_LOGW(TAG, "HANDSHAKE_PACKET after suite-2 completion, dropped");
+          discardPartialHandshake();
           stateManager->setState(DROP);
         }
         else {
