@@ -40,7 +40,7 @@ const boardEntry = (name: string, flashSize: string, size: number, sha256: strin
 
 const manifest: FirmwareManifest = {
     version: FIRMWARE_MANIFEST_VERSION,
-    tag: "v9.9.9",
+    tag: "fw-v9.9.9",
     boards: [
         boardEntry("4MB_MBEDTLS_LED48", "4MB", 4, "0".repeat(64)),
         boardEntry("8MB_MBEDTLS", "8MB", 8, "1".repeat(64)),
@@ -82,7 +82,7 @@ describe("canonical manifest encoding", () => {
                     size: 8,
                 },
             ],
-            tag: "v9.9.9",
+            tag: "fw-v9.9.9",
             version: 1,
         });
         expect(new TextDecoder().decode(canonicalManifestBytes(manifest))).toBe(expected);
@@ -200,7 +200,22 @@ describe("manifest parsing", () => {
     });
 
     it("rejects a malformed tag", () => {
-        expect(() => parseManifest(JSON.stringify({ ...manifest, tag: "../v1" }))).toThrow(/tag/);
+        // The tag becomes a URL path segment (releaseUrl), and the release
+        // workflow passes $GITHUB_REF_NAME through unchanged. `+` and `-rc1`
+        // are valid git tags but no client can place them in a path safely.
+        for (const tag of ["../v1", "fw-v1/hotfix", "v9.9.9", "fw-v1.0.0-", "fw-v1.0+build/1"]) {
+            expect(() => parseManifest(JSON.stringify({ ...manifest, tag }))).toThrow(/tag/);
+        }
+    });
+
+    it("accepts the tag forms the release workflow actually produces", () => {
+        // PRE-RELEASE AND BUILD METADATA are kept: `isFirmwareRelease` filters
+        // prereleases at release selection, but a manifest that already exists
+        // must still parse, otherwise one `--prerelease` run poisons every
+        // later build.
+        for (const tag of ["fw-v1.0.0", "fw-v1.0.0-rc1", "fw-v1.0.0+build.7", "fw-v1.0.0-rc1+build.7"]) {
+            expect(parseManifest(JSON.stringify({ ...manifest, tag })).tag).toBe(tag);
+        }
     });
 
     it("rejects a duplicate file", () => {

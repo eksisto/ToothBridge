@@ -25,6 +25,19 @@ export const FIRMWARE_ASSET_PREFIX = "ToothBridgeFirmware_";
 export const MANIFEST_FILE = "manifest.json";
 export const SIGNATURE_FILE = "manifest.json.sig";
 
+/**
+ * Full firmware tag: `fw-v<major>.<minor>.<patch>` plus optional pre-release
+ * and/or build metadata (`-rc1`, `+build.7`, `-rc1+build.7`).
+ *
+ * Enforced on both sides because the tag ends up in a URL path: the release
+ * workflow passes `$GITHUB_REF_NAME` straight to tools/sign_firmware.py, and
+ * fetch-firmware.mjs copies it into public/firmware/<tag>/. A tag with `/`, `..`
+ * or whitespace would either escape that directory or be rejected by a client
+ * that already has an older manifest — tools/sign_firmware.py carries the same
+ * pattern, and tools/test_firmware_manifest.sh fails if the two drift apart.
+ */
+export const FIRMWARE_TAG_PATTERN = /^fw-v\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
 export interface FirmwareBoard {
     /** Stable id, equal to the asset name suffix: "4MB_MBEDTLS_LED48". */
     board: string;
@@ -182,7 +195,7 @@ export function validateManifest(raw: unknown): FirmwareManifest {
     if (doc.version !== FIRMWARE_MANIFEST_VERSION) {
         throw new Error(`Unsupported manifest version ${String(doc.version)}`);
     }
-    if (typeof doc.tag !== "string" || !/^[A-Za-z0-9._-]+$/.test(doc.tag)) {
+    if (typeof doc.tag !== "string" || !FIRMWARE_TAG_PATTERN.test(doc.tag)) {
         throw new Error("Firmware manifest has an invalid tag");
     }
     if (!Array.isArray(doc.boards) || doc.boards.length === 0) {

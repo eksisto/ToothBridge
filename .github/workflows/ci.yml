@@ -45,8 +45,11 @@ jobs:
       # not match the key bytes, every client rejects a genuine release.
       - name: Check pinned public key
         run: python tools/firmware_signing_key.py show --public-key web/src/services/firmware/firmwarePublicKey.json
-      # Round trip, tamper detection, and Python-signer vs TypeScript-verifier
-      # canonical byte agreement. Uses a throwaway key, never the release key.
+      # Round trip, tamper detection, Python-signer vs TypeScript-verifier
+      # canonical byte agreement, and the manifest shape gate. The last one is
+      # the release-side duplicate of validateManifest(): a tag or field the
+      # browser refuses now fails here instead of in every later app build
+      # (B06-R1). Uses a throwaway key, never the release key.
       - name: Manifest sign and verify
         run: tools/test_firmware_manifest.sh
 

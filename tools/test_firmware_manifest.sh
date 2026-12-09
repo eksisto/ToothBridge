@@ -112,32 +112,69 @@ if "$PYTHON" "$ROOT/tools/sign_firmware.py" verify \
 fi
 echo "PASS missing binary rejected"
 
-# 5b. The two canonical-form constraints. The manifest is signed *after* the
-#     offending change, so the signature itself is valid: the only thing that can
-#     reject it is the constraint under test.
-"$PYTHON" - "$ROOT/tools" "$BUILD_DIR" <<'PY'
+# 5b. Shape constraints the browser applies. Each case is signed *after* the
+#     offending change, so the signature itself is valid: the only thing that
+#     can reject it is the constraint under test. verify() and sign() both run
+#     check_manifest_shape(), so a shape the client refuses never gets published.
+sign_shaped() {
+  local name="$1" mutate="$2"
+  "$PYTHON" - "$ROOT/tools" "$BUILD_DIR" "$name" "$mutate" <<'PY'
 import base64, importlib.util, json, sys
 from pathlib import Path
 
-tools, build = Path(sys.argv[1]), Path(sys.argv[2])
+tools, build, name, mutate = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
 spec = importlib.util.spec_from_file_location("sign_firmware", tools / "sign_firmware.py")
 sf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sf)
 
 doc = json.loads((build / "release" / "manifest.json").read_text())
-doc["minVersion"] = 2
+exec(mutate, {"doc": doc})
 signature = sf.load_private_key(build / "key.json").sign(sf.canonical_bytes(doc))
-out = build / "extra-field"
+out = build / name
 out.mkdir(parents=True, exist_ok=True)
 (out / "manifest.json").write_text(sf.format_manifest(doc))
 (out / "manifest.json.sig").write_text(base64.b64encode(signature).decode() + "\n")
 for board in doc["boards"]:
-    (out / board["file"]).write_bytes((build / "release" / board["file"]).read_bytes())
+    # A mutated entry may not name a real asset; the gate under test runs
+    # before any file is opened, so the copy is best effort.
+    source = build / "release" / board["file"].split("/")[-1]
+    if source.is_file():
+        (out / board["file"]).write_bytes(source.read_bytes())
 PY
+  if "$PYTHON" "$ROOT/tools/sign_firmware.py" verify \
+    --public-key "$BUILD_DIR/public.json" "$BUILD_DIR/$name" > /dev/null 2>&1; then
+    fail "manifest shape accepted: $name"
+  fi
+}
+
+# The tag is a URL path segment and the release workflow passes $GITHUB_REF_NAME
+# through unchanged: `fw-v1.0.0+build` and `fw-v1/hotfix` are legal git tags that
+# the browser rejects. A release signed with one of them makes every later
+# `npm run build` exit 1 until a conforming tag is published. (B06-R1)
+i=0
+for tag in '"fw-v1.0.0+build/1"' '"fw-v1/hotfix"' '"v1.0.0"' '"fw-v1.0.0-"' '"fw-v1.0.0/../x"'; do
+  i=$((i + 1))
+  sign_shaped "tag-$i" "doc['tag'] = $tag"
+done
+# The remaining validateManifest() constraints. Nothing downstream would catch
+# these: the release job reports PASS and the release is published.
+sign_shaped "version" "doc['version'] = 2"
+sign_shaped "version-float" "doc['version'] = 1.0"
+sign_shaped "no-boards" "doc['boards'] = []"
+sign_shaped "file-path" "doc['boards'][0]['file'] = '../../etc/shadow'"
+sign_shaped "file-prefix" "doc['boards'][0]['file'] = 'firmware.bin'"
+sign_shaped "sha256-short" "doc['boards'][0]['sha256'] = 'abc'"
+sign_shaped "size-zero" "doc['boards'][0]['size'] = 0"
+sign_shaped "size-float" "doc['boards'][0]['size'] = 4096.0"
+sign_shaped "flash-size" "doc['boards'][0]['flashSize'] = '4'"
+sign_shaped "missing-field" "del doc['boards'][0]['label']"
+sign_shaped "duplicate-board" "doc['boards'][1]['file'] = doc['boards'][0]['file']"
+
 if "$PYTHON" "$ROOT/tools/sign_firmware.py" verify \
   --public-key "$BUILD_DIR/public.json" "$BUILD_DIR/extra-field" > /dev/null 2>&1; then
   fail "unknown manifest field accepted"
 fi
+echo "PASS manifest shape gate rejects what the browser rejects"
 
 # A non-ASCII value cannot be canonicalized at all: json.dumps would escape it
 # and JSON.stringify would not, so the signed bytes would depend on the side.
@@ -198,6 +235,42 @@ sed -i "s#PACKAGE#$ROOT/web#g" "$BUILD_DIR/check.mjs"
 check_output="$(cd "$ROOT/web" && node "$BUILD_DIR/check.mjs" "$BUILD_DIR/release" "$BUILD_DIR/public.json")"
 grep -q "^TS-CANONICAL " <<< "$check_output" || fail "TypeScript verification"
 grep -q "^TS-REJECTED " <<< "$check_output" || fail "TypeScript tamper detection"
+
+# 6b. The tag charset is duplicated on purpose (Python release gate, browser
+#     parser). A one-sided change is exactly what B06-R1 was: the release
+#     reports PASS and every later app build exits 1. Compare the two patterns
+#     over one tag matrix instead of trusting that they were copied right.
+cat > "$BUILD_DIR/tags.mjs" <<'MJS'
+import { FIRMWARE_TAG_PATTERN } from "PACKAGE/src/services/firmware/manifest.ts";
+
+const tags = [
+    "fw-v1.0.0", "fw-v1.0.0-rc1", "fw-v1.0.0+build.7", "fw-v1.0.0-rc1+build.7",
+    "fw-v1.0.0-", "fw-v1.0.0+build/1", "fw-v1/hotfix", "v1.0.0", "fw-v1.0",
+    "..", "fw-v1.0.0+", "fw-v1.0.0 ", "fw-v1.0.0\n",
+];
+for (const tag of tags) console.log(`${FIRMWARE_TAG_PATTERN.test(tag) ? 1 : 0} ${JSON.stringify(tag)}`);
+MJS
+sed -i "s#PACKAGE#$ROOT/web#g" "$BUILD_DIR/tags.mjs"
+cat > "$BUILD_DIR/tags.py" <<'PY'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("sign_firmware", sys.argv[1] + "/sign_firmware.py")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+tags = [
+    "fw-v1.0.0", "fw-v1.0.0-rc1", "fw-v1.0.0+build.7", "fw-v1.0.0-rc1+build.7",
+    "fw-v1.0.0-", "fw-v1.0.0+build/1", "fw-v1/hotfix", "v1.0.0", "fw-v1.0",
+    "..", "fw-v1.0.0+", "fw-v1.0.0 ", "fw-v1.0.0\n",
+]
+for tag in tags:
+    print(f"{1 if module.TAG_PATTERN.match(tag) else 0} {json.dumps(tag)}")
+PY
+ts_tags="$(cd "$ROOT/web" && node "$BUILD_DIR/tags.mjs")"
+py_tags="$("$PYTHON" "$BUILD_DIR/tags.py" "$ROOT/tools")"
+if [[ "$ts_tags" != "$py_tags" ]]; then
+  diff <(echo "$py_tags") <(echo "$ts_tags") >&2 || true
+  fail "tag pattern differs between sign_firmware.py and manifest.ts"
+fi
+echo "PASS tag charset agrees (Python signer == TypeScript verifier)"
 
 # 7. Compare canonical forms byte for byte: the signer's signed bytes vs the
 #    browser's canonical bytes.

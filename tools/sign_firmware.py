@@ -47,6 +47,21 @@ BOARD_FIELDS = {"board", "file", "label", "flashSize", "size", "sha256"}
 # Added by web/scripts/fetch-firmware.mjs to the copy it serves; not signed.
 SERVED_ONLY_FIELDS = {"signature"}
 
+# The tag is a git tag (firmware-release.yml passes $GITHUB_REF_NAME straight
+# through) and the browser uses it as a URL path segment (`/firmware/<tag>/`),
+# so it may not contain `/`, `..`, whitespace or any character the client
+# rejects. web/src/services/firmware/manifest.ts carries the same pattern.
+# \Z rather than $: Python's $ also matches before a trailing newline, and
+# JavaScript's does not. Without this a tag with a stray "\n" would pass the
+# release gate and be rejected by every client.
+TAG_PATTERN = re.compile(r"^fw-v\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\Z")
+# The browser stores size as a JS number, so anything above 2**53 - 1 cannot be
+# represented there and would fail the round trip through JSON.
+SIZE_LIMIT = 2**53 - 1
+# Mirrors validateBoard()'s /^\d+MB$/ in web/src/services/firmware/manifest.ts.
+FLASH_SIZE = re.compile(r"^\d+MB$")
+SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+
 # json.dumps(ensure_ascii=True) escapes non-ASCII characters while
 # JSON.stringify emits them raw, so the two canonical forms would differ.
 PRINTABLE_ASCII = re.compile(r"^[\x20-\x7e]*$")
@@ -71,13 +86,31 @@ def require_ascii(value: object, where: str = "manifest") -> None:
 
 
 def check_manifest_shape(manifest: dict) -> None:
-    """The browser rejects unknown fields; catch them here before a release."""
+    """Reject any manifest the browser would reject.
+
+    This is the release-side gate. `verify` runs it before checking the
+    signature and `sign` runs it before writing anything, so a shape the client
+    refuses can never reach a release: the browser's rules are duplicated here
+    on purpose, and tools/test_firmware_manifest.sh holds the two in sync.
+    """
     unknown = set(manifest) - MANIFEST_FIELDS - SERVED_ONLY_FIELDS
     if unknown:
         raise SystemExit(f"error: manifest.json has unknown field(s): {', '.join(sorted(unknown))}")
+    version = manifest.get("version")
+    if isinstance(version, bool) or not isinstance(version, int) or version != MANIFEST_VERSION:
+        raise SystemExit(f"error: manifest.json version must be {MANIFEST_VERSION}, got {version!r}")
+    tag = manifest.get("tag")
+    if not isinstance(tag, str) or not TAG_PATTERN.match(tag):
+        raise SystemExit(
+            f"error: manifest.json tag {tag!r} is not a fw-v<major>.<minor>.<patch> tag; "
+            "the release workflow passes $GITHUB_REF_NAME and the browser reads it as a path segment"
+        )
     boards = manifest.get("boards")
     if not isinstance(boards, list):
         raise SystemExit("error: manifest.json has no boards list")
+    if not boards:
+        raise SystemExit("error: manifest.json lists no boards")
+    seen: set[str] = set()
     for index, board in enumerate(boards):
         if not isinstance(board, dict):
             raise SystemExit(f"error: manifest.json board #{index} is not an object")
@@ -86,6 +119,44 @@ def check_manifest_shape(manifest: dict) -> None:
             raise SystemExit(
                 f"error: manifest.json board #{index} has unknown field(s): {', '.join(sorted(unknown))}"
             )
+        missing = BOARD_FIELDS - set(board)
+        if missing:
+            raise SystemExit(
+                f"error: manifest.json board #{index} is missing field(s): {', '.join(sorted(missing))}"
+            )
+        _check_board(board, index, seen)
+
+
+def _check_board(board: dict, index: int, seen: set[str]) -> None:
+    """Board-level rules, mirroring validateBoard() in the browser."""
+    where = f"manifest.json board #{index}"
+    name = board["file"]
+    if not isinstance(name, str) or not name:
+        raise SystemExit(f"error: {where} file must be a non-empty string")
+    if not name.startswith(BOARD_PREFIX) or not name.endswith(".bin"):
+        raise SystemExit(f'error: {where}: file name must be "{BOARD_PREFIX}*.bin", got {name!r}')
+    if "/" in name or "\\" in name or ".." in name:
+        raise SystemExit(f"error: {where}: file name must not contain a path, got {name!r}")
+    if name in seen:
+        raise SystemExit(f"error: {where}: duplicate file {name}")
+    seen.add(name)
+
+    digest = board["sha256"]
+    if not isinstance(digest, str) or not SHA256_HEX.fullmatch(digest.lower()):
+        raise SystemExit(f"error: {where}: sha256 must be 64 hex characters, got {digest!r}")
+
+    size = board["size"]
+    if isinstance(size, bool) or not isinstance(size, int) or size <= 0 or size > SIZE_LIMIT:
+        raise SystemExit(f"error: {where}: size must be a positive integer, got {size!r}")
+
+    flash_size = board["flashSize"]
+    if not isinstance(flash_size, str) or not FLASH_SIZE.match(flash_size):
+        raise SystemExit(f'error: {where}: flashSize must look like "4MB", got {flash_size!r}')
+
+    for field in ("board", "label"):
+        value = board[field]
+        if not isinstance(value, str) or not value:
+            raise SystemExit(f"error: {where} {field} must be a non-empty string")
 
 
 def canonical_bytes(manifest: dict) -> bytes:
@@ -181,6 +252,9 @@ def build_manifest(tag: str, binaries: list[Path]) -> dict:
 
 def sign_command(args: argparse.Namespace) -> int:
     manifest = build_manifest(args.tag, args.binaries)
+    # Same gate the browser applies before it accepts a manifest. Running it
+    # before signing means a shape the client refuses never gets a signature.
+    check_manifest_shape(manifest)
     key = load_private_key(args.private_key)
     payload = canonical_bytes(manifest)
     signature = key.sign(payload)

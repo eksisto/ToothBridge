@@ -25,6 +25,7 @@ on:
       - 'fw-v*'
   workflow_dispatch:
 
+
 jobs:
   build:
     name: Build ${{ matrix.config }}
@@ -96,7 +97,6 @@ jobs:
     # Only tagged builds are published, so only they get signed. A manually
     # dispatched run still produces build artifacts for inspection.
     if: startsWith(github.ref, 'refs/tags/fw-v')
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -131,6 +131,23 @@ jobs:
           printf '%s\n' "$FIRMWARE_SIGNING_KEY" > "$RUNNER_TEMP/signing/key.json"
           chmod 600 "$RUNNER_TEMP/signing/key.json"
 
+      - name: Check the tag can be published
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          # The tag is passed to sign_firmware.py as-is and ends up as a URL
+          # path segment in the app. Rejecting it here fails the run before a
+          # release exists that no client can read (B06-R1).
+          python - <<'PY'
+          import os, re, sys
+          tag = os.environ["TAG_NAME"]
+          pattern = r"^fw-v\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\Z"
+          if not re.fullmatch(pattern, tag):
+              print(f"::error::tag {tag!r} is not fw-v<major>.<minor>.<patch>; "
+                    "clients read it as a URL path segment")
+              sys.exit(1)
+          PY
+
       - name: Sign manifest
         run: |
           python tools/sign_firmware.py sign \
@@ -140,8 +157,10 @@ jobs:
             --out-dir release-artifacts \
             release-artifacts/ToothBridgeFirmware_*.bin
 
-      # Verify with the pinned public key only: this is the same check the web
-      # app performs, so a signature the app would reject fails the release.
+      # Verify with the pinned public key only. sign_firmware.py verify runs
+      # check_manifest_shape() first, which is a superset of what
+      # validateManifest() in the app checks (tag charset, version, file name,
+      # sha256 shape, size), so a manifest the app would refuse fails here.
       - name: Verify signature and every hash
         run: |
           python tools/sign_firmware.py verify \

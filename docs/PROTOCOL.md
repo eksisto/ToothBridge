@@ -481,6 +481,22 @@ Suite 2 的握手不依赖任何经典公钥：被动录制的流量在 ML-KEM-1
 
 校验顺序固定为：解析并校验字段 → 验证签名（对校验后的对象算规范化字节）→ 比对下载文件的长度与 SHA-256。任一步失败就停止，不回退到更旧的清单。`board` 与 `file` 必须一一对应，`file` 必须以 `ToothBridgeFirmware_` 开头且不含路径分隔符。
 
+
+清单的形状规则两端一致（`tools/sign_firmware.py` 的 `check_manifest_shape()` 与 `web/src/services/firmware/manifest.ts` 的 `validateManifest()`，`tools/test_firmware_manifest.sh` 逐条比对）：
+
+| 字段 | 规则 |
+|---|---|
+| `version` | 恰好 `1`（整数） |
+| `tag` | `^fw-v\d+\.\d+\.\d+([-.][0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`。它是构建目录名与 URL 路径段，因此不允许 `/`、`..` 或空白；`fw-v1.0.0+build` 这类带 build metadata 的 tag 两端都接受 |
+| `boards` | 非空数组，`file` 不得重复 |
+| `board` / `label` | 非空可打印 ASCII |
+| `file` | 以 `ToothBridgeFirmware_` 开头、以 `.bin` 结尾、不含 `/` `\` `..` |
+| `flashSize` | `^\d+MB$` |
+| `size` | 正整数，且不超过 2^53 − 1（JS number 的整数上限） |
+| `sha256` | 64 个十六进制字符（大小写不敏感，输出统一小写） |
+
+发布侧多一道保险：`tools/sign_firmware.py sign` 在写签名之前也跑同一套检查，`firmware-release.yml` 的 sign job 在签名之前先用同一条正则校验 `$GITHUB_REF_NAME`。
+
 ## 加密算法参数
 
 - AES-256-GCM，IV 12 字节（每包随机），tag 16 字节，无 AAD。
