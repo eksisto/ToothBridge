@@ -12,6 +12,9 @@ firmware/build*/
 # Generated full configs from variant builds (committed configs live in sdkconfig.defaults.*)
 firmware/sdkconfig_*
 
+# Temporary handoff document (see .agents/skills/handoff-docs)
+HANDOFF.md
+
 # Python tools
 __pycache__/
 *.py[cod]
