@@ -18,6 +18,14 @@
 
 static const char* TAG = "BLE_TASK";
 
+// packet_gate.h duplicates the frames[] capacity because it must compile on the
+// host without the generated schema. Pin the two together here: changing
+// shared/toothpacket.options without updating the gate then fails the build.
+static_assert(sizeof(((toothpaste_MousePacket*)nullptr)->frames) /
+                      sizeof(((toothpaste_MousePacket*)nullptr)->frames[0]) ==
+                  toothpaste::kMouseFrameCapacity,
+              "kMouseFrameCapacity must match MousePacket.frames max_count");
+
 // Handshake reassembly state (PQC_PLAN.md batch 1). One message at a time per
 // connection; the mutex serializes packetTask (feed/poll) against the BLE
 // callbacks (reset on connect/disconnect).
@@ -587,8 +595,18 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
     case toothpaste_EncryptedData_mousePacket_tag:
     {
       auto& mp = decrypted.packetData.mousePacket;
-      ESP_LOGD(TAG, "MOUSE     decrypt=%lldus  frames=%lu  L=%ld R=%ld M=%ld wheel=%ld",
-        decryptUs, mp.num_frames, mp.l_click, mp.r_click, mp.m_click, mp.wheel);
+      size_t frames = 0;
+      // num_frames is a uint32 field with no relation to frames[20]; acting on
+      // it indexes past the array (HIGH bound) and, at >= 256, keeps an 8-bit
+      // loop counter inside the array forever. Reject inconsistent packets.
+      if (!toothpaste::mouseFramesUsable(mp.num_frames, mp.frames_count, &frames)) {
+        ESP_LOGW(TAG, "MOUSE     rejected: num_frames=%lu frames_count=%u",
+                 (unsigned long)mp.num_frames, (unsigned)mp.frames_count);
+        stateManager->setState(DROP);
+        break;
+      }
+      ESP_LOGD(TAG, "MOUSE     decrypt=%lldus  frames=%u  L=%ld R=%ld M=%ld wheel=%ld",
+        decryptUs, (unsigned)frames, mp.l_click, mp.r_click, mp.m_click, mp.wheel);
       moveMouse(mp);
       break;
     }

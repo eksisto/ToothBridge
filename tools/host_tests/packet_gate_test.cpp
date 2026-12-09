@@ -1,4 +1,4 @@
-// Host tests for the incoming data-path admission rules (FIX_PLAN PH-01).
+// Host tests for the incoming data-path admission rules (FIX_PLAN PH-01/PH-03).
 //
 // packet_gate.h is pure: no ESP-IDF, no mbedTLS, no protobuf. Every rule it
 // encodes was reachable from an unpaired BLE central, so the boundaries are
@@ -10,6 +10,10 @@
 //   payloadGate()       - a v2/suite-2 session may only drive HID, files or the
 //                         device name after VERIFY proved the key; VERIFY itself
 //                         is exempt, or the handshake could never complete.
+//   mouseFramesUsable() - num_frames (peer-controlled uint32) and frames_count
+//                         (nanopb's decoded count, <= 20) must agree. Exercised
+//                         as the full declared x decoded matrix.
+//
 // The two gates are separate because they run at different points: the first
 // before the ciphertext is touched, the second after the payload is known.
 
@@ -17,11 +21,21 @@
 
 #include <cstdio>
 #include <initializer_list>
+#include <string>
 
 namespace {
 
 int failures = 0;
 int checks = 0;
+
+void check(bool cond, const char* what)
+{
+    checks++;
+    if (!cond) {
+        failures++;
+        std::fprintf(stderr, "FAIL: %s\n", what);
+    }
+}
 
 void checkGate(toothpaste::DataGate actual, toothpaste::DataGate expected,
                const char* what)
@@ -144,6 +158,50 @@ void testPayloadGateNeedsVerification()
     }
 }
 
+void testMouseFrames()
+{
+    using namespace toothpaste;
+    check(kMouseFrameCapacity == 20, "frame capacity matches .options max_count:20");
+
+    // The matrix from the fix plan: every declared count against every decoded
+    // count. Only the diagonal up to the array capacity may be accepted, and the
+    // accepted loop bound must be exactly frames_count.
+    const uint32_t declared[] = {0, 1, 19, 20, 21, 255, 256, 1000, 0xffffffffu};
+    const size_t decoded[] = {0, 1, 20};
+
+    for (uint32_t numFrames : declared) {
+        for (size_t framesCount : decoded) {
+            size_t out = 999;
+            const bool accepted = mouseFramesUsable(numFrames, framesCount, &out);
+
+            // frames_count > 20 is impossible for nanopb but must still be
+            // refused if a future options bump raises the two out of step.
+            const bool expected = (numFrames == framesCount) &&
+                                  (framesCount <= kMouseFrameCapacity);
+            const std::string what = "num_frames=" + std::to_string(numFrames) +
+                                     " frames_count=" + std::to_string(framesCount);
+            check(accepted == expected, what.c_str());
+            if (accepted) {
+                check(out == framesCount, "accepted loop bound equals frames_count");
+            } else {
+                check(out == 999, "rejected packet leaves the out count untouched");
+            }
+        }
+    }
+
+    // frames_count above the array capacity: no num_frames value can rescue it.
+    for (uint32_t numFrames : declared) {
+        check(mouseFramesUsable(numFrames, 21, nullptr) == false,
+              "21 decoded frames never accepted");
+        size_t out = 0;
+        check(mouseFramesUsable(numFrames, 21, &out) == false,
+              "21 decoded frames never accepted");
+    }
+
+    // A null out pointer is a programming error, not a valid packet.
+    check(mouseFramesUsable(20, 20, nullptr) == false, "null out pointer refused");
+}
+
 }  // namespace
 
 int main()
@@ -156,6 +214,7 @@ int main()
     testDataGateBlockedHandshake();
     testPayloadGateVerifyIsExempt();
     testPayloadGateNeedsVerification();
+    testMouseFrames();
 
     if (failures != 0) {
         std::fprintf(stderr, "%d of %d checks failed\n", failures, checks);

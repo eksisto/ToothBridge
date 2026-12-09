@@ -180,36 +180,21 @@ void consumerControlPress(toothpaste_ConsumerControlPacket& controlPacket){
 
 }
 
-// Unpack a mouse packet from a byte array and move the mouse accordingly
-void moveMouse(uint8_t* mousePacket) {
-    if(!mousePacket) return;
-
-    // First byte = numFrames
-    uint8_t numFrames = std::min(mousePacket[0], uint8_t(10));
-
-    // int32 frames start at offset 4 (because of JS padding)
-    int32_t* ints = reinterpret_cast<int32_t*>(mousePacket + 3);
-
-    // Move mouse for each frame
-    for(uint8_t i = 0; i < numFrames; i++){
-        int32_t x = ints[i*2];
-        int32_t y = ints[i*2 + 1];
-        moveMouse(x, y, 0, 0, 0, 0);
-    }
-
-    // Left/right click states come after the frames
-    int32_t* clicks = ints + numFrames * 2;
-    int32_t LClick = clicks[0];
-    int32_t RClick = clicks[1];
-
-    // Handle Click
-    moveMouse(0, 0, LClick, RClick, 0, 0);
-}
-
 // Unpack a toothpacket_MousePacket and move the mouse accordingly
 void moveMouse(toothpaste_MousePacket& mousePacket) {
-    // Move mouse for each frame
-    for(uint8_t i = 0; i < mousePacket.num_frames; i++){
+    // Bound the loop by frames_count (what nanopb actually decoded) and by the
+    // array itself. num_frames is a uint32 the peer controls: as the loop bound
+    // it read past frames[20], and at >= 256 an 8-bit counter wraps and stays
+    // in range forever. ble_taskexec.cpp rejects mismatched counts before we
+    // get here; this is the second line of defence so a future caller cannot
+    // reintroduce the bug. Capacity comes from the declared array, not a copy
+    // of the .options value.
+    constexpr size_t kFrameCapacity =
+        sizeof(mousePacket.frames) / sizeof(mousePacket.frames[0]);
+    const size_t numFrames = mousePacket.frames_count < kFrameCapacity
+                                 ? mousePacket.frames_count
+                                 : kFrameCapacity;
+    for(size_t i = 0; i < numFrames; i++){
         int32_t x = mousePacket.frames[i].x;
         int32_t y = mousePacket.frames[i].y;
         moveMouse(x, y, 0, 0, 0, 0);

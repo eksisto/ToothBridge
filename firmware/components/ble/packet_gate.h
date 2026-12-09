@@ -4,17 +4,21 @@
 #include <cstddef>
 #include <cstdint>
 
-// Admission rules for the incoming data path (FIX_PLAN PH-01).
+// Admission rules for the incoming data path (FIX_PLAN PH-01 / PH-03).
 //
 // The firmware used to reach decryptSendString() without ever asking whether a
 // session key existed. aesKey is a zero-filled array until a handshake installs
 // one, so a packet sealed with 32 zero bytes passed GCM authentication and any
-// BLE central could type into the host.
+// BLE central could type into the host. The same path trusted num_frames (a
+// uint32 sender field) as a loop bound over frames[20].
 //
 // Every rule is a pure function so tools/host_tests can exercise the boundaries
 // without ESP-IDF, mbedTLS or protobuf. ble_taskexec.cpp is the only firmware
 // caller; the host test is tools/host_tests/packet_gate_test.cpp.
 namespace toothpaste {
+
+// MousePacket.frames capacity (shared/toothpacket.options: max_count:20).
+constexpr size_t kMouseFrameCapacity = 20;
 
 // cryptoSuite values defined by docs/PROTOCOL.md. Anything else must be
 // rejected with UNSUPPORTED_SUITE and never downgraded.
@@ -59,6 +63,13 @@ inline DataGate dataGate(bool hasSessionKey, uint32_t packetSuite,
 inline DataGate payloadGate(bool sessionVerified, SessionSuite sessionSuite,
                             PayloadClass payload);
 
+// True when the packet's frame count is self-consistent and within capacity.
+// On success *outCount is the number of frames to act on. A mismatch between
+// num_frames and frames_count means the peer sent a malformed packet: reject
+// it instead of clamping, so the two fields can never disagree on the wire.
+inline bool mouseFramesUsable(uint32_t numFrames, size_t framesCount,
+                              size_t* outCount);
+
 // ---------------------------------------------------------------------------
 
 inline DataGate dataGate(bool hasSessionKey, uint32_t packetSuite,
@@ -102,6 +113,16 @@ inline DataGate payloadGate(bool sessionVerified, SessionSuite sessionSuite,
     // kNone (v1) and kBlocked: kBlocked never reaches a payload because
     // dataGate refused the packet already.
     return DataGate::kAccept;
+}
+
+inline bool mouseFramesUsable(uint32_t numFrames, size_t framesCount,
+                              size_t* outCount)
+{
+    if (outCount == nullptr) return false;
+    if (framesCount > kMouseFrameCapacity) return false;
+    if (numFrames != static_cast<uint32_t>(framesCount)) return false;
+    *outCount = framesCount;
+    return true;
 }
 
 }  // namespace toothpaste

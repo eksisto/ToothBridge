@@ -44,8 +44,8 @@ HKDF 会话密钥派生 → AES-256-GCM 解密 → USB HID 键盘/消费控制�
     # (只在 v2/suite 2 下有效:需要在真实握手序列中插入被拒绝的分片)
     python3 tools/ble_probe.py --verify-only --handshake-fault
 
-    # 数据门禁回归:在 v2/suite 2 会话里发一条 suite 0 的数据包。
-    # 固件必须拒绝、不得产生 HID 输出。只在 --verify-only 下有效。
+    # 数据门禁回归:发 num_frames>frames_count 的鼠标包与套件降级包。
+    # 固件必须全部拒绝、不得产生 HID 输出。只在 --verify-only 下有效。
     python3 tools/ble_probe.py --verify-only --test-data-gate
 
     # v2 混合握手(旧固件路径):AUTH 声明 suite 1,收到 KEM_PUB 后回 KEM_CT,
@@ -647,16 +647,32 @@ async def send_handshake_fault(client, suite: int, k0: bytes | None = None) -> N
 
 
 async def send_gate_faults(client, aes_key: bytes, suite: int) -> None:
-    """在 v2/suite 2 会话里发一条 suite 0 的数据包,验证套件降级被拒绝。
+    """发送固件必须拒绝的数据包,验证 PROTOCOL.md「数据门禁」的两条规则。
 
-    判据在固件 UART 日志:`data dropped (downgrade attempt)`,且没有 HID 输出。
+    期望都不产生 HID 动作,判据在固件 UART 日志:
+      1. num_frames=1000、frames 1 条        -> `MOUSE rejected`
+      2. num_frames=21、frames 20 条         -> `MOUSE rejected`
+      3. v2/suite 2 会话里发 cryptoSuite=0   -> `downgrade attempt`
+
     "没有会话密钥"那条门禁无法在已认证的连接上模拟,由主机测试
     tools/test_packet_gate.sh 覆盖。
     """
+    def mouse_inner(num_frames: int, frames: int) -> bytes:
+        # EncryptedData{packetType=MOUSE(2), mousePacket=field 4};
+        # MousePacket{num_frames=field 1, frames=field 2}; Frame{x=1, y=2}
+        mp = _vi(1, num_frames)
+        for _ in range(frames):
+            mp += _ld(2, _vi(1, 0) + _vi(2, 0))
+        return _vi(1, 2) + _ld(4, mp)
+
+    cases = [
+        (mouse_inner(1000, 1), "num_frames=1000 frames=1", suite),
+        (mouse_inner(21, 20), "num_frames=21 frames=20", suite),
+    ]
     if suite == 0:
-        log("(v1 会话没有可降级的套件,跳过)")
-        return
-    cases = [(keyboard_inner("GATE-LEAK"), "cryptoSuite=0 键盘包", 0)]
+        log("(v1 会话跳过套件降级包:suite 0 在 v1 里是合法的,发了会真打字)")
+    else:
+        cases.append((keyboard_inner("GATE-LEAK"), "cryptoSuite=0 键盘包", 0))
     for inner, description, packet_suite in cases:
         iv = os.urandom(12)
         ct_tag = AESGCM(aes_key).encrypt(iv, inner, None)
@@ -665,8 +681,9 @@ async def send_gate_faults(client, aes_key: bytes, suite: int) -> None:
         await client.write_gatt_char(TX_CHAR, pkt, response=False)
         log(f"==> 门禁测试: {description} (suite={packet_suite})")
         await asyncio.sleep(0.05)
-    log("==> 门禁测试发送完毕;固件日志应出现 "
-        "'data dropped (downgrade attempt)', 且无 HID 输出")
+    log("==> 门禁测试发送完毕;固件日志应出现 'MOUSE rejected'"
+        + (" 与 'downgrade attempt'" if suite != 0 else "")
+        + ", 且无 HID 输出")
 
 
 async def wait_for_pong(notifications: asyncio.Queue, nonce: bytes,

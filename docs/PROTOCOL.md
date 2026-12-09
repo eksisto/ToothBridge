@@ -87,6 +87,9 @@ VERIFY 包很小：明文约 22 字节，加密后连 DataPacket 外层约 60 �
 | tag | bytes | 16 B | GCM tag，AUTH 包为空（16 个 0） |
 | cryptoSuite | uint32 | — | 报文保护套件，缺省 0；未知值必须拒绝，见「cryptoSuite」 |
 
+同一条路径上，`MousePacket.num_frames` 必须等于实际解码出的 `frames_count`
+（上限 20）。两字段不一致的包被视为畸形包整包丢弃，不做截断。
+
 `dataLen` 只在 AUTH 包上有语义（suite-2 标签长度必须是 32）。加密数据包的解密输出
 恒等于 `encryptedData.size`，固件用后者做 `pb_decode` 的可读长度；`dataLen` 写大了
 既不会引起越界读，也不会被当成明文长度。
@@ -111,6 +114,9 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 3. **v2/suite 2 会话必须已完成 VERIFY/PONG。** 密钥相同不等于对端就是登记的那个，
    VERIFY 成功后才允许 HID 与文件分支。v1 会话不强制：0.10.0 之前的发射端不发 VERIFY。
 
+同一条路径上，`MousePacket.num_frames` 必须等于实际解码出的 `frames_count`
+（上限 20）。两字段不一致的包被视为畸形包整包丢弃，不做截断。
+
 `dataLen` 只在 AUTH 包上有语义（suite-2 标签长度必须是 32）。加密数据包的解密输出
 恒等于 `encryptedData.size`，固件用后者做 `pb_decode` 的可读长度；`dataLen` 写大了
 既不会引起越界读，也不会被当成明文长度。
@@ -130,7 +136,7 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 |---|---|---|
 | keyboardPacket (2) | `KeyboardPacket{message, length}`，message ≤ 190 B | 文本输入 |
 | keycodePacket (3) | `KeycodePacket{code, length}`，code ≤ 190 B | 原始键码序列 |
-| mousePacket (4) | `MousePacket{num_frames, frames[], l_click, r_click, wheel, m_click}`，frames 上限见 `.options` | 鼠标移动曲线 + 左/中/右键 + 滚轮 |
+| mousePacket (4) | `MousePacket{num_frames, frames[], l_click, r_click, wheel, m_click}`，frames 上限 20，`num_frames` 必须等于 `frames_count` | 鼠标移动曲线 + 左/中/右键 + 滚轮 |
 | renamePacket (5) | `RenamePacket{message, length}` | 改设备名 |
 | consumerControlPacket (6) | `ConsumerControlPacket{code[], length}` | 消费控制（标准 HID Usage，如音量+ `0x00E9`、音量− `0x00EA`、电源 `0x0030`） |
 | mouseJigglePacket (7) | `MouseJigglePacket{enable}` | 鼠标抖动开关 |
@@ -463,4 +469,4 @@ Suite 2 的握手不依赖任何经典公钥：被动录制的流量在 ML-KEM-1
 
 `tools/ble_probe.py` 是独立于浏览器的发射端实现（Python，bleak + cryptography），用于验证板子的整条数据路径：BLE 写入 → protobuf 解析 → 身份认证 → 密钥派生 → 解密 → USB HID 输出。首次使用需配对（`--pubkey-file` 配合长按 BOOT），之后一条命令自检，音量变化作为自动判据。固件 ≥ 0.15.0 默认走 suite 2：探针读取身份分片、校验 44 字符承诺值、生成 ML-DSA-65 身份；`--v2` / `--v1` 强制旧路径，`--re-pair` 清除整套身份重来。
 
-不敲键盘的验证模式：`--verify-only` 只做 AUTH → CHALLENGE → VERIFY/PONG 并打印固件版本与 `caps`；`--handshake-dummy N` 发送 N 字节假握手消息验证分片重组；`--handshake-partial` 只发第一片、保持连接 6.5 秒验证超时释放；`--handshake-fault` 发 `合法frag0 → 431 B frag1 → 合法frag1`，验证被拒绝的分片会丢弃整条消息（上面「分片规则与上限」的“不能续传”）；`--test-unsupported-suite` 验证未知 `cryptoSuite` 被明确拒绝；`--test-data-gate` 在 v2/suite 2 会话里发一条弱套件数据包，验证数据门禁拒绝且无 HID 输出。均可和 `--verify-only` 组合，判据在固件 UART 日志（见 [SERIAL_DEBUG.md](SERIAL_DEBUG.md)）。`--handshake-dummy` 与 `--handshake-partial` 只在 v1 模式有效（v2/suite 2 下重组器已用于握手，脚本会跳过并说明）；`--handshake-fault` 相反只在 v2/suite 2 下有效，因为它需要在真实握手序列中插入被拒绝的分片。
+不敲键盘的验证模式：`--verify-only` 只做 AUTH → CHALLENGE → VERIFY/PONG 并打印固件版本与 `caps`；`--handshake-dummy N` 发送 N 字节假握手消息验证分片重组；`--handshake-partial` 只发第一片、保持连接 6.5 秒验证超时释放；`--handshake-fault` 发 `合法frag0 → 431 B frag1 → 合法frag1`，验证被拒绝的分片会丢弃整条消息（上面「分片规则与上限」的“不能续传”）；`--test-unsupported-suite` 验证未知 `cryptoSuite` 被明确拒绝；`--test-data-gate` 发 `num_frames` 与 `frames_count` 不一致的鼠标包和弱套件数据包，验证数据门禁拒绝且无 HID 输出。均可和 `--verify-only` 组合，判据在固件 UART 日志（见 [SERIAL_DEBUG.md](SERIAL_DEBUG.md)）。`--handshake-dummy` 与 `--handshake-partial` 只在 v1 模式有效（v2/suite 2 下重组器已用于握手，脚本会跳过并说明）；`--handshake-fault` 相反只在 v2/suite 2 下有效，因为它需要在真实握手序列中插入被拒绝的分片。
