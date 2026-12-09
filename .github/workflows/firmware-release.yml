@@ -25,6 +25,12 @@ on:
       - 'fw-v*'
   workflow_dispatch:
 
+# Default deny. The build job only reads the repository and produces
+# artifacts; the sign job additionally holds FIRMWARE_SIGNING_KEY, so a
+# compromised action there must not inherit a writable token. Only the release
+# job asks for contents: write, and it never sees the key. (B06-R2)
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -56,12 +62,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
 
       - name: Build firmware (${{ matrix.config }})
-        uses: espressif/esp-idf-ci-action@v1
+        uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5 # v1.2.0
         with:
           esp_idf_version: v5.5.4
           target: esp32s3
@@ -85,7 +91,7 @@ jobs:
             0x10000 firmware/build/ToothBridge.bin
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ToothBridgeFirmware_${{ matrix.config }}
           path: ToothBridgeFirmware_${{ matrix.config }}.bin
@@ -97,24 +103,31 @@ jobs:
     # Only tagged builds are published, so only they get signed. A manually
     # dispatched run still produces build artifacts for inspection.
     if: startsWith(github.ref, 'refs/tags/fw-v')
+    # The release key is materialized in this job's environment. A required
+    # reviewer on this environment is the only thing between a compromised tag
+    # and a signature; the secret itself should be scoped to this environment
+    # rather than to the repository.
+    environment: firmware-release
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download all firmware artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           merge-multiple: true
           path: release-artifacts
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       # Exact pins, not the >=50 policy file: from here on the job holds the
       # release signing key, so nothing may be resolved from the index.
+      # --require-hashes is what actually enforces that: a version pin alone
+      # still accepts a re-uploaded wheel with the same version number.
       - name: Install signing dependencies
-        run: pip install -r tools/firmware-signing-lock.txt
+        run: pip install --require-hashes -r tools/firmware-signing-lock.txt
 
       - name: Check merged image layout
         run: python tools/check_firmware_layout.py --assets release-artifacts
@@ -173,7 +186,7 @@ jobs:
             --public-key web/src/services/firmware/firmwarePublicKey.json
 
       - name: Upload signed release
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-release
           path: |
@@ -191,10 +204,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download signed release
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signed-release
           path: release-artifacts
@@ -202,13 +215,15 @@ jobs:
       # Re-verify the bytes that are about to be uploaded. Anything that changed
       # between the signing job and here (or a broken download-artifact) stops
       # the release instead of publishing a manifest that does not match.
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Re-verify before publishing
         run: |
-          pip install -r tools/firmware-signing-requirements.txt
+          # This job can write to the repository, so pin exactly as the sign job
+          # does instead of resolving `cryptography>=50` at publish time.
+          pip install --require-hashes -r tools/firmware-signing-lock.txt
           python tools/sign_firmware.py verify \
             --public-key web/src/services/firmware/firmwarePublicKey.json \
             release-artifacts
@@ -220,7 +235,7 @@ jobs:
           echo "value=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Create release with firmware binaries
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@bf086daee56da7ada83549cda7cd1bdfa0780815 # v3.0.5
         with:
           files: |
             release-artifacts/*.bin

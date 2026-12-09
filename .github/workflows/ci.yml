@@ -14,25 +14,42 @@ jobs:
     name: Crypto policy guard
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # PQC_PLAN.md batch 0: no new MD5 / SHA-1 / RSA < 2048 in first-party code.
       # Existing uses are grandfathered in .github/crypto-policy-allowlist.json.
       - name: Check weak cryptography
         run: python3 tools/check_crypto_policy.py
 
+  release-hygiene:
+    name: Release workflow structure
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # Supply-chain constraints on the release workflows: every action pinned
+      # to a commit, the signing job without a writable token, its dependencies
+      # hash-pinned. None of these are visible in a normal review diff, and all
+      # of them protect the job that holds FIRMWARE_SIGNING_KEY.
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+      - name: Check workflows
+        run: tools/test_workflows.sh
+
   firmware-manifest:
     name: Firmware manifest signing
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # tools/test_firmware_manifest.sh imports the TypeScript verifier
           # straight into Node, which needs type stripping: Node >= 22.18.
           node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       # ML-DSA-65 signing and verification (PQC_PLAN.md batch 4).
@@ -57,13 +74,13 @@ jobs:
     name: Handshake transport host tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 20
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Install web dependencies (noble ML-KEM)
@@ -121,8 +138,8 @@ jobs:
     name: Python probe transport selftest
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Install probe dependencies
@@ -138,8 +155,8 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # Same floor the build scripts need (web/package.json engines).
           node-version: 24
@@ -156,7 +173,7 @@ jobs:
     name: Firmware protobuf schema bounds
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # managed_components/ is fetched by the IDF component manager and is not
       # in the repository, so these nanopb-backed tests would skip. Fetch just
       # the encoder/decoder, pinned to a commit: the generated schema carries a
@@ -178,3 +195,4 @@ jobs:
       # off the 480 B plaintext buffer.
       - name: dataLen bounds
         run: tools/test_datalen_bound.sh
+

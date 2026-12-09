@@ -12,6 +12,8 @@
 | CI 用的私钥拷贝 | 仓库 secret `FIRMWARE_SIGNING_KEY` | 否 |
 | 公钥与指纹 | `web/src/services/firmware/firmwarePublicKey.json` | 是 |
 
+`firmware-release.yml` 的 `sign` job 跑在 `environment: firmware-release` 下。这个 environment 必须在仓库 Settings → Environments 里配置 **required reviewers**，并把这个 secret 放在该 environment 而不是仓库级：否则任何能推 `fw-v*` tag 的人都能让签名密钥进入自己的进程，受保护环境是这段流程里唯一的人工闸门。不是 environment secret 时也能运行，但审计上应视为未受保护。
+
 私钥文件只有三个字段：
 
 ```json

@@ -1,0 +1,22 @@
+# Keeps the pinned workflow actions moving without letting them move on their
+# own. Every `uses:` in .github/workflows is fixed to a 40-character commit SHA
+# (B06-R2 / B12-O3), because a mutable major tag is code that runs with whatever
+# permissions the job has — including the release signing key. Dependabot
+# rewrites the SHA and the trailing `# vX.Y.Z` comment in one PR, so an update is
+# a reviewable diff instead of an implicit one.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # One PR per action: a broken bump should not block the other seven.
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+        update-types:
+          - "patch"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci

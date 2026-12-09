@@ -20,7 +20,11 @@
 
 ### 固件要的
 
-`FIRMWARE_SIGNING_KEY` 仓库 secret 已配置。secret 的值是签名私钥 JSON 文件的全部内容。没配时 sign job 会失败，Release 不会产生。
+`FIRMWARE_SIGNING_KEY` secret 已配置。secret 的值是签名私钥 JSON 文件的全部内容。没配时 sign job 会失败，Release 不会产生。
+
+sign job 运行在 `environment: firmware-release` 下。在 Settings → Environments 里给这个环境配 required reviewers，并把 secret 作为 **environment secret** 存入，而不是仓库 secret——否则任何能推 `fw-v*` tag 的人都能让私钥进入自己的进程。
+
+另外，tag 名必须匹配 `^fw-v\d+\.\d+\.\d+([-.][0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`。`fw-v1.0.0+build` 合这条规则；`fw-v1/hotfix`、`fw-v1.0+build` 之类会被 sign job 在签名之前拒掉——目的是防止发出一个所有客户端都读不进来的 Release。
 
 secret 里的私钥还必须与仓库里的公钥配对。检查公钥：
 
