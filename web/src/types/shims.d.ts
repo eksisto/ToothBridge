@@ -35,21 +35,3 @@ declare module "argon2-wasm-esm" {
   export default argon2;
 }
 
-declare module "secure-web-storage" {
-  interface SecureStorageHooks {
-    hash: (key: string) => string;
-    encrypt: (data: string) => string;
-    decrypt: (data: string) => string;
-  }
-
-  export default class SecureStorage implements Storage {
-    constructor(storage: Storage, hooks: SecureStorageHooks);
-    readonly length: number;
-    clear(): void;
-    getItem(key: string): string | null;
-    key(index: number): string | null;
-    removeItem(key: string): void;
-    setItem(key: string, value: string): void;
-    [key: string]: unknown;
-  }
-}
