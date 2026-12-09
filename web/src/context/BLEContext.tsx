@@ -225,6 +225,12 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // handshake reassembler (transport limits live in packetService/handshake).
     // useMemo keeps the 8 KiB buffer from being reallocated on every render.
     const handshakeReassembler = useMemo(() => new HandshakeReassembler(), []);
+    // Notifications reach the handler without ordering guarantees beyond the
+    // BLE stack's own queue. The v2 path awaits WebCrypto decryption before
+    // pushing, so two fragments could otherwise be applied out of order and
+    // void the message. Both handshake consumers run through this chain, which
+    // keeps them strictly serial.
+    const handshakeFragmentQueue = useRef<Promise<void>>(Promise.resolve());
 
     // v2 handshake state. `caps` is mirrored in a ref because the notify
     // callback closes over the values from connect time.
@@ -909,6 +915,12 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         }
         clearVerifyTimer();
         resetV3Runtime();
+        // A suite-2 board emits KEM_PUB and BOARD_SIG back to back (3309 B of
+        // signature, 20 fragments at 160 B each) and pauses 20 ms per fragment
+        // while notifying. Reassembling both inside a 10 s window is tight on a
+        // slow link, so the transport deadline (5 s per message, not renewed)
+        // plus this 20 s overall guard leaves room without weakening anything.
+        const boardMessageTimeoutMs = 20000;
         v3StateRef.current = "waiting-board";
         v3SaltRef.current = salt;
         setStatus(ConnectionStatus.verifying);
@@ -926,7 +938,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             failV3(`CLIENT_IDENTITY failed: ${getErrorMessage(error)}`);
             return;
         }
-        v3TimerRef.current = setTimeout(() => failV3("KEM_PUB/BOARD_SIG timeout"), 10000);
+        v3TimerRef.current = setTimeout(
+            () => failV3("KEM_PUB/BOARD_SIG timeout"), boardMessageTimeoutMs);
     };
 
     const completeV3 = async (): Promise<void> => {
@@ -1170,11 +1183,14 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
                 else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.HANDSHAKE_FRAGMENT) {
                     if (responsePacket.handshakeData && responsePacket.handshakeData.length > 0) {
-                        if (v3StateRef.current !== "idle") {
-                            void handleV3Response(responsePacket.handshakeData);
-                        } else {
-                            void handleHandshakeResponse(responsePacket.handshakeData);
-                        }
+                        const payload = responsePacket.handshakeData;
+                        handshakeFragmentQueue.current = handshakeFragmentQueue.current
+                            .then(() => (v3StateRef.current !== "idle"
+                                ? handleV3Response(payload)
+                                : handleHandshakeResponse(payload)))
+                            .catch((error) => {
+                                console.error("[handshake] fragment handler threw", error);
+                            });
                     }
                 }
 
