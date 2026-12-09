@@ -408,7 +408,7 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 - `tools/test_firmware_manifest.sh`：签名与验证往返、清单字段、改长度后拒绝、改二进制后拒绝、缺文件后拒绝、未知字段与非 ASCII 值被拒（先改后签，排除签名失效这个混淆变量）、Python 签名器与 TypeScript 验证器的规范化字节逐字节一致。
 - `web/src/services/firmware/manifest.test.ts`（28 项）：规范化编码、换密钥/改长度/截断签名与公钥长度被拒、指纹不匹配时拒绝、非 ASCII 与未知字段被拒、解析边界（越界路径、错误前缀、非法哈希、重复文件、空清单）、flash 容量换算与 KB 比对、二进制长度与哈希。
 - `web`：`npm run typecheck`、`npm test`（100 项）、`npx vite build` 通过。
-- 真机（SuperMini，0.15.0，4 MB）：用已签名清单里的合并镜像写入，写入后 `sha256sum` 与清单一致；板子重新枚举为 `cafe:0001`，MSC 卷 `TOOTHPASTE` 2.4 MB 挂载。`FIRMWARE_SOURCE_DIR` 路径下把二进制改动 1 字节、把签名改动 1 字节，构建期脚本分别以退出码 1 结束且不写盘。
+- 真机（SuperMini，0.15.0，4 MB）：用已签名清单里的合并镜像写入，写入后 `sha256sum` 与清单一致；板子重新枚举为 `cafe:0001`，MSC 卷 `TOOTHBRIDGE` 2.4 MB 挂载（0.1.x 之前格式化过的卷仍叫 `TOOTHPASTE`，卷标只在首次格式化时写入）。`FIRMWARE_SOURCE_DIR` 路径下把二进制改动 1 字节、把签名改动 1 字节，构建期脚本分别以退出码 1 结束且不写盘。
 - 未完成：带 tag 的真实 CI 发布（需要先配置 `FIRMWARE_SIGNING_KEY`）；网页端通过 Web Bluetooth 的端到端仍受浏览器选择器限制，本次只验证到清单与镜像层面的校验。
 
 边界：签名只覆盖下载路径。ESP32-S3 的 ROM 只验 RSA-3072，设备被物理写入恶意 flash 后仍能启动。发布说明与 UI 都写明这一点。

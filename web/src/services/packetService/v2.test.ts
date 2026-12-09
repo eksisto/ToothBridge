@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { describe, it, expect } from "vitest";
 
 import {
@@ -159,15 +161,25 @@ describe("pairing label migration", () => {
         expect(classifyPairingLabel(PAIRING_LABEL_PENDING, hardwareCaps)).toBe("pending");
     });
 
-    it("matches the firmware's known label vector", async () => {
-        // Same input as tools/host_tests/pairing_label_test.cpp: the 88-char
-        // base64 AUTH carries the transmitter's uncompressed P-256 key
-        // (0x04 || X=0..31 || Y=32..63). The label is the first 128 bits of
-        // SHA-256, as 32 lowercase hex chars.
-        const key = "BAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=";
-        expect(key).toHaveLength(88);
-        const digest = await sha256(new TextEncoder().encode(key));
-        expect(hex(digest).slice(0, 32)).toBe("b252c1eb124170e89b9d425b459d22ad");
+    it("matches shared/pairing_label_vectors.txt", async () => {
+        // Same file the firmware host test replays (tools/test_pairing_label.sh):
+        // each line is <88-char base64 AUTH payload> <32-hex label>. The payload
+        // is the transmitter's uncompressed P-256 key (0x04 || X || Y) as
+        // standard padded base64; the label is the first 128 bits of SHA-256
+        // over those ASCII bytes, not over the decoded key.
+        const path = new URL("../../../../shared/pairing_label_vectors.txt", import.meta.url);
+        const lines = readFileSync(path, "utf8").split("\n");
+        let vectors = 0;
+        for (const raw of lines) {
+            const line = raw.trim();
+            if (line === "" || line.startsWith("#")) continue;
+            const [payload, expected] = line.split(/\s+/);
+            expect(payload).toHaveLength(88);
+            const digest = await sha256(new TextEncoder().encode(payload));
+            expect(hex(digest).slice(0, 32)).toBe(expected);
+            vectors++;
+        }
+        expect(vectors).toBeGreaterThan(0);
     });
 });
 

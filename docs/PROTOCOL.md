@@ -35,7 +35,9 @@ UUID 在固件 `ble.h` 与网页 `BLEContext.tsx` 各定义一份，必须同步
 4. 网页端解压公钥，生成自己的密钥对，把**未压缩公钥（65 字节，0x04 开头）的 base64（88 字符）**作为 AUTH 包（`packetID = AUTH_PACKET`）的 `encryptedData` 发送，`dataLen` 必须等于该 base64 的长度。
 5. 双方做 ECDH 得到共享密钥并各自保存。固件把对端公钥的配对标签登记进配对槽。
 
-**配对标签（固件 ≥ 0.14.0）**：标签是 `SHA-256(base64(对端未压缩公钥))` 的前 16 字节，转成 32 个小写十六进制字符。0.13.0 及更早使用 48 位旧标签，升级后旧登记无法换算，固件会丢弃整张配对表，发射端必须重新配对。`ResponsePacket.caps` 的 `PAIRING_LABEL_SHA256` 位表示设备使用新标签，发射端据此区分「从未配对」和「旧配对已失效」。
+**AUTH 载荷的字节形式（必须逐字节一致）**：65 字节未压缩公钥（首字节固定 `0x04`），标准 base64 字母表（`A-Z a-z 0-9 + /`），**含末尾 padding**，共 88 字符，纯 ASCII、无空白、无换行、无前缀。这串 ASCII 字符本身（不是解码后的 65 字节）就是下一步标签的哈希输入，所以任何"等价"的重新编码——去掉 `=`、URL-safe 字母表、大小写字母表混用、多一个空格——都会得到不同的标签，固件无法区分"同一把钥匙换了写法"与"陌生设备"。
+
+**配对标签（固件 ≥ 0.14.0）**：标签是 `SHA-256(base64(对端未压缩公钥))` 的前 16 字节，转成 32 个小写十六进制字符——即对上面那串 88 字符 ASCII 直接做 SHA-256。0.13.0 及更早使用 48 位旧标签，升级后旧登记无法换算，固件会丢弃整张配对表，发射端必须重新配对。`ResponsePacket.caps` 的 `PAIRING_LABEL_SHA256` 位表示设备使用新标签，发射端据此区分「从未配对」和「旧配对已失效」。
 
 **Suite 2 配对（固件 ≥ 0.15.0）**：新配对不再生成或传输 P-256 公钥。板子把 ML-DSA-65 身份包放在只读身份分片里，经 HID 只打出 `base64(SHA-256(身份包))` 的 44 字符承诺值。发射端读分片、自己算哈希、与用户输入的承诺值比对（Caps Lock 导致的大小写翻转仍做反转重试），一致后生成自己的 ML-DSA-65 身份并开始 suite 2 握手。身份包格式与握手见「Suite 2 纯 PQC 身份」。旧发射端仍可按上面的 P-256 流程连接 0.15.0 之前的登记，但 0.15.0 起不再接受 v1/v2 **新配对**。
 
@@ -57,7 +59,7 @@ UUID 在固件 `ble.h` 与网页 `BLEContext.tsx` 各定义一份，必须同步
 3. 发射端 3 秒内收到 nonce 一致的 PONG 才把连接置为可用（ready）。超时或收到 DECRYPT_FAILED 都判定密钥不匹配，界面引导重新配对。
 4. 固件版本低于 0.10.0 时发射端不发 VERIFY，收到 CHALLENGE 直接可用（旧行为）。
 
-VERIFY 包很小：明文约 22 字节，加密后连 DataPacket 外层约 60 字节，远低于 253 字节上限。
+VERIFY 包的明文大小：v1 为 22 字节（`packetID` 之外的 16 字节 nonce）；v2 与 suite 2 为 52 字节（`VerifyPacket` 内 `nonce` 16 + `transcriptHash` 32），加上 oneof 分支头共 54 字节。加密后连 DataPacket 外层（iv 12 + tag 16 + protobuf 头）约 90–100 字节，远低于 253 字节上限。
 
 ### 密钥派生参数
 
@@ -87,13 +89,6 @@ VERIFY 包很小：明文约 22 字节，加密后连 DataPacket 外层约 60 �
 | tag | bytes | 16 B | GCM tag，AUTH 包为空（16 个 0） |
 | cryptoSuite | uint32 | — | 报文保护套件，缺省 0；未知值必须拒绝，见「cryptoSuite」 |
 
-同一条路径上，`MousePacket.num_frames` 必须等于实际解码出的 `frames_count`
-（上限 20）。两字段不一致的包被视为畸形包整包丢弃，不做截断。
-
-`dataLen` 只在 AUTH 包上有语义（suite-2 标签长度必须是 32）。加密数据包的解密输出
-恒等于 `encryptedData.size`，固件用后者做 `pb_decode` 的可读长度；`dataLen` 写大了
-既不会引起越界读，也不会被当成明文长度。
-
 `packetNumber`/`totalPackets` 只在 HANDSHAKE_PACKET 上有语义。分片重组以
 `HandshakePacket.fragIndex/fragCount` 为准，外层字段是给抓包和旧实现看的提示，
 两者不一致时按内层处理。
@@ -122,9 +117,10 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 既不会引起越界读，也不会被当成明文长度。
 
 固件优先协商 ATT MTU 517，此时整个 DataPacket 上限约 514 字节，接收缓冲
-`BLE_MAX_RAW_PACKET` 为 600 字节（`ble.h`）。中心设备只支持 MTU 256 时，发射端
-必须把文件分片降到约 160 B（`maxChunk = mtu - 96`），并按 MTU 截断 FileBegin
-的 name/mime；文件能力由 FILE_CAPS 下发（见下）。
+`BLE_MAX_RAW_PACKET` 为 600 字节（`ble.h`）。中心设备的 MTU 更低时必须按
+`maxChunk = min(420, mtu - 96)` 缩小文件分片，并按 MTU 截断 FileBegin
+的 name/mime；文件能力由 FILE_CAPS 下发（见下）。suite 2 的握手分片下限与
+三个 MTU 数字见「Suite 2」一节的阈值表。
 
 ### EncryptedData（内层，解密后的明文）
 
@@ -480,7 +476,6 @@ Suite 2 的握手不依赖任何经典公钥：被动录制的流量在 ML-KEM-1
 - 不接受未知字段。顶层额外字段会被解析器丢弃，丢弃后再算规范化字节就会和签名时的字节不一致；因此除构建期脚本附加的 `signature` 字段外，出现未知字段即拒绝。新增字段要两侧同时改，并同时升 `version`。
 
 校验顺序固定为：解析并校验字段 → 验证签名（对校验后的对象算规范化字节）→ 比对下载文件的长度与 SHA-256。任一步失败就停止，不回退到更旧的清单。`board` 与 `file` 必须一一对应，`file` 必须以 `ToothBridgeFirmware_` 开头且不含路径分隔符。
-
 
 清单的形状规则两端一致（`tools/sign_firmware.py` 的 `check_manifest_shape()` 与 `web/src/services/firmware/manifest.ts` 的 `validateManifest()`，`tools/test_firmware_manifest.sh` 逐条比对）：
 

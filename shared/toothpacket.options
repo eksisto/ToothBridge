@@ -7,13 +7,13 @@ toothpaste.DataPacket.tag            max_size:16
 toothpaste.KeyboardPacket.message    max_size:190
 toothpaste.RenamePacket.message      max_size:190
 
-# Keycode packets (max 8 keycodes at once)
+# Keycode packets: up to 190 bytes of packed 32-bit keycodes per packet
 toothpaste.KeycodePacket.code        max_size:190
 
-# Mouse packets (max 10 frames)
+# Mouse packets (max 20 frames; MousePacket.num_frames must equal frames_count)
 toothpaste.MousePacket.frames        max_count:20
 
-# ConsumerControl packets (max 8 keycodes at once)
+# ConsumerControl packets (max 10 keycodes at once)
 toothpaste.ConsumerControlPacket.code        max_count:10
 
 # Response Packet (Same as DataPacket since its on another characteristic)

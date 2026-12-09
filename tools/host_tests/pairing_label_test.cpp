@@ -1,9 +1,18 @@
 // Host test for the pairing label formatter (PQC_PLAN.md batch 3).
 //
-// The formatter is the pure part of SecureSession::hashKey(): SHA-256 itself
-// is provided by mbedTLS on the device, while truncation and hex rendering
-// live in pairing_label.cpp. Keeping this test dependency-free lets CI run it
-// with ASan + UBSan like the handshake reassembler test.
+// pairing_label.cpp is the pure part of SecureSession::hashKey(): mbedTLS
+// computes the SHA-256 on the device, truncation and hex rendering live here.
+// This test has no ESP-IDF dependency, so CI compiles it natively with
+// ASan + UBSan.
+//
+// The formatter alone cannot pin the label *definition* — a test that hashes
+// nothing passes even if hashKey() started hashing the decoded key bytes
+// instead of the base64 string (B03-O6). tools/test_pairing_label.sh therefore
+// computes SHA-256 with coreutils over each vector in
+// shared/pairing_label_vectors.txt and passes the digest in here
+// (<digest-hex> <label> pairs). The two sides are independent implementations,
+// and web/src/services/packetService/v2.test.ts replays the same file with
+// WebCrypto.
 
 #include "pairing_label.h"
 
@@ -20,7 +29,39 @@ static int fail(const char* msg)
     return 1;
 }
 
-int main()
+static int hexNibble(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// <digest-hex> <label> pairs from the shell, one per file line.
+static int checkVector(const char* digestHex, const char* expected)
+{
+    // SHA-256 output is 32 bytes; only its first kPairingLabelBytes reach the
+    // label.
+    if (std::strlen(digestHex) != 32 * 2) {
+        return fail("vector digest is not 32 bytes of hex");
+    }
+    uint8_t digest[32];
+    for (size_t i = 0; i < sizeof(digest); i++) {
+        const int hi = hexNibble(digestHex[i * 2]);
+        const int lo = hexNibble(digestHex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return fail("vector digest has a non-hex character");
+        digest[i] = static_cast<uint8_t>((hi << 4) | lo);
+    }
+    char out[kPairingLabelHexLen + 1];
+    pairingLabelHex(digest, out);
+    if (std::strcmp(out, expected) != 0) {
+        std::fprintf(stderr, "FAIL: vector label %s != %s\n", expected, out);
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char** argv)
 {
     if (kPairingLabelBytes != 16 || kPairingLabelHexLen != 32) {
         return fail("label must be a 128-bit value rendered as 32 hex chars");
@@ -61,22 +102,19 @@ int main()
         }
     }
 
-    // Vector for the real AUTH input: base64 of the transmitter's 65-byte
-    // uncompressed key (0x04 || X=0..31 || Y=32..63), 88 chars:
-    //   SHA-256(...) = b252c1eb124170e89b9d425b459d22ad...
-    const uint8_t known[32] = {
-        0xb2, 0x52, 0xc1, 0xeb, 0x12, 0x41, 0x70, 0xe8,
-        0x9b, 0x9d, 0x42, 0x5b, 0x45, 0x9d, 0x22, 0xad,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    };
-    char knownLabel[kPairingLabelHexLen + 1];
-    pairingLabelHex(known, knownLabel);
-    if (std::strcmp(knownLabel, "b252c1eb124170e89b9d425b459d22ad") != 0) {
-        std::fprintf(stderr, "FAIL: known vector rendered as %s\n", knownLabel);
-        return 1;
+    // Vectors produced from the real AUTH payload (88-char base64 of the
+    // transmitter's 65-byte uncompressed key). The digests come from the
+    // shell's SHA-256, not from this binary.
+    int vectors = 0;
+    for (int i = 1; i + 1 < argc; i += 2) {
+        if (checkVector(argv[i], argv[i + 1]) != 0) return 1;
+        vectors++;
+    }
+    if (vectors == 0) {
+        return fail("no vectors passed; run tools/test_pairing_label.sh");
     }
 
-    std::puts("pairing label: PASS (SHA-256/128 truncation and hex rendering)");
+    std::printf("pairing label: PASS (%d vector(s), SHA-256/128 truncation and hex rendering)\n",
+                vectors);
     return 0;
 }
