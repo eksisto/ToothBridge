@@ -29,8 +29,10 @@ toothpaste.HandshakePacket.data max_size:430
 toothpaste.VerifyPacket.nonce max_size:16
 toothpaste.VerifyPacket.transcriptHash max_size:32
 
-# File transfer
-toothpaste.FileBeginPacket.name max_size:120
+# File transfer. nanopb's max_size for a string is the array length *including*
+# the terminating NUL, so these are one byte larger than the content the field
+# accepts: name holds 120 bytes, mime 40.
+toothpaste.FileBeginPacket.name max_size:121
 toothpaste.FileBeginPacket.sha256 max_size:32
-toothpaste.FileBeginPacket.mime max_size:40
+toothpaste.FileBeginPacket.mime max_size:41
 toothpaste.FileChunkPacket.data max_size:420

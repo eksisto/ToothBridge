@@ -171,10 +171,10 @@ message VerifyPacket{
 
 message FileBeginPacket{
     uint32 transferId = 1;
-    string name = 2;     // 120 bytes, UTF-8
+    string name = 2;     // 120 bytes of UTF-8 content (array is 121 with the NUL)
     uint32 size = 3;     // total file size
     bytes sha256 = 4;    // 32 bytes
-    string mime = 5;     // 40 bytes, optional
+    string mime = 5;     // 40 bytes of content, optional (array is 41)
 }
 
 message FileChunkPacket{

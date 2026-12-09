@@ -115,8 +115,9 @@ tools/test_storage.sh                      # 主机侧交叉验证
 |---|---|---|
 | `tools/test_packet_gate.sh` | `packet_gate.h`：会话密钥/套件门禁、VERIFY 前置、`num_frames` 与 `frames_count` 一致性 | 无（纯 C++，CI 运行） |
 | `tools/test_datalen_bound.sh` | 真实 nanopb + 生成的 `toothpacket.pb.c`：`dataLen` 不能当作解码长度，解密不得越界写 | nanopb（`idf.py reconfigure` 拉下来的 `managed_components/`） |
+| `tools/test_file_begin_bounds.sh` | 真实 nanopb + 生成的 `toothpacket.pb.c`：`FileBeginPacket` 的 name/mime 容量必须容得下协议承诺的 120/40 字节，121/41 字节仍被拒 | nanopb（同上） |
 
-`test_datalen_bound.sh` 不在 CI 里跑：nanopb 由 IDF 组件管理器下载、不入库，CI 的工作区没有它。改了 `ble_taskexec.cpp` 的数据路径或 `SecureSession::decrypt*` 之后，在本地 `firmware/` 下执行过一次 `idf.py reconfigure` 再跑这个脚本。
+`test_datalen_bound.sh` 与 `test_file_begin_bounds.sh` 不在 CI 里跑：nanopb 由 IDF 组件管理器下载、不入库，CI 的工作区没有它。改了 `ble_taskexec.cpp` 的数据路径、`SecureSession::decrypt*` 或 `shared/toothpacket.options` 之后，在本地 `firmware/` 下执行过一次 `idf.py reconfigure` 再跑这两个脚本。
 
 ## 日志级别
 
@@ -241,7 +242,8 @@ LED 驱动是 `rgbRMT` 组件，状态由 `stateManager` 的回调着色，主�
 protoc -I. --nanopb_out=<仓库路径>/firmware/components/toothPacket toothpacket.proto
 ```
 
-两个注意点：
+三个注意点：
 
 - 同目录的 `toothpacket.options` 把变长字段编译成静态数组（字段上限的权威来源）。nanopb 生成命令必须在 `shared/` 目录内运行，它无法单独指定 `.options` 位置（`firmware/README.MD` 有说明）。
-- Web 侧的生成命令与共享源文件见 [WEBAPP.md](WEBAPP.md)「Protobuf 生成」。
+- **字符串字段的 `max_size` 含结尾 NUL。** `max_size:121` 生成 `char name[121]`，实际容纳 120 字节内容；`pb_dec_string` 对第 121 个内容字节报 `string overflow`，整个 EncryptedData 解码失败。所以 `.options` 里的数字总比协议文档承诺的字节数大 1。改完跑 `tools/test_file_begin_bounds.sh` 确认。
+- Web 侧另有一套生成代码（`web/src/services/packetService/toothpacket/`，`npm run protoc`），生成命令与共享源文件见 [WEBAPP.md](WEBAPP.md)「Protobuf 生成」。`.options` 只影响固件；改上限时两处都要重新生成，并用上面那两个边界脚本 + `npx vitest run` 各验一次。

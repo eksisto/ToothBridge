@@ -63,8 +63,9 @@ typedef struct _toothpaste_DataPacket {
     toothpaste_DataPacket_encryptedData_t encryptedData; /* 460 bytes (MTU 517; 200 for MTU 256) */
     toothpaste_DataPacket_tag_t tag; /* 16 bytes */
     /* Identifies how this packet is protected. 0 = legacy P-256 ECDH session
- key + AES-256-GCM (the only suite implemented so far). Unknown values
- must be rejected with ResponseType.UNSUPPORTED_SUITE, never downgraded. */
+ key + AES-256-GCM, 1 = v2 hybrid ML-KEM-768 + ECDH, 2 = suite 2 pure
+ PQC (ML-KEM-1024 + ML-DSA-65 identity). Unknown values must be rejected
+ with ResponseType.UNSUPPORTED_SUITE, never downgraded. */
     uint32_t cryptoSuite; /* 1 - 5 bytes; absent means 0 */
 } toothpaste_DataPacket;
 
@@ -92,7 +93,11 @@ typedef PB_BYTES_ARRAY_T(430) toothpaste_HandshakePacket_data_t;
  reassembly limits and timeout are specified in PROTOCOL.md. */
 typedef struct _toothpaste_HandshakePacket {
     /* 0 is reserved/invalid. 1 = KEM_PUB (receiver -> transmitter),
- 2 = KEM_CT (transmitter -> receiver). Batch 2 defines the payloads. */
+ 2 = KEM_CT (transmitter -> receiver), 3 = CLIENT_IDENTITY
+ (transmitter -> receiver, suite 2), 4 = BOARD_SIG (receiver ->
+ transmitter, suite 2), 5 = CLIENT_SIG (transmitter -> receiver,
+ suite 2). Suite 1 fragments are K0-encrypted; suite 2 fragments are
+ plaintext and covered by salt + signatures. */
     uint32_t type;
     uint32_t fragIndex; /* 0-based, must be < fragCount */
     uint32_t fragCount; /* >= 1, all fragments of one message repeat it */
@@ -160,10 +165,10 @@ typedef struct _toothpaste_VerifyPacket {
 typedef PB_BYTES_ARRAY_T(32) toothpaste_FileBeginPacket_sha256_t;
 typedef struct _toothpaste_FileBeginPacket {
     uint32_t transferId;
-    char name[120]; /* 120 bytes, UTF-8 */
+    char name[121]; /* 120 bytes of UTF-8 content (array is 121 with the NUL) */
     uint32_t size; /* total file size */
     toothpaste_FileBeginPacket_sha256_t sha256; /* 32 bytes */
-    char mime[40]; /* 40 bytes, optional */
+    char mime[41]; /* 40 bytes of content, optional (array is 41) */
 } toothpaste_FileBeginPacket;
 
 typedef PB_BYTES_ARRAY_T(420) toothpaste_FileChunkPacket_data_t;
@@ -549,7 +554,7 @@ extern const pb_msgdesc_t toothpaste_FileClearRequest_msg;
 #define toothpaste_DataPacket_size               523
 #define toothpaste_EncryptedData_size            535
 #define toothpaste_FileAbortPacket_size          6
-#define toothpaste_FileBeginPacket_size          208
+#define toothpaste_FileBeginPacket_size          210
 #define toothpaste_FileCapsRequest_size          0
 #define toothpaste_FileChunkPacket_size          435
 #define toothpaste_FileClearRequest_size         0

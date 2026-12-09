@@ -148,3 +148,30 @@ jobs:
         run: npm run typecheck
       - name: Unit tests
         run: npm test
+
+  firmware-schema:
+    name: Firmware protobuf schema bounds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # managed_components/ is fetched by the IDF component manager and is not
+      # in the repository, so these nanopb-backed tests would skip. Fetch just
+      # the encoder/decoder, pinned to a commit: the generated schema carries a
+      # PB_PROTO_HEADER_VERSION guard, so drifting from the generator the files
+      # were produced with fails to compile rather than silently changing sizes.
+      - name: Fetch nanopb
+        run: |
+          mkdir -p firmware/managed_components
+          git clone https://github.com/nikas-belogolov/esp-nanopb \
+            firmware/managed_components/nikas-belogolov__nanopb
+          git -C firmware/managed_components/nikas-belogolov__nanopb \
+            checkout 0d943b55766851068476f70b2313bae4c0e837be
+      # FileBeginPacket.name/mime are sized by nanopb's max_size *including* the
+      # NUL. Getting that wrong fails the whole EncryptedData decode on the
+      # target and the app only reports its 5 s begin timeout.
+      - name: FileBegin string bounds
+        run: tools/test_file_begin_bounds.sh
+      # dataLen must never be used as the decode length: a crafted value walks
+      # off the 480 B plaintext buffer.
+      - name: dataLen bounds
+        run: tools/test_datalen_bound.sh
