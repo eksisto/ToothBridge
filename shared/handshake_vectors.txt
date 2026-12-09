@@ -1,0 +1,193 @@
+# Handshake fragment reassembly conformance vectors.
+#
+# One operation per line. The firmware, web and Python implementations must
+# all produce the same result for every line:
+#   firmware/components/ble/handshake_reassembly.{h,cpp}
+#   web/src/services/packetService/handshake.ts
+#   tools/ble_probe.py
+#
+# The runners read this file directly, so changing a limit on one side fails
+# CI instead of drifting silently:
+#   tools/host_tests/handshake_reassembly_test.cpp
+#   web/src/services/packetService/handshake.vectors.test.ts
+#   tools/ble_probe.py --selftest
+#
+# feed <type> <fragIndex> <fragCount> <dataLen> <nowMs> <expected>
+# poll <nowMs> <expected 0|1>
+#
+# expected: need-more | complete:<total bytes> | error
+#
+# Fragment bytes are deterministic:
+#   data[i] = (fragIndex * 53 + i * 31 + 7) & 0xFF
+# so a "complete" check also verifies fragment order and offsets.
+
+# --- single-fragment messages and the 430 B fragment cap -------------------
+feed 1 0 1 0 0 complete:0
+feed 1 0 1 1 10 complete:1
+feed 1 0 1 430 20 complete:430
+feed 1 0 1 431 30 error
+
+# --- two fragments, then a stray fragment after completion ----------------
+feed 2 0 2 300 1000 need-more
+feed 2 1 2 300 1001 complete:600
+feed 2 1 2 300 1002 error
+
+# --- fragment count / index bounds ----------------------------------------
+feed 1 0 0 0 2000 error
+feed 1 1 1 0 2001 error
+feed 1 0 33 0 2002 error
+feed 1 32 33 0 2003 error
+
+# --- 8192 B exactly: 19 x 430 + 22 ----------------------------------------
+feed 1 0 20 430 3000 need-more
+feed 1 1 20 430 3001 need-more
+feed 1 2 20 430 3002 need-more
+feed 1 3 20 430 3003 need-more
+feed 1 4 20 430 3004 need-more
+feed 1 5 20 430 3005 need-more
+feed 1 6 20 430 3006 need-more
+feed 1 7 20 430 3007 need-more
+feed 1 8 20 430 3008 need-more
+feed 1 9 20 430 3009 need-more
+feed 1 10 20 430 3010 need-more
+feed 1 11 20 430 3011 need-more
+feed 1 12 20 430 3012 need-more
+feed 1 13 20 430 3013 need-more
+feed 1 14 20 430 3014 need-more
+feed 1 15 20 430 3015 need-more
+feed 1 16 20 430 3016 need-more
+feed 1 17 20 430 3017 need-more
+feed 1 18 20 430 3018 need-more
+feed 1 19 20 22 3019 complete:8192
+
+# --- 8193 B: one byte over the message cap --------------------------------
+feed 1 0 20 430 4000 need-more
+feed 1 1 20 430 4001 need-more
+feed 1 2 20 430 4002 need-more
+feed 1 3 20 430 4003 need-more
+feed 1 4 20 430 4004 need-more
+feed 1 5 20 430 4005 need-more
+feed 1 6 20 430 4006 need-more
+feed 1 7 20 430 4007 need-more
+feed 1 8 20 430 4008 need-more
+feed 1 9 20 430 4009 need-more
+feed 1 10 20 430 4010 need-more
+feed 1 11 20 430 4011 need-more
+feed 1 12 20 430 4012 need-more
+feed 1 13 20 430 4013 need-more
+feed 1 14 20 430 4014 need-more
+feed 1 15 20 430 4015 need-more
+feed 1 16 20 430 4016 need-more
+feed 1 17 20 430 4017 need-more
+feed 1 18 20 430 4018 need-more
+feed 1 19 20 23 4019 error
+
+# --- 32 x 256 = 8192: the fragment-count limit ----------------------------
+feed 1 0 32 256 5000 need-more
+feed 1 1 32 256 5001 need-more
+feed 1 2 32 256 5002 need-more
+feed 1 3 32 256 5003 need-more
+feed 1 4 32 256 5004 need-more
+feed 1 5 32 256 5005 need-more
+feed 1 6 32 256 5006 need-more
+feed 1 7 32 256 5007 need-more
+feed 1 8 32 256 5008 need-more
+feed 1 9 32 256 5009 need-more
+feed 1 10 32 256 5010 need-more
+feed 1 11 32 256 5011 need-more
+feed 1 12 32 256 5012 need-more
+feed 1 13 32 256 5013 need-more
+feed 1 14 32 256 5014 need-more
+feed 1 15 32 256 5015 need-more
+feed 1 16 32 256 5016 need-more
+feed 1 17 32 256 5017 need-more
+feed 1 18 32 256 5018 need-more
+feed 1 19 32 256 5019 need-more
+feed 1 20 32 256 5020 need-more
+feed 1 21 32 256 5021 need-more
+feed 1 22 32 256 5022 need-more
+feed 1 23 32 256 5023 need-more
+feed 1 24 32 256 5024 need-more
+feed 1 25 32 256 5025 need-more
+feed 1 26 32 256 5026 need-more
+feed 1 27 32 256 5027 need-more
+feed 1 28 32 256 5028 need-more
+feed 1 29 32 256 5029 need-more
+feed 1 30 32 256 5030 need-more
+feed 1 31 32 256 5031 complete:8192
+
+# --- 20 x 430 = 8600: the byte cap fires before the fragment cap ----------
+feed 1 0 32 430 6000 need-more
+feed 1 1 32 430 6001 need-more
+feed 1 2 32 430 6002 need-more
+feed 1 3 32 430 6003 need-more
+feed 1 4 32 430 6004 need-more
+feed 1 5 32 430 6005 need-more
+feed 1 6 32 430 6006 need-more
+feed 1 7 32 430 6007 need-more
+feed 1 8 32 430 6008 need-more
+feed 1 9 32 430 6009 need-more
+feed 1 10 32 430 6010 need-more
+feed 1 11 32 430 6011 need-more
+feed 1 12 32 430 6012 need-more
+feed 1 13 32 430 6013 need-more
+feed 1 14 32 430 6014 need-more
+feed 1 15 32 430 6015 need-more
+feed 1 16 32 430 6016 need-more
+feed 1 17 32 430 6017 need-more
+feed 1 18 32 430 6018 need-more
+feed 1 19 32 430 6019 error
+feed 1 20 32 430 6020 error
+feed 1 21 32 430 6021 error
+feed 1 22 32 430 6022 error
+
+# --- skipped, changed and duplicated fragments ----------------------------
+feed 1 0 3 100 7000 need-more
+feed 1 2 3 100 7001 error
+feed 1 1 3 100 7002 error
+
+feed 1 0 3 100 7100 need-more
+feed 2 1 3 100 7101 error
+
+feed 1 0 3 100 7200 need-more
+feed 1 1 4 100 7201 error
+
+feed 1 0 3 100 7300 need-more
+feed 1 1 3 100 7301 need-more
+feed 1 1 3 100 7302 error
+
+# --- fragment 0 restarts an in-progress message ---------------------------
+feed 1 0 3 100 7400 need-more
+feed 1 0 4 100 7401 need-more
+feed 1 1 4 100 7402 need-more
+feed 1 2 4 100 7403 need-more
+feed 1 3 4 100 7404 complete:400
+
+# --- zero-byte fragments are legal ----------------------------------------
+feed 3 0 3 0 7500 need-more
+feed 3 1 3 0 7501 need-more
+feed 3 2 3 0 7502 complete:0
+
+# --- timeout boundary: exactly 5000 ms is still accepted ------------------
+feed 1 0 3 100 8000 need-more
+feed 1 1 3 100 13000 need-more
+feed 1 2 3 100 13001 error
+
+# --- the timeout is not renewed by later fragments ------------------------
+feed 1 0 3 100 14000 need-more
+feed 1 1 3 100 18000 need-more
+feed 1 2 3 100 20000 error
+feed 1 1 3 100 20001 error
+feed 1 0 2 100 20002 need-more
+feed 1 1 2 100 20003 complete:200
+
+# --- poll() releases at 5001 ms, not 5000 ms ------------------------------
+feed 4 0 2 200 9000 need-more
+poll 14000 0
+poll 14001 1
+poll 14002 0
+feed 4 1 2 200 14003 error
+
+# --- transport accepts type 0 and 255 -------------------------------------
+feed 0 0 1 5 10000 complete:5
+feed 255 0 1 5 10001 complete:5

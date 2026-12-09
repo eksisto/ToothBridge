@@ -293,6 +293,11 @@ class HandshakeReassembler:
         self._started_ms = 0
         self.active = False
 
+    @property
+    def buffered_bytes(self) -> int:
+        """已接收但尚未完成重组的字节数。"""
+        return len(self._buffer)
+
     def push(self, type_: int, frag_index: int, frag_count: int, data: bytes,
              now_ms: float | None = None) -> tuple[str, bytes | None]:
         """返回 ("need-more"|"complete"|"error", 完整消息或 None)。"""
@@ -617,6 +622,121 @@ async def wait_for_pong(notifications: asyncio.Queue, nonce: bytes,
     return False, "", 0
 
 
+def handshake_vector_selftest() -> int:
+    """回放 shared/handshake_vectors.txt。
+
+    固件主机测试、网页单测和本探针读同一份文件,任何一侧单独改边界都会失败。
+    文件格式见该文件头部。
+    """
+    path = Path(__file__).resolve().parent.parent / "shared" / "handshake_vectors.txt"
+    failures = 0
+
+    def fail(line_no: int, message: str) -> None:
+        nonlocal failures
+        failures += 1
+        log(f"FAIL: {path.name}:{line_no}: {message}")
+
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as e:
+        log(f"FAIL: 无法读取 {path}: {e}")
+        return 1
+
+    def fragment_bytes(frag_index: int, length: int) -> bytes:
+        return bytes((frag_index * 53 + i * 31 + 7) & 0xFF for i in range(length))
+
+    reassembler = HandshakeReassembler()
+    expected = bytearray()
+    for line_no, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        op = parts[0]
+
+        if op == "feed":
+            if len(parts) != 7:
+                fail(line_no, "malformed feed line")
+                continue
+            try:
+                type_ = int(parts[1])
+                frag_index = int(parts[2])
+                frag_count = int(parts[3])
+                data_len = int(parts[4])
+                now_ms = int(parts[5])
+            except ValueError:
+                fail(line_no, "malformed feed fields")
+                continue
+            want = parts[6]
+            if not 0 <= type_ <= 0xFF or data_len < 0:
+                fail(line_no, "feed field out of range")
+                continue
+
+            data = fragment_bytes(frag_index, data_len)
+            if frag_index == 0:
+                expected.clear()
+            status, message = reassembler.push(
+                type_, frag_index, frag_count, data, now_ms=now_ms)
+            if status != "error":
+                expected.extend(data)
+
+            if want == "need-more":
+                if status != "need-more":
+                    fail(line_no, f"expected need-more, got {status}")
+                elif not reassembler.active:
+                    fail(line_no, "need-more left the reassembler inactive")
+                elif reassembler.buffered_bytes != len(expected):
+                    fail(line_no, "need-more state does not hold the accepted bytes")
+            elif want == "error":
+                if status != "error":
+                    fail(line_no, f"expected error, got {status}")
+                elif reassembler.active or reassembler._buffer:
+                    fail(line_no, "error did not release the partial message")
+                expected.clear()
+            elif want.startswith("complete:"):
+                try:
+                    want_bytes = int(want[len("complete:"):])
+                except ValueError:
+                    fail(line_no, f"malformed expectation {want}")
+                    continue
+                if status != "complete":
+                    fail(line_no, f"expected complete, got {status}")
+                elif (message is None or len(message) != want_bytes
+                      or len(expected) != want_bytes or bytes(expected) != message):
+                    fail(line_no, "completed message differs from the accepted fragments")
+                expected.clear()
+            else:
+                fail(line_no, f"unknown expectation {want}")
+            continue
+
+        if op == "poll":
+            if len(parts) != 3:
+                fail(line_no, "malformed poll line")
+                continue
+            try:
+                now_ms = int(parts[1])
+                want = int(parts[2])
+            except ValueError:
+                fail(line_no, "malformed poll fields")
+                continue
+            if want not in (0, 1):
+                fail(line_no, "malformed poll expectation")
+                continue
+            released = reassembler.poll(now_ms)
+            if released != bool(want):
+                fail(line_no, "poll released, expected retained" if released
+                     else "poll retained, expected released")
+            if released:
+                expected.clear()
+            continue
+
+        fail(line_no, f"unknown operation {op}")
+
+    if failures == 0:
+        log(f"handshake vectors: {path.name} PASS")
+    return failures
+
+
 def transport_selftest() -> int:
     """不连板子的分片/重组自检;规则与固件、网页端一致。"""
     failures = 0
@@ -626,6 +746,9 @@ def transport_selftest() -> int:
         if not cond:
             failures += 1
             log(f"FAIL: {msg}")
+
+    # 跨实现一致性向量(固件 C++ / 网页 TS / 本探针共用)。
+    failures += handshake_vector_selftest()
 
     for size, chunk in ((0, 420), (1, 420), (1184, 420), (1088, 420), (8192, 430)):
         payload = os.urandom(size)

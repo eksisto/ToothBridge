@@ -7,6 +7,10 @@
 #
 #     tools/test_handshake_reassembly.sh
 #
+# The suite also replays shared/handshake_vectors.txt. The web and Python
+# tests read the same file, which is what keeps the three implementations
+# from drifting apart.
+#
 # The build artifacts go to a temporary directory, never into the repository.
 
 set -euo pipefail
@@ -36,4 +40,4 @@ CXXFLAGS=(
 
 ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=1:abort_on_error=1}" \
 UBSAN_OPTIONS="${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=1}" \
-  "$BUILD_DIR/handshake_reassembly_test"
+  "$BUILD_DIR/handshake_reassembly_test" "$ROOT/shared/handshake_vectors.txt"

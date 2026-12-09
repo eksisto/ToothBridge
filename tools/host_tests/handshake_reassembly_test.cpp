@@ -9,6 +9,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <sstream>
+#include <string>
 #include <vector>
 
 using toothpaste::HandshakeReassembler;
@@ -237,9 +240,124 @@ void testFuzz()
     std::printf("fuzz: 200000 operations, no crash, invariants held\n");
 }
 
+// Replays shared/handshake_vectors.txt. The web and Python tests read the
+// same file, so any implementation that drifts from the agreement fails.
+void runVectorFile(const char* path)
+{
+    std::ifstream in(path);
+    if (!in) {
+        std::fprintf(stderr, "%s: cannot open vector file\n", path);
+        g_failures++;
+        return;
+    }
+
+    HandshakeReassembler r;
+    std::vector<uint8_t> expected;
+    std::string line;
+    int lineNo = 0;
+
+    auto fail = [&](const std::string& message) {
+        std::fprintf(stderr, "%s:%d: %s\n", path, lineNo, message.c_str());
+        g_failures++;
+    };
+
+    while (std::getline(in, line)) {
+        ++lineNo;
+        if (line.empty() || line[0] == '#') continue;
+
+        std::istringstream fields(line);
+        std::string op;
+        fields >> op;
+
+        if (op == "feed") {
+            unsigned type = 0, fragIndex = 0, fragCount = 0;
+            size_t len = 0;
+            uint32_t nowMs = 0;
+            std::string want;
+            if (!(fields >> type >> fragIndex >> fragCount >> len >> nowMs >> want) ||
+                type > 0xff) {
+                fail("malformed feed line");
+                continue;
+            }
+
+            std::vector<uint8_t> data(len);
+            for (size_t i = 0; i < len; ++i) {
+                data[i] = (uint8_t)((fragIndex * 53u + i * 31u + 7u) & 0xffu);
+            }
+            if (fragIndex == 0) expected.clear();
+
+            const auto result = r.feed((uint8_t)type, fragIndex, fragCount,
+                                       data.data(), data.size(), nowMs);
+            if (result != HandshakeReassembler::Result::kError) {
+                expected.insert(expected.end(), data.begin(), data.end());
+            }
+
+            const char* got = "";
+            switch (result) {
+                case HandshakeReassembler::Result::kNeedMore: got = "need-more"; break;
+                case HandshakeReassembler::Result::kComplete: got = "complete"; break;
+                case HandshakeReassembler::Result::kError: got = "error"; break;
+            }
+
+            if (want == "need-more") {
+                if (result != HandshakeReassembler::Result::kNeedMore) {
+                    fail(std::string("expected need-more, got ") + got);
+                }
+                else if (!r.active() || r.messageSize() != expected.size()) {
+                    fail("need-more state does not hold the accepted bytes");
+                }
+            }
+            else if (want == "error") {
+                if (result != HandshakeReassembler::Result::kError) {
+                    fail(std::string("expected error, got ") + got);
+                }
+                else if (r.active() || r.messageSize() != 0) {
+                    fail("error did not release the partial message");
+                }
+                expected.clear();
+            }
+            else if (want.rfind("complete:", 0) == 0) {
+                const size_t wantBytes = (size_t)std::strtoul(want.c_str() + 9, nullptr, 10);
+                if (result != HandshakeReassembler::Result::kComplete) {
+                    fail(std::string("expected complete, got ") + got);
+                }
+                else if (r.active() || r.messageSize() != wantBytes ||
+                         expected.size() != wantBytes ||
+                         (wantBytes != 0 &&
+                          std::memcmp(r.messageData(), expected.data(), wantBytes) != 0)) {
+                    fail("completed message differs from the accepted fragments");
+                }
+                expected.clear();
+            }
+            else {
+                fail("unknown expected result " + want);
+            }
+        }
+        else if (op == "poll") {
+            uint32_t nowMs = 0;
+            int want = 0;
+            if (!(fields >> nowMs >> want)) {
+                fail("malformed poll line");
+                continue;
+            }
+            const bool released = r.poll(nowMs);
+            if (released != (want != 0)) {
+                fail(released ? "poll released, expected retained"
+                              : "poll retained, expected released");
+            }
+            if (released) expected.clear();
+        }
+        else {
+            fail("unknown operation " + op);
+        }
+    }
+
+    std::printf("handshake vectors: %s\n", path);
+}
+
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 {
     testSingleFragment();
     testFragmentedMessages();
@@ -248,6 +366,14 @@ int main()
     testMessageByteLimit();
     testTimeout();
     testFuzz();
+
+    if (argc == 2) {
+        runVectorFile(argv[1]);
+    }
+    else if (argc > 2) {
+        std::fprintf(stderr, "usage: %s [handshake_vectors.txt]\n", argv[0]);
+        g_failures++;
+    }
 
     if (g_failures != 0) {
         std::fprintf(stderr, "FAILED: %d check(s)\n", g_failures);
