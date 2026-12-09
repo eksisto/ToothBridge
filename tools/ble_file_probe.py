@@ -3,8 +3,13 @@
 ToothBridge file-transfer probe (independent of the UI).
 
 Reuses the identity and device public key saved by tools/ble_probe.py:
-    ~/.config/toothpaste-ble-probe/identity.pem
-    ~/.config/toothpaste-ble-probe/device_pubkey.txt
+    ~/.config/toothpaste-ble-probe/identity.pem       (legacy v1 ECDH)
+    ~/.config/toothpaste-ble-probe/identity_v3.json    (suite-2 ML-DSA)
+    ~/.config/toothpaste-ble-probe/board_identity.bin  (suite-2 board pin)
+    ~/.config/toothpaste-ble-probe/device_pubkey.txt   (legacy v1 board key)
+
+Suite-2 is tried first when the board exposes its identity chunks and a
+suite-2 identity is stored; the legacy ECDH path remains for old firmware.
 
 Usage:
     .venv/bin/python tools/ble_file_probe.py
@@ -128,16 +133,129 @@ async def wait_event(queue: asyncio.Queue, predicate, timeout: float):
             return event
 
 
-async def send_inner(client: BleakClient, key: bytes, inner: bytes, label: str | None = None):
+async def send_inner(client: BleakClient, key: bytes, inner: bytes,
+                     label: str | None = None, suite: int = 0):
     iv = os.urandom(12)
     ct_tag = AESGCM(key).encrypt(iv, inner, None)
-    pkt = bp.build_encrypted_packet(iv, ct_tag[:-16], ct_tag[-16:])
+    pkt = bp.build_encrypted_packet(iv, ct_tag[:-16], ct_tag[-16:],
+                                    crypto_suite=suite)
     await client.write_gatt_char(bp.TX_CHAR, pkt, response=False)
     if label:
         bp.log(f"==> {label} ({len(pkt)}B)")
 
 
-async def authenticate(client: BleakClient, queue: asyncio.Queue, deadline: float) -> bytes:
+async def authenticate_v3(client: BleakClient, queue: asyncio.Queue,
+                          deadline: float, mtu: int
+                          ) -> tuple[bytes, bytes] | None:
+    """Suite-2 reconnect/pair handshake. None = board has no suite-2 identity."""
+    v3 = bp.load_v3_identity()
+    if v3 is None:
+        return None
+    _seed, v3_priv, client_package, v3_label = v3
+
+    board_package = await bp.read_board_identity(client)
+    if board_package is None:
+        return None
+    try:
+        stored = bp.BOARD_IDENTITY.read_bytes()
+    except FileNotFoundError:
+        stored = None
+    if stored is not None and stored != board_package:
+        raise RuntimeError("board identity changed (NVS cleared / reflashed); "
+                           "re-pair with tools/ble_probe.py --re-pair")
+    if stored is None:
+        bp.BOARD_IDENTITY.write_bytes(board_package)
+
+    auth_pkt = bp.build_auth_packet(v3_label.encode(), bp.V3_SUITE)
+    salt = None
+    while time.monotonic() < deadline:
+        await client.write_gatt_char(bp.TX_CHAR, auth_pkt, response=False)
+        cycle_end = time.monotonic() + 5
+        while time.monotonic() < cycle_end:
+            event = await wait_event(
+                queue, lambda e: e[0] in (1, 2, 3),
+                max(0.1, cycle_end - time.monotonic()))
+            if event is None:
+                break
+            rtype, challenge, fw, _fd, _hd = event
+            if rtype == 3 and len(challenge) >= 32:
+                salt = challenge[:32]
+                bp.log(f"<== CHALLENGE fw={fw} (suite-2 label={v3_label})")
+                break
+            if rtype == 1:
+                bp.log("<== PEER_UNKNOWN (suite-2 label not enrolled; "
+                       "long-press BOOT 10 s, then rerun)")
+                return b"", b""
+        if salt:
+            break
+    if not salt:
+        raise RuntimeError("no CHALLENGE; suite-2 identity/pairing is stale")
+
+    if mtu <= 23:
+        raise RuntimeError(f"ATT MTU {mtu} is unusable for the suite-2 handshake")
+    max_frag = bp.max_handshake_fragment_bytes(mtu) or 160
+    await bp.send_plain_handshake(client, bp.HANDSHAKE_TYPE_CLIENT_IDENTITY,
+                                  client_package, max_frag)
+    kem_pub = await collect_handshake(queue, bp.HANDSHAKE_TYPE_KEM_PUB)
+    board_sig = await collect_handshake(queue, bp.HANDSHAKE_TYPE_BOARD_SIG)
+    if len(kem_pub) != bp.V3_KEM_PK_BYTES or len(board_sig) != bp.V3_DSA_SIG_BYTES:
+        raise RuntimeError(f"bad suite-2 message sizes: kem_pub={len(kem_pub)} "
+                           f"sig={len(board_sig)}")
+
+    board_pk = bp.parse_identity_package(board_package)
+    bp.mldsa.MLDSA65PublicKey.from_public_bytes(board_pk).verify(
+        board_sig, bp.v3_board_sig_data(salt, client_package, board_package, kem_pub))
+    bp.log(f"<== KEM_PUB {len(kem_pub)}B + BOARD_SIG verified")
+
+    kem_public = bp.mlkem.MLKEM1024PublicKey.from_public_bytes(kem_pub)
+    ss_kem, kem_ct = kem_public.encapsulate()
+    transcript_hash = hashlib.sha256(
+        bp.v3_transcript(salt, client_package, board_package, kem_pub, kem_ct)).digest()
+    k_sess = bp.derive_hkdf(ss_kem, salt + transcript_hash, bp.V3_AEAD_INFO)
+    client_sig = v3_priv.sign(
+        bp.v3_client_sig_data(salt, client_package, board_package, kem_pub, kem_ct))
+    await bp.send_plain_handshake(client, bp.HANDSHAKE_TYPE_KEM_CT, kem_ct, max_frag)
+    await bp.send_plain_handshake(client, bp.HANDSHAKE_TYPE_CLIENT_SIG,
+                                  client_sig, max_frag)
+    bp.log("suite-2 session key derived")
+    return k_sess, transcript_hash
+
+
+async def collect_handshake(queue: asyncio.Queue, expected_type: int,
+                            timeout: float = 10.0) -> bytes:
+    """Reassemble one plaintext suite-2 handshake message."""
+    reassembler = bp.HandshakeReassembler()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            event = await asyncio.wait_for(
+                queue.get(), timeout=max(0.05, deadline - time.monotonic()))
+        except asyncio.TimeoutError:
+            break
+        rtype, _challenge, _fw, _fd, hd = event
+        if rtype != 12 or not hd:  # HANDSHAKE_FRAGMENT
+            bp.log(f"<== {bp.RESPONSE_TYPE.get(rtype, rtype)}")
+            continue
+        type_, index, count, fragment = bp.parse_handshake_packet(bytes(hd))
+        status, message = reassembler.push(type_, index, count, fragment)
+        if status == "error":
+            raise RuntimeError("handshake fragment rejected")
+        if status == "complete":
+            if type_ != expected_type:
+                raise RuntimeError(
+                    f"expected handshake type {expected_type}, got {type_}")
+            return message or b""
+    raise TimeoutError(f"handshake type {expected_type} timeout")
+
+
+async def authenticate(client: BleakClient, queue: asyncio.Queue,
+                       deadline: float, mtu: int) -> tuple[bytes, int, bytes]:
+    """Returns (session key, cryptoSuite, transcript hash). Empty key = fail."""
+    v3 = await authenticate_v3(client, queue, deadline, mtu)
+    if v3 is not None:
+        key, transcript = v3
+        return key, bp.V3_SUITE, transcript
+
     if not bp.IDENTITY_FILE.exists():
         raise RuntimeError(f"no identity at {bp.IDENTITY_FILE}; pair with tools/ble_probe.py first")
     if not bp.DEVICE_PUBKEY.exists():
@@ -160,14 +278,14 @@ async def authenticate(client: BleakClient, queue: asyncio.Queue, deadline: floa
             )
             if event is None:
                 break
-            rtype, challenge, fw, _ = event
+            rtype, challenge, fw, _fd, _hd = event
             if rtype == 3 and len(challenge) >= 32:
                 salt = challenge[:32]
                 bp.log(f"<== CHALLENGE fw={fw}")
                 break
             if rtype == 1:
                 bp.log("<== PEER_UNKNOWN (board does not know this identity; re-pair)")
-                return b""
+                return b"", 0, b""
         if salt:
             break
 
@@ -180,7 +298,7 @@ async def authenticate(client: BleakClient, queue: asyncio.Queue, deadline: floa
     shared = my_priv.exchange(ec.ECDH(), dev_pub)
     key = HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=bp.HKDF_INFO).derive(shared)
     bp.log("session key derived")
-    return key
+    return key, 0, b""
 
 
 async def run(args) -> int:
@@ -206,7 +324,8 @@ async def run(args) -> int:
         challenge = bytes(fields.get(2, [b""])[0])
         fw = fields.get(3, [b""])[0].decode(errors="replace")
         file_data = bytes(fields.get(4, [b""])[0])
-        queue.put_nowait((rtype, challenge, fw, file_data))
+        queue.put_nowait((rtype, challenge, fw, file_data,
+                          bytes(fields.get(6, [b""])[0])))
 
     dev = await bp.find_device(args.address)
     if dev is None:
@@ -216,22 +335,31 @@ async def run(args) -> int:
     bp.log(f"connecting {dev.name} [{dev.address}]")
     async with BleakClient(dev.address) as client:
         await client.start_notify(bp.RESP_CHAR, on_notify)
-        try:
-            await client._acquire_mtu()
-            bp.log(f"connected; ATT MTU={client.mtu_size}")
-        except Exception as e:
-            bp.log(f"connected; MTU acquire failed: {type(e).__name__}: {e}")
+        mtu = await bp.negotiated_mtu(client)
+        bp.log(f"connected; ATT MTU={mtu or 'unknown'}")
 
-        key = await authenticate(client, queue, time.monotonic() + args.timeout)
+        key, suite, transcript = await authenticate(
+            client, queue, time.monotonic() + args.timeout, mtu)
         if not key:
             return 3
 
-        await send_inner(client, key, file_caps_inner(), "FILE_CAPS request")
+        # VERIFY/PONG confirms both sides derived the same K_sess before any
+        # file packet is sent; the board drops suite-mismatched data silently.
+        nonce = os.urandom(16)
+        await send_inner(client, key, bp.verify_inner(nonce, transcript),
+                         "VERIFY", suite)
+        pong = await wait_event(queue, lambda e: e[0] == 5, 5)
+        if pong is None or pong[1] != nonce:
+            bp.log("VERIFY/PONG failed: session keys disagree")
+            return 3
+        bp.log("VERIFY/PONG ok")
+
+        await send_inner(client, key, file_caps_inner(), "FILE_CAPS request", suite)
         event = await wait_event(queue, lambda e: e[0] in (7, 9), 5)
         if event is None:
             bp.log("no FILE_CAPS response; firmware older than 0.11.0?")
             return 4
-        rtype, _, fw, fd = event
+        rtype, _, fw, fd, _hd = event
         if rtype == 9:
             bp.log(f"FILE_ERROR while requesting caps: {parse_error(fd)}")
             return 4
@@ -246,7 +374,7 @@ async def run(args) -> int:
 
         tid = random.getrandbits(32) or 1
         await send_inner(client, key, file_begin_inner(tid, name, len(data), sha, mime),
-                         f"FILE_BEGIN id={tid}")
+                         f"FILE_BEGIN id={tid}", suite)
         event = await wait_event(
             queue,
             lambda e: e[0] in (6, 9) and (e[0] == 9 or (len(e[3]) >= 9 and parse_ack(e[3])[0] == tid)),
@@ -255,7 +383,7 @@ async def run(args) -> int:
         if event is None:
             bp.log("FILE_BEGIN timeout")
             return 6
-        rtype, _, _, fd = event
+        rtype, _, _, fd, _hd = event
         if rtype == 9:
             bp.log(f"FILE_ERROR on begin: {parse_error(fd)}")
             return 6
@@ -274,7 +402,7 @@ async def run(args) -> int:
             end = min(offset + chunk_size * batch, len(data))
             for off in range(offset, end, chunk_size):
                 chunk = data[off:off + chunk_size]
-                await send_inner(client, key, file_chunk_inner(tid, off, chunk))
+                await send_inner(client, key, file_chunk_inner(tid, off, chunk), suite=suite)
             batch_end = end
             event = await wait_event(
                 queue,
@@ -287,7 +415,7 @@ async def run(args) -> int:
             if event is None:
                 bp.log(f"ACK timeout at {offset}/{len(data)}")
                 return 7
-            rtype, _, _, fd = event
+            rtype, _, _, fd, _hd = event
             if rtype == 9:
                 bp.log(f"FILE_ERROR at {offset}: {parse_error(fd)}")
                 return 7
@@ -302,12 +430,12 @@ async def run(args) -> int:
         send_elapsed = time.monotonic() - start
         bp.log(f"chunks sent in {send_elapsed:.2f}s ({len(data)/send_elapsed/1024:.1f} KiB/s)")
 
-        await send_inner(client, key, file_end_inner(tid), "FILE_END")
+        await send_inner(client, key, file_end_inner(tid), "FILE_END", suite)
         event = await wait_event(queue, lambda e: e[0] in (8, 9), 30)
         if event is None:
             bp.log("FILE_OK timeout (USB re-enumeration / flash write)")
             return 8
-        rtype, _, _, fd = event
+        rtype, _, _, fd, _hd = event
         if rtype == 9:
             bp.log(f"FILE_ERROR on end: {parse_error(fd)}")
             return 8
@@ -333,7 +461,7 @@ async def run(args) -> int:
         bp.log(f"PASS: host file {host_path} sha256 matches")
 
         if args.clear:
-            await send_inner(client, key, file_clear_inner(), "FILE_CLEAR")
+            await send_inner(client, key, file_clear_inner(), "FILE_CLEAR", suite)
             event = await wait_event(queue, lambda e: e[0] in (10, 9), 15)
             if event and event[0] == 10:
                 bp.log(f"cleared: status={event[3][0] if event[3] else '?'}")
