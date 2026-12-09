@@ -1,7 +1,6 @@
-import { useRef, useState, useCallback, useContext } from 'react';
+import { useRef, useState, useCallback, useContext, useEffect } from 'react';
 import type { KeyboardEvent, ClipboardEvent, ChangeEvent, CompositionEvent, InputEvent as ReactInputEvent } from 'react';
-import { BLEContext } from "../../context/BLEContext";
-import { ECDHContext } from "../../context/ECDHContext";
+import { BLEContext, ConnectionStatus } from "../../context/BLEContext";
 
 import { createKeyboardStream } from '../packetService/packetFunctions';
 import { keyboardHandler } from './keyboardHandler';
@@ -9,8 +8,7 @@ import { keyboardHandler } from './keyboardHandler';
 
 export function useInputController() {
     // BLE and ECDH contexts
-    const { pktCharacteristic, status, readyToReceive, sendEncrypted } = useContext(BLEContext)!;
-    const { createEncryptedPackets } = useContext(ECDHContext)!;
+    const { status, sendEncrypted } = useContext(BLEContext)!;
 
     // Text input handler variables
     const DEBOUNCE_INTERVAL_MS = 20; // Interval to wait before sending input data
@@ -23,13 +21,19 @@ export function useInputController() {
     // Each event within a DEBOUNCE_INTERVAL_MS period is added to a buffer
     const bufferRef = useRef(""); // Tracks the current input buffer
     const lastSentBuffer = useRef(""); // tracks last sent buffer to aggregate and send only updates, not entire buffer
-    
-    // Touch (IME) keyboard input variables
-    const isIMERef = useRef(false); // Flag to indicate if IME is active
-    const isComposingRef = useRef(false); // If there are any ghost events during the autocorrect process (compositionStart -> compositionEnd) ignore them
-    const lastCompositionRef = useRef(""); // Contains a string that was later autocorrected / autocompleted (updates on compositionStart)
-    const lastInputRef = useRef(""); // Last input value, compared with current input value to infer backspace and potentially other non-character inputs
+
+    // Touch (IME) keyboard input variables. One flag for the whole composition
+    // lifetime: a second "IME" flag set and cleared inside beforeinput never
+    // affected the keydown guard it was meant for.
+    const isComposingRef = useRef(false); // compositionStart -> compositionEnd
   
+
+    // None of the send paths may advance the buffer while the link is down or
+    // while a write fails; the payload is replayed once the link is ready.
+    const needsReplay = useRef(false);
+    // Sends run one after another so an older diff cannot finish last and
+    // rewind lastSentBuffer past a newer one.
+    const sendChain = useRef<Promise<void>>(Promise.resolve());
 
     // Construct and send a packet using the difference between prev and current buffer (implementation allows tracking all historical data if needed later)
     const sendDiff = useCallback(async () => {
@@ -54,7 +58,9 @@ export function useInputController() {
         }
 
         // Append special events payloads (TODO: redundant, need to refactor and remove)
-        if (specialEvents.current.length > 0) {
+        let specialKeyPacket: Uint8Array | null = null;
+        const consumedSpecials = specialEvents.current.length;
+        if (consumedSpecials > 0) {
             for (const ev of specialEvents.current) {
                 switch (ev) {
                     case "Backspace":
@@ -83,25 +89,48 @@ export function useInputController() {
             }
             // If there are any special events that dont modify the buffer, send them as keycodes
             if (keycode[1] !== 0) {
-                sendEncrypted(keycode);
-                keycode[1] = 0;
+                specialKeyPacket = keycode;
             }
-            specialEvents.current = []; // Clear the special events after sending / adding to payload
         }
 
-        
+        // A link that is not ready would drop the payload inside sendEncrypted.
+        // Keep lastSentBuffer where it is so the diff is recomputed (and sent)
+        // once the link comes back instead of silently losing characters.
+        if (status !== ConnectionStatus.ready) {
+            needsReplay.current = true;
+            return;
+        }
+
+        if (specialKeyPacket) {
+            const keySent = await sendEncrypted(specialKeyPacket);
+            if (!keySent) {
+                needsReplay.current = true;
+                return;
+            }
+        }
+
         // If there is nothing to be printed, return
         if (payload.length === 0) {
-            sendEncrypted(new Uint8Array(0)); // Send empty payload to ensure no reports are stuck
+            // Empty payload to ensure no reports are stuck
+            needsReplay.current = !(await sendEncrypted(new Uint8Array(0)));
+        } else {
+            const packetStream = createKeyboardStream(payload);
+            const sent = await sendEncrypted(packetStream);
+            if (!sent) {
+                // Keep the buffer unsent and replay on the next ready transition
+                needsReplay.current = true;
+                return;
+            }
         }
 
-        // Update lastSentBuffer early to avoid duplicate sends
+        // Only advance the sent pointer once the packets actually went out
+        needsReplay.current = false;
         lastSentBuffer.current = current;
+        // Drop only the specials this pass consumed; handlers can enqueue more
+        // while the await above is in flight.
+        specialEvents.current = specialEvents.current.slice(consumedSpecials);
 
-        var packetStream = createKeyboardStream(payload);
-        sendEncrypted(packetStream); // Send the final payload
-
-    }, [createEncryptedPackets, pktCharacteristic, readyToReceive]);
+    }, [sendEncrypted, status]);
 
     // Schedule the sendDiff function to be called after a delay of DEBOUNCE_INTERVAL_MS, calling scheduleSend() again within the delay resets the timer
     const scheduleSend = useCallback(() => {
@@ -110,9 +139,13 @@ export function useInputController() {
             clearTimeout(debounceTimeout.current);
         }
 
-        // Schedule the sendDiff function after DEBOUNCE_INTERVAL_MS
+        // Schedule the sendDiff function after DEBOUNCE_INTERVAL_MS. Chained
+        // rather than fired in parallel: the diff is read from the live
+        // buffer, so a later run must not overtake an in-flight write.
         debounceTimeout.current = setTimeout(() => {
-            sendDiff();
+            sendChain.current = sendChain.current
+                .then(() => sendDiff())
+                .catch((error) => console.error("Failed to send input", error));
         }, DEBOUNCE_INTERVAL_MS);
     }, [sendDiff]);
 
@@ -122,28 +155,43 @@ export function useInputController() {
         scheduleSend();
     }
 
+    // Replay the buffered payload once the link is ready again. Characters
+    // typed while the connection was down used to be marked as sent and never
+    // reached the device.
+    useEffect(() => {
+        if (status !== ConnectionStatus.ready || !needsReplay.current) return;
+        scheduleSend();
+    }, [status, scheduleSend]);
+
     // Intercept keydown events
     function handleKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-        console.log("Key down event: ", e.key, " | Ctrl: ", e.ctrlKey, " | Alt: ", e.altKey, " | Shift: ", e.shiftKey);
+        // During an IME composition the browser/IME owns the keystrokes; the
+        // final text arrives on compositionend. Sending anything here would
+        // put preedit keys (or a Backspace that only edits the preedit) on
+        // the target.
+        if (isComposingRef.current || e.nativeEvent.isComposing) return;
 
         // Handle inputs with modifiers (Ctrl + c, Alt + x, etc.). Don't prevent default behaviour until this point to allow selecting input modes
         if(handleCombo(e)) return;
 
-        // Let IME fill in the input without interference
-        if (!isIMERef.current) e.preventDefault(); 
-
         // TODO: Depending on the current input mode, we let host handle special keys or we send special keys as keycodes 
-        if (handleSpecialKey(e, bufferRef.current)) return; // If the key itself is a special key (e.key === "Backspace" / "Tab" / "Ctrl" / "Arrow_" etc.)
+        if (handleSpecialKey(e, bufferRef.current)) { // If the key itself is a special key (e.key === "Backspace" / "Tab" / "Ctrl" / "Arrow_" etc.)
+            e.preventDefault();
+            return;
+        }
 
         // If the key is a printing character ('a', 'b', '.' etc. === length 1), update the buffer and send
         if (e.key.length === 1) {
-            lastInputRef.current = inputRef.current!.value; // Update last input value to the current input (for IME)
-            
-            // Append the new key to the buffer
+            // Append the new key to the buffer. Own the insertion so
+            // beforeinput does not deliver the same character a second time.
+            e.preventDefault();
             updateBufferAndSend(bufferRef.current + e.key);
             return true;
         }
 
+        // Unidentified virtual-keyboard keys fall through without
+        // preventDefault: the browser still fires beforeinput, which is the
+        // mobile text path.
         return false;
     }
 
@@ -238,58 +286,70 @@ export function useInputController() {
     // React's own InputEvent<T> type doesn't expose `.data` directly, but it carries the
     // real native InputEvent (with `.data`) via `.nativeEvent`.
     const handleOnBeforeInput = (event: ReactInputEvent<HTMLInputElement>) => {
-        isIMERef.current = true; // Set IME flag on beforeinput
+        const native = event.nativeEvent;
 
-        // Ignore any intermediate composition events
-        if (isComposingRef.current) {
+        // During a composition the browser owns the preedit text; compositionend
+        // delivers the final string. Sending here as well would duplicate it
+        // (some engines fire a commit beforeinput after compositionend, hence
+        // the inputType check in addition to the composition flags).
+        if (
+            isComposingRef.current
+            || native.isComposing
+            || native.inputType === "insertCompositionText"
+            || native.inputType === "insertFromComposition"
+            || native.inputType === "deleteCompositionText"
+            || native.inputType === "deleteByComposition"
+        ) {
             return;
         }
 
-        // Send the new data
-        const data = event.nativeEvent.data ?? '';
-        updateBufferAndSend(bufferRef.current + data)
-        lastCompositionRef.current += data; // Create a ref for each character in the current composition (current word)
-        isIMERef.current = false; // Reset IME flag on afterinput
+        // Soft keyboards that do not emit a Backspace keydown still produce a
+        // delete beforeinput; route it through the same buffer/backspace path
+        // instead of letting it edit the hidden control.
+        if (native.inputType === "deleteContentBackward") {
+            event.preventDefault();
+            if (bufferRef.current.length > 0) {
+                updateBufferAndSend(bufferRef.current.slice(0, -1));
+            } else {
+                specialEvents.current.push("Backspace");
+                scheduleSend();
+            }
+            return;
+        }
 
-        // -> This will fire an onChange event for the input div
+        // Some engines leave `data` empty for paste and put the text in
+        // dataTransfer instead (the desktop input has an onPaste handler, the
+        // mobile one does not).
+        const data = native.data ?? native.dataTransfer?.getData("text") ?? '';
+        if (data.length === 0) return;
+
+        // Keep the hidden control empty so its value can never be taken as a
+        // second send source (onChange used to send the whole value again).
+        event.preventDefault();
+        updateBufferAndSend(bufferRef.current + data);
     };
 
     // Composition event handlers
-    function handleCompositionStart(event: CompositionEvent<HTMLInputElement>) {
+    function handleCompositionStart() {
         isComposingRef.current = true;
     };
 
-    // When composition ends it contains a CORRECTED word, which is presumably the final word typed
+    // When composition ends the browser has produced the final word
     function handleCompositionEnd(event: CompositionEvent<HTMLInputElement>) {
-        var lastInput = (lastCompositionRef.current).trim();
-        var isPartialComplete = (lastInput !== ""); // If the last input is not a character, we assume fully autofilled word
-
-        if (lastInput !== event.data.trim())  { // If the buffer doesnt match the composition end, autocorrect changed the word
-            console.log("Autocorrect / Autocomplete triggered")
-
-            if(isPartialComplete){
-                console.log("Partial word autofilled / autocorrected");
-                keyboardHandler.sendSpecialKey("Backspace", ["Control"], sendEncrypted);
-            }
-            updateBufferAndSend(bufferRef.current + event.data); // Add the new word
-        }        
-        //inputRef.current.value = " "; // Clear the input field (add a space to avoid auto capitalizing every word)
-        lastCompositionRef.current = "";
-        lastInputRef.current = inputRef.current!.value; // Update last input value to the new word
         isComposingRef.current = false;
+        const data = event.data ?? "";
+        if (data.length > 0) {
+            updateBufferAndSend(bufferRef.current + data);
+        }
     };
-    
+
+    // onChange is not a send path: beforeinput/compositionend already delivered
+    // the text, and the control's value accumulates (desktop) or is cleared by
+    // the caller (mobile). Re-sending it was the second half of the duplicate
+    // IME output. Only clear the control, and never mid-composition.
     function handleOnChange(event: ChangeEvent<HTMLInputElement>) {
-        // If the onChange event is fired but input size has shrunk, backspace was pressed
-        // if (lastInputRef.current.length > event.target.value.length) {
-        //     handleSpecialKey({key:"Backspace"}, bufferRef.current);
-        //     lastCompositionRef.current = lastCompositionRef.current.slice(0, -1); // Keep the lastinput buffer updated
-        // }
-
-        var packetStream = createKeyboardStream(event.target.value);
-        sendEncrypted(packetStream); // Send the final payload
-
-        //lastInputRef.current = event.target.value; // Update last input value to the current input
+        if (isComposingRef.current) return;
+        event.target.value = "";
     }
     
     return {

@@ -3,6 +3,7 @@
 #include "ble_v3.h"
 #include "NeoPixelRMT.h"
 #include "StateManager.h"
+#include "espHID.h"
 #include "mscSpike.h"
 #include "pqc_identity.h"
 #include "pqc_worker.h"
@@ -129,6 +130,10 @@ void DeviceServerCallbacks::onDisconnect(BLEServer* bluServer)
     // connection could decrypt with a key it never negotiated, and a session
     // already marked verified would stay verified across a reconnect.
     if (session != nullptr) session->clearSessionKey();
+    // A session that ends mid-input leaves the host holding keys or a mouse
+    // button: HID reports are stateful and the host never sees an implicit
+    // release. Clear keyboard/mouse state with the rest of the session.
+    espHIDReleaseAll();
     // A client that disconnects mid-transfer can never finish it; drop the
     // staging state so the next connection is not stuck on "already active".
     mscSpikeAbortActive();

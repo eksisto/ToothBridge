@@ -45,6 +45,14 @@ export default function LiveCapture() {
     // Contexts
     const { status, sendEncrypted, device } = useContext(BLEContext)!;
 
+    // Safety release: the host keeps a mouse button held until it sees a
+    // release report. Capture ending, focus leaving the window, or the link
+    // dropping must not leave the target stuck mid-drag. The firmware also
+    // releases on disconnect; both paths are idempotent.
+    const releaseMouseButtons = () => {
+        mouseHandler.sendMouseClick(2, 2, 2, sendEncrypted);
+    };
+
     // Mouse Vars
     const mouseStartPos = useRef<Point | null>(null);
     const isMouseTracking = useRef(false);
@@ -113,6 +121,7 @@ export default function LiveCapture() {
     function onPointerCancel() {
         isMouseTracking.current = false;
         mouseStartPos.current = null;
+        releaseMouseButtons();
     }
 
     // When a pointer moves
@@ -228,6 +237,42 @@ export default function LiveCapture() {
         }
     }
 
+    // Release held buttons when the capture toggle goes off or the link stops
+    // being ready (the UI disables the toggle, but a disconnect can also flip
+    // it from under the user).
+    const wasCapturingMouse = useRef(false);
+    useEffect(() => {
+        if (wasCapturingMouse.current && !captureMouse) {
+            releaseMouseButtons();
+        }
+        wasCapturingMouse.current = captureMouse;
+    }, [captureMouse, sendEncrypted]);
+
+    useEffect(() => {
+        if (status !== ConnectionStatus.ready && captureMouse) {
+            setCaptureMouse(false);
+        }
+    }, [status, captureMouse]);
+
+    // A mouseup outside the capture bed never reaches the input's own handler;
+    // observe it at the window and release whatever is still held.
+    useEffect(() => {
+        if (!captureMouse) return;
+        const onPointerUp = (e: Event) => {
+            if (e.target === inputRef.current) return; // handled by onMouseUp
+            isMouseTracking.current = false;
+            mouseStartPos.current = null;
+            releaseMouseButtons();
+        };
+        const onWindowBlur = () => releaseMouseButtons();
+        window.addEventListener("pointerup", onPointerUp, true);
+        window.addEventListener("blur", onWindowBlur);
+        return () => {
+            window.removeEventListener("pointerup", onPointerUp, true);
+            window.removeEventListener("blur", onWindowBlur);
+        };
+    }, [captureMouse, sendEncrypted]);
+
     // Make a mouse packet and send it
     function sendMouseReport(LClick: number, RClick: number, middleClick = 0, scrollDelta = 0) {
         const mouseFrames = displacementList.current.slice(0, 8);
@@ -244,7 +289,7 @@ export default function LiveCapture() {
     // never delivers input to this window, so the DOM capture path below is
     // naturally muted. Under Wayland the grab is unavailable and the bar
     // reports window-focused capture as the fallback mode.
-    const globalCapture = useGlobalCapture(sendEncrypted);
+    const globalCapture = useGlobalCapture(sendEncrypted, status === ConnectionStatus.ready);
 
     return (
         <div className="flex flex-col flex-1 w-full gap-3 p-3 md:p-4 bg-transparent text-text z-10 min-h-0 overflow-y-auto">
@@ -312,13 +357,17 @@ export default function LiveCapture() {
                         onKeyDown={(e) => {
                             // Default to backspace for unidentified keys to handle mobile keyboard quirks
                             handleKeyDown(e);
-                            mobileInputRef.current!.value = "";
+                            // Leave the field alone during an IME composition;
+                            // wiping it would discard the preedit text.
+                            if (!e.nativeEvent.isComposing) mobileInputRef.current!.value = "";
                         }}
+                        // Text reaches the buffer through beforeinput/compositionend;
+                        // the control value is cleared instead of re-sent.
+                        onBeforeInput={handleOnBeforeInput}
+                        onCompositionStart={handleCompositionStart}
+                        onCompositionEnd={handleCompositionEnd}
                         // IME event handlers
-                        onChange={(e) => {
-                            handleOnChange(e);
-                            mobileInputRef.current!.value = "";
-                        }}
+                        onChange={handleOnChange}
                         className="absolute inset-0 opacity-0 cursor-text pointer-events-auto"
                     ></input>
 

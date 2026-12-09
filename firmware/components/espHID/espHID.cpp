@@ -209,6 +209,17 @@ void moveMouse(toothpaste_MousePacket& mousePacket) {
     moveMouse(0, 0, LClick, RClick, MClick, mousePacket.wheel);
 }
 
+// Release every key and mouse button HID is holding. Called on BLE disconnect
+// so the target does not keep a modifier or a drag pressed after the link is
+// gone; the app also sends explicit releases when its capture surface loses
+// focus (both paths are idempotent).
+void espHIDReleaseAll(){
+  keyboard0.releaseAll();
+  mouse.release(MOUSE_LEFT);
+  mouse.release(MOUSE_RIGHT);
+  mouse.release(MOUSE_MIDDLE);
+}
+
 
 // Simple mouse jiggle function to prevent screen sleep
 void jiggleMouse(){

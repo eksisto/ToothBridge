@@ -31,6 +31,10 @@ void startKeyboardTask();
 //Mouse functions
 void moveMouse(int32_t x, int32_t y, int32_t LClick, int32_t RClick, int32_t MClick, int32_t wheel);
 void moveMouse(toothpaste_MousePacket&);
+// Release everything HID is holding. The host keeps mouse buttons pressed
+// until it sees a release report, so a session that ends mid-drag (link loss,
+// app crash, remote button never released) leaves the target stuck.
+void espHIDReleaseAll();
 void smoothMoveMouse(int dx, int dy, int steps, int interval);
 void startJiggle();
 void stopJiggle();
