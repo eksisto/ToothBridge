@@ -515,7 +515,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
     const [isOpen, setIsOpen] = useState(false);
     const [showAuthOverlay, setShowAuthOverlay] = useState(false);
     const [authState, setAuthState] = useState<AuthState | null>(null);
-    const { status, device, connectToDevice, fileTransferActive } = useBLEContext()!;
+    const { status, device, connectToDevice, disconnect, fileTransferActive } = useBLEContext()!;
 
     // Subscribe to auth state
     useEffect(() => {
@@ -555,9 +555,11 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
 
     // Input views stay reachable without a link: each one explains what is
     // missing and holds its send controls disabled, which is clearer than tabs
-    // that silently refuse to open. Only firmware update still requires an idle
-    // link, because flashing would drop it mid-session.
+    // that silently refuse to open. Firmware update needs a link that is not
+    // carrying user traffic: flashing re-enumerates USB and any active BLE
+    // session would be torn down mid-flash.
     const updatesBlocked = fileTransferActive
+        || status === ConnectionStatus.ready
         || status === ConnectionStatus.connected
         || status === ConnectionStatus.unsupported
         || status === ConnectionStatus.verifying
@@ -565,6 +567,9 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
         || status === ConnectionStatus.downgrade
         || status === ConnectionStatus.legacyPairing
         || status === ConnectionStatus.hostMtuTooSmall;
+    const updateBlockedTitle = updatesBlocked
+        ? t(status === ConnectionStatus.disconnected ? 'navbar.updateNeedsIdleLink' : 'navbar.disconnectToUpdate')
+        : undefined;
 
     // Auto-close the pair overlay when pairing just succeeded or the device
     // dropped — but NOT when it was opened while already ready (Re-pair
@@ -645,6 +650,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                         onClick={() => onChangeOverlay("update")}
                         Icon={CpuChipIcon}
                         label={t('navbar.update')}
+                        title={updateBlockedTitle}
                     />
 
                     <ActionItem
@@ -665,6 +671,17 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                             onClick={() => onChangeOverlay("pair")}
                             Icon={status === ConnectionStatus.connected ? LinkIcon : ArrowPathIcon}
                             label={status === ConnectionStatus.connected ? t('navbar.pairDevice') : t('navbar.repairDevice')}
+                        />
+                    )}
+
+                    {status !== ConnectionStatus.disconnected && (
+                        <ActionItem
+                            active={false}
+                            disabled={fileTransferActive}
+                            onClick={() => void disconnect()}
+                            Icon={SignalSlashIcon}
+                            label={t('navbar.disconnect')}
+                            title={t('navbar.disconnectTooltip')}
                         />
                     )}
                 </div>
@@ -752,6 +769,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                         <button
                             disabled={updatesBlocked}
                             className={mobileItemClass(activeOverlay === "update")}
+                            title={updateBlockedTitle}
                             onClick={() => {
                                 onChangeOverlay("update");
                                 setIsOpen(false);
@@ -787,6 +805,20 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                                     <ArrowPathIcon className="h-5 w-5" />
                                 )}
                                 <span>{status === ConnectionStatus.connected ? t('navbar.pairDevice') : t('navbar.repairDevice')}</span>
+                            </button>
+                        )}
+
+                        {status !== ConnectionStatus.disconnected && (
+                            <button
+                                disabled={fileTransferActive}
+                                className={mobileItemClass(false)}
+                                onClick={() => {
+                                    void disconnect();
+                                    setIsOpen(false);
+                                }}
+                            >
+                                <SignalSlashIcon className="h-5 w-5" />
+                                <span>{t('navbar.disconnect')}</span>
                             </button>
                         )}
                     </div>

@@ -5,7 +5,7 @@
 import type { Transport } from "./types";
 import { WebTransport } from "./WebTransport";
 
-export type { Transport, DiscoveredDevice, ConnectedDevice, DeviceId } from "./types";
+export type { Transport, DiscoveredDevice, ConnectedDevice, DeviceId, Unsubscribe } from "./types";
 export {
     SERVICE_UUID,
     PACKET_CHARACTERISTIC_UUID,

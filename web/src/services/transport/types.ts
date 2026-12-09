@@ -5,6 +5,9 @@
 
 export type DeviceId = string;
 
+// Removes a notification listener. Idempotent: a second call is a no-op.
+export type Unsubscribe = () => Promise<void>;
+
 // A device as reported by scan(). `mac` is only available on hosts that do not
 // obfuscate it (Tauri); Web Bluetooth requires reading the MAC characteristic
 // after connecting.
@@ -41,8 +44,14 @@ export interface Transport {
     // Callers fall back to a conservative handshake fragment size on null.
     mtu(): number | null;
 
-    // Forward notifications for a characteristic to the handler.
-    subscribe(characteristicUUID: string, handler: (data: Uint8Array) => void): Promise<void>;
+    // Forward notifications for a characteristic to the handler. Resolves
+    // with the matching unsubscribe function; subscribing twice to the same
+    // characteristic replaces the previous subscription instead of stacking
+    // a second listener on the GATT attribute.
+    subscribe(
+        characteristicUUID: string,
+        handler: (data: Uint8Array) => void
+    ): Promise<Unsubscribe>;
 
     // Read a characteristic once (used for the MAC characteristic on Web).
     read(characteristicUUID: string): Promise<Uint8Array>;

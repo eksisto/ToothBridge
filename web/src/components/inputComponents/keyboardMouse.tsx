@@ -79,7 +79,7 @@ interface KeyboardMouseProps {
     setIsFocused: Dispatch<SetStateAction<boolean>>;
     status: ConnectionStatus;
     deviceName?: string | null;
-    sendEncrypted: (payload: unknown, prefix?: number) => Promise<void>;
+    sendEncrypted: (payload: unknown, prefix?: number) => Promise<unknown>;
     onMouseDown: MouseEventHandler<HTMLInputElement>;
     onMouseUp: MouseEventHandler<HTMLInputElement>;
     onPointerCancel: PointerEventHandler<HTMLInputElement>;
@@ -313,6 +313,7 @@ export default function KeyboardMouse({
                     onMouseUp={onMouseUp}
                     onPointerMove={onPointerMove}
                     onPointerCancel={onPointerCancel}
+                    onLostPointerCapture={onPointerCancel}
                     onBeforeInput={handleOnBeforeInput}
                     onWheel={onWheel}
                     onContextMenu={(e) => e.preventDefault()}

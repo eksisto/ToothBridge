@@ -10,7 +10,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { DiscoveredDevice, ConnectedDevice, DeviceId, Transport } from "./types";
+import type { DiscoveredDevice, ConnectedDevice, DeviceId, Transport, Unsubscribe } from "./types";
 
 const WRITE_WINDOW = 1;
 
@@ -62,9 +62,21 @@ export class TauriTransport implements Transport {
         return this.connectedMtu;
     }
 
-    async subscribe(characteristicUUID: string, handler: (data: Uint8Array) => void): Promise<void> {
+    async subscribe(characteristicUUID: string, handler: (data: Uint8Array) => void): Promise<Unsubscribe> {
         this.handlers.set(characteristicUUID, handler);
         await invoke("ble_subscribe", { characteristicUuid: characteristicUUID });
+
+        return async () => {
+            // Only the subscription that still owns the slot may clear it: a
+            // later subscribe() on the same UUID already replaced this one.
+            if (this.handlers.get(characteristicUUID) !== handler) return;
+            this.handlers.delete(characteristicUUID);
+            try {
+                await invoke("ble_unsubscribe", { characteristicUuid: characteristicUUID });
+            } catch {
+                // The link may already be gone; the Rust side cleans up on disconnect
+            }
+        };
     }
 
     async read(characteristicUUID: string): Promise<Uint8Array> {

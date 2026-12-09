@@ -4,6 +4,7 @@
 // bytes without response.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use btleplug::api::{
@@ -12,6 +13,7 @@ use btleplug::api::{
 use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures::stream::StreamExt;
 use serde::Serialize;
+use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Mutex;
 use uuid::{uuid, Uuid};
@@ -51,12 +53,35 @@ struct BleState {
     adapter: Adapter,
     peripheral: Option<Peripheral>,
     characteristics: HashMap<Uuid, Characteristic>,
+    // Notification forwarder and link watcher for this session. They are
+    // aborted before a new connect() and on disconnect(); without this every
+    // reconnect left one more forwarder emitting the same notification.
+    tasks: Vec<JoinHandle<()>>,
 }
 
 static STATE: OnceLock<Mutex<Option<BleState>>> = OnceLock::new();
 
+// Bumped for every connect/disconnect. A watcher or forwarder only reports
+// events for the session it was spawned for.
+static SESSION: AtomicU64 = AtomicU64::new(0);
+
 fn state() -> &'static Mutex<Option<BleState>> {
     STATE.get_or_init(|| Mutex::new(None))
+}
+
+// Drop the current session: stop its tasks and disconnect the peripheral.
+// Called before a new connect (a stale session would keep the board's single
+// connection slot and duplicate every notification) and from ble_disconnect.
+async fn close_session() {
+    let old = state().lock().await.take();
+    SESSION.fetch_add(1, Ordering::SeqCst);
+    let Some(mut old) = old else { return };
+    for task in old.tasks.drain(..) {
+        task.abort();
+    }
+    if let Some(peripheral) = old.peripheral.as_ref() {
+        let _ = peripheral.disconnect().await;
+    }
 }
 
 fn peripheral_id_string(p: &Peripheral) -> String {
@@ -122,6 +147,13 @@ pub async fn ble_scan(service_uuid: String, timeout_ms: Option<u64>) -> Result<V
 
 #[tauri::command]
 pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedDevice, String> {
+    // A connect while a session is already open used to spawn a second
+    // notification forwarder + watcher and overwrite the state, so every
+    // notification was delivered N times and a stale watcher could tear down
+    // the new session. Tear the old one down first.
+    close_session().await;
+    let session = SESSION.fetch_add(1, Ordering::SeqCst) + 1;
+
     let adapter = adapter().await?;
 
     let peripheral = adapter
@@ -182,11 +214,15 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
 
     // Forward all value notifications to the frontend as one event; the
     // TauriTransport dispatches on the characteristic UUID
+    let mut tasks = Vec::new();
     if let Ok(notifications) = peripheral.notifications().await {
         let notify_app = app.clone();
-        tauri::async_runtime::spawn(async move {
+        tasks.push(tauri::async_runtime::spawn(async move {
             let mut notifications = notifications;
             while let Some(n) = notifications.next().await {
+                if SESSION.load(Ordering::SeqCst) != session {
+                    break;
+                }
                 println!(
                     "[ble] notify {}: {}",
                     n.uuid,
@@ -198,29 +234,37 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
                 };
                 let _ = notify_app.emit("ble-notification", payload);
             }
-        });
+        }));
     }
 
-    // Watch for link loss and tell the frontend exactly once
+    // Watch for link loss and tell the frontend exactly once. The session check
+    // keeps a watcher from a previous connection from reporting the loss of
+    // its own link against the new session.
     let watcher_peripheral = peripheral.clone();
     let watcher_app = app.clone();
-    tauri::async_runtime::spawn(async move {
+    tasks.push(tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            if SESSION.load(Ordering::SeqCst) != session {
+                break;
+            }
             match watcher_peripheral.is_connected().await {
                 Ok(true) => {}
                 _ => {
-                    let _ = watcher_app.emit("ble-disconnected", ());
+                    if SESSION.load(Ordering::SeqCst) == session {
+                        let _ = watcher_app.emit("ble-disconnected", ());
+                    }
                     break;
                 }
             }
         }
-    });
+    }));
 
     *state().lock().await = Some(BleState {
         adapter,
         peripheral: Some(peripheral),
         characteristics,
+        tasks,
     });
 
     Ok(ConnectedDevice {
@@ -259,6 +303,19 @@ pub async fn ble_subscribe(characteristic_uuid: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn ble_unsubscribe(characteristic_uuid: String) -> Result<(), String> {
+    let ch = characteristic(characteristic_uuid.clone()).await?;
+    let guard = state().lock().await;
+    let Some(peripheral) = guard.as_ref().and_then(|s| s.peripheral.as_ref()) else {
+        return Ok(());
+    };
+    peripheral
+        .unsubscribe(&ch)
+        .await
+        .map_err(|e| format!("unsubscribing from {characteristic_uuid} failed: {e}"))
+}
+
+#[tauri::command]
 pub async fn ble_read(characteristic_uuid: String) -> Result<Vec<u8>, String> {
     let ch = characteristic(characteristic_uuid.clone()).await?;
     let guard = state().lock().await;
@@ -291,13 +348,7 @@ pub async fn ble_write(characteristic_uuid: String, data: Vec<u8>) -> Result<(),
 
 #[tauri::command]
 pub async fn ble_disconnect() -> Result<(), String> {
-    let mut guard = state().lock().await;
-    if let Some(s) = guard.as_mut() {
-        if let Some(p) = s.peripheral.as_ref() {
-            let _ = p.disconnect().await;
-        }
-        *guard = None;
-    }
+    close_session().await;
     Ok(())
 }
 

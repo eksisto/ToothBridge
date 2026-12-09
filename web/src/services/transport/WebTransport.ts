@@ -1,7 +1,7 @@
 // WebTransport: the navigator.bluetooth logic extracted verbatim from the old
 // BLEContext.tsx, wrapped in the Transport interface. Browser-only.
 
-import type { DiscoveredDevice, ConnectedDevice, DeviceId, Transport } from "./types";
+import type { DiscoveredDevice, ConnectedDevice, DeviceId, Transport, Unsubscribe } from "./types";
 
 type ClipboardDevice = BluetoothDevice & { macAddress?: string };
 
@@ -32,13 +32,27 @@ const retryAsyncCall = async <TParam, TResult>(
     throw new Error("retryAsyncCall: exhausted attempts");
 };
 
+interface Subscription {
+    char: BluetoothRemoteGATTCharacteristic;
+    listener: (event: Event) => void;
+}
+
 export class WebTransport implements Transport {
     readonly kind = "web" as const;
 
     private device: ClipboardDevice | null = null;
     private service: BluetoothRemoteGATTService | null = null;
-    private notifyChar: BluetoothRemoteGATTCharacteristic | null = null;
-    private notifyHandler: ((data: Uint8Array) => void) | null = null;
+    // One listener per characteristic: re-subscribing replaces the previous
+    // one instead of stacking a second listener on the same GATT attribute.
+    // A stacked listener used to dispatch every notification N times after
+    // the user pressed "connect" while already connected, which made the
+    // v2/suite-2 fragment reassembler reject its own fragments.
+    private subscriptions = new Map<string, Subscription>();
+    // Device the disconnect listener is attached to. Kept separately from
+    // `device` because the event handler clears that field while the listener
+    // still has to be removable on the next connect()/disconnect().
+    private gattDevice: BluetoothDevice | null = null;
+    private gattListener: (() => void) | null = null;
     private disconnectCb: (() => void) | null = null;
 
     async scan(serviceUUID: string): Promise<DiscoveredDevice[]> {
@@ -56,12 +70,19 @@ export class WebTransport implements Transport {
             filters: [{ services: [SERVICE_UUID] }],
         }) as ClipboardDevice;
 
-        device.addEventListener("gattserverdisconnected", () => {
+        // A reconnect reuses the same device object; drop the previous
+        // disconnect listener before adding the new one.
+        if (this.gattListener) {
+            this.gattDevice?.removeEventListener("gattserverdisconnected", this.gattListener);
+        }
+        this.gattDevice = device;
+        this.gattListener = () => {
             this.device = null;
             this.service = null;
-            this.notifyChar = null;
+            void this.unsubscribeAll();
             this.disconnectCb?.();
-        });
+        };
+        device.addEventListener("gattserverdisconnected", this.gattListener);
 
         if (!device.gatt!.connected) {
             await device.gatt!.connect();
@@ -85,7 +106,7 @@ export class WebTransport implements Transport {
             3,
             "Retrying characteristic discovery..."
         );
-        this.notifyChar = await retryAsyncCall(
+        await retryAsyncCall(
             (uuid: BluetoothCharacteristicUUID) => this.service!.getCharacteristic(uuid),
             SEMAPHORE_CHARACTERISTIC_UUID,
             3,
@@ -115,15 +136,36 @@ export class WebTransport implements Transport {
         return null;
     }
 
-    async subscribe(characteristicUUID: string, handler: (data: Uint8Array) => void): Promise<void> {
+    async subscribe(characteristicUUID: string, handler: (data: Uint8Array) => void): Promise<Unsubscribe> {
+        // Replace, don't stack: the same characteristic can be subscribed
+        // again after a reconnect without duplicating dispatches.
+        await this.unsubscribe(characteristicUUID);
+
         const char = await this.getChar(characteristicUUID);
         await char.startNotifications();
-        this.notifyHandler = handler;
-        char.addEventListener("characteristicvaluechanged", (event: Event) => {
+
+        const listener = (event: Event) => {
             const target = event.target as BluetoothRemoteGATTCharacteristic;
-            const value = target.value!;
-            this.notifyHandler?.(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
-        });
+            const value = target.value;
+            if (!value) return;
+            handler(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+        };
+        char.addEventListener("characteristicvaluechanged", listener);
+        this.subscriptions.set(characteristicUUID, { char, listener });
+
+        return () => this.unsubscribe(characteristicUUID);
+    }
+
+    async unsubscribe(characteristicUUID: string): Promise<void> {
+        const subscription = this.subscriptions.get(characteristicUUID);
+        if (!subscription) return;
+        this.subscriptions.delete(characteristicUUID);
+        subscription.char.removeEventListener("characteristicvaluechanged", subscription.listener);
+        try {
+            await subscription.char.stopNotifications();
+        } catch {
+            // The GATT link may already be gone; the listener is removed either way
+        }
     }
 
     async read(characteristicUUID: string): Promise<Uint8Array> {
@@ -146,10 +188,20 @@ export class WebTransport implements Transport {
     }
 
     async disconnect(): Promise<void> {
+        await this.unsubscribeAll();
+        if (this.gattDevice && this.gattListener) {
+            this.gattDevice.removeEventListener("gattserverdisconnected", this.gattListener);
+        }
+        this.gattDevice = null;
+        this.gattListener = null;
         this.device?.gatt?.disconnect();
         this.device = null;
         this.service = null;
-        this.notifyChar = null;
+    }
+
+    private async unsubscribeAll(): Promise<void> {
+        const uuids = [...this.subscriptions.keys()];
+        await Promise.all(uuids.map((uuid) => this.unsubscribe(uuid)));
     }
 
     private async getChar(uuid: string): Promise<BluetoothRemoteGATTCharacteristic> {

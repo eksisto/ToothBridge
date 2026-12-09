@@ -60,6 +60,7 @@ pub fn run() {
             ble::ble_scan,
             ble::ble_connect,
             ble::ble_subscribe,
+            ble::ble_unsubscribe,
             ble::ble_read,
             ble::ble_write,
             ble::ble_disconnect,

@@ -98,6 +98,10 @@ const VERIFY_TIMEOUT_MS = 3000;
 // How long the desktop scan waits for advertising devices
 const SCAN_TIMEOUT_MS = 5000;
 
+// Backstop for the `scanning` state: the browser device picker has no timeout,
+// and a cancelled picker used to leave the UI stuck on "Scanning…" forever.
+const SCAN_STATE_TIMEOUT_MS = 15000;
+
 // File transfer capabilities reported by firmware >= 0.11.0 over FILE_CAPS.
 // Binary layout (little-endian):
 //   0 protocol, 1 phy, 2 mtu u16, 4 maxChunk u16,
@@ -167,8 +171,11 @@ export interface BLEContextValue {
     // in services/packetService/handshake.ts (CAPS).
     caps: number;
     connectToDevice: () => Promise<void>;
+    // Close the current link (the upstream cleanup path BLEContext already
+    // runs on an unexpected disconnect). No-op when nothing is connected.
+    disconnect: () => Promise<void>;
     readyToReceive: RefObject<ReadySignal>;
-    sendEncrypted: (inputPayload: unknown, prefix?: number) => Promise<void>;
+    sendEncrypted: (inputPayload: unknown, prefix?: number) => Promise<boolean>;
     sendUnencrypted: (inputString: string, cryptoSuite?: number) => Promise<void>;
     // Forget the v2 capability pin after a user-initiated re-pair.
     forgetKnownCaps: (macAddress: string) => void;
@@ -217,6 +224,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     const [lastSendError, setLastSendError] = useState<string | null>(null);
 
     const transportRef = useRef<Transport | null>(null);
+    // Cleanup handler installed by the current session; disconnect() invokes it
+    // after closing the link so the same teardown runs for user-initiated and
+    // unexpected disconnects.
+    const sessionLostRef = useRef<(() => void) | null>(null);
 
     const {
         loadKeys,
@@ -313,9 +324,13 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // inputPayload can be a single payload or an array of payloads
     // Uses a FIFO queue where encryption produces packets and sending consumes them concurrently
     // (encoding into protobuf must be done by the calling function)
-    const sendEncrypted = async (inputPayload: unknown, prefix = 0): Promise<void> => {
+    //
+    // Resolves false when no packet was sent (no link) or the send failed; the
+    // input path relies on that to keep its buffer for a retry. Callers that
+    // need failure details use sendFilePayload(), which throws.
+    const sendEncrypted = async (inputPayload: unknown, prefix = 0): Promise<boolean> => {
         const tp = transportRef.current;
-        if (!tp) return;
+        if (!tp) return false;
 
         // Create a packet queue to hold encrypted packets before sending
         const packetQueue = new PacketQueue<DataPacket>();
@@ -356,6 +371,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
             // Wait for both producer and consumer to complete
             await Promise.all([producerTask, consumerTask]);
+            return true;
 
         } catch (error) {
             console.error("Error sending encrypted packet", error);
@@ -364,6 +380,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                 sendErrorShownRef.current = true;
                 setLastSendError(i18n.t("ble.sendFailed", { message: getErrorMessage(error) }));
             }
+            return false;
         }
     };
 
@@ -1383,7 +1400,11 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     const connectWithTransport = async (tp: Transport, deviceId: string): Promise<void> => {
         transportRef.current = tp;
 
-        tp.onDisconnected(() => {
+        // Shared by the transport's unexpected-disconnect event and the
+        // explicit disconnect() action. The transport check keeps a late
+        // event from a superseded link from wiping the current session.
+        const sessionLost = () => {
+            if (transportRef.current !== tp) return;
             clearVerifyTimer(); // Cancel any in-flight VERIFY exchange
             resetV2Runtime();
             resetV3Runtime();
@@ -1401,7 +1422,9 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             transportRef.current = null;
 
             console.log("Clipboard Disconnected");
-        });
+        };
+        sessionLostRef.current = sessionLost;
+        tp.onDisconnected(sessionLost);
 
         const connected = await tp.connect(deviceId);
         const effectiveMtu = tp.mtu() ?? connected.mtu;
@@ -1445,33 +1468,53 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // device picker; on desktop the scan result list comes back and, when more
     // than one device was found, the user chooses via scanChoices/selectDevice.
     const connectToDevice = async (): Promise<void> => {
+        // Re-entry while a link is live used to open the picker on top of an
+        // already-subscribed transport; the retry then stacked listeners and
+        // every notification was dispatched twice. Disconnect first.
+        if (status !== ConnectionStatus.disconnected) {
+            console.warn("[ble] connect ignored in status", status);
+            return;
+        }
+
+        let tp: Transport | null = null;
+        let parked = false;
+        let connected = false;
+        const scanTimeout = setTimeout(() => {
+            // The browser picker has no timeout of its own; if the user leaves
+            // it open, fall back to disconnected instead of blocking input.
+            setStatus((prev) => prev === ConnectionStatus.scanning ? ConnectionStatus.disconnected : prev);
+        }, SCAN_STATE_TIMEOUT_MS);
+
         try {
-            const tp = transportRef.current ?? await createTransport();
+            tp = transportRef.current ?? await createTransport();
 
             setStatus(ConnectionStatus.scanning);
             const found = await tp.scan(SERVICE_UUID, SCAN_TIMEOUT_MS);
 
-            if (found.length === 0) {
-                setStatus(ConnectionStatus.disconnected);
-                return;
-            }
+            if (found.length === 0) return;
 
             if (found.length === 1 || tp.kind === "web") {
-                setStatus(ConnectionStatus.disconnected); // connect flow sets the real state
                 await connectWithTransport(tp, found[0].id);
+                connected = true;
             } else {
                 // Park the transport and let the UI ask the user which device
+                parked = true;
                 transportRef.current = tp;
                 setScanChoices(found);
             }
 
         } catch (error) {
             console.error("Connection failed", error);
-
-            // Only set status to disconnected if the device is not connected,
-            // a ble scan cancel might fail but the device could still be connected
-            if (!device) {
-                setStatus(ConnectionStatus.disconnected);
+        } finally {
+            clearTimeout(scanTimeout);
+            if (!parked && !connected) {
+                // Cancelled picker or a failed connect: release the transport
+                // so the next attempt starts clean.
+                if (tp) {
+                    await tp.disconnect().catch(() => {});
+                    if (transportRef.current === tp) transportRef.current = null;
+                }
+                setStatus((prev) => prev === ConnectionStatus.scanning ? ConnectionStatus.disconnected : prev);
             }
         }
     };
@@ -1483,6 +1526,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         if (!tp) return;
         void connectWithTransport(tp, id).catch((error) => {
             console.error("Connection failed", error);
+            void tp.disconnect().catch(() => {});
+            if (transportRef.current === tp) transportRef.current = null;
             setStatus(ConnectionStatus.disconnected);
         });
     };
@@ -1490,7 +1535,30 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     const cancelDeviceSelection = () => {
         setScanChoices(null);
         transportRef.current = null;
+        // Leaving status on `scanning` disabled every input view with no way
+        // back except another successful connect.
+        setStatus((prev) => prev === ConnectionStatus.scanning ? ConnectionStatus.disconnected : prev);
     };
+
+    // Close the link on the user's request (the update flow needs an idle
+    // link, and a stale handshake needs an escape hatch).
+    const disconnect = useCallback(async (): Promise<void> => {
+        const tp = transportRef.current;
+        if (!tp) return;
+        try {
+            await tp.disconnect();
+        } catch (error) {
+            console.error("Disconnect failed", error);
+        } finally {
+            sessionLostRef.current?.();
+            // Also covers a transport that was only parked for device
+            // selection: there is no session to tear down, but the reference
+            // and the scanning state must still be cleared.
+            if (transportRef.current === tp) transportRef.current = null;
+            setScanChoices(null);
+            setStatus(ConnectionStatus.disconnected);
+        }
+    }, []);
 
     const contextValue: BLEContextValue = useMemo(() => ({
         device,
@@ -1499,6 +1567,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         status,
         caps,
         connectToDevice,
+        disconnect,
         readyToReceive,
         sendEncrypted,
         sendUnencrypted,
@@ -1516,7 +1585,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         scanChoices,
         selectDevice,
         cancelDeviceSelection,
-    }), [device, transport, status, caps, forgetKnownCaps, pairPqcDevice, connectToDevice, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, fileTransferActive, scanChoices]);
+    }), [device, transport, status, caps, forgetKnownCaps, pairPqcDevice, connectToDevice, disconnect, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, fileTransferActive, scanChoices]);
 
     return (
         <BLEContext.Provider value={contextValue}>
