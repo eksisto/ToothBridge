@@ -227,7 +227,7 @@ bool v2Offer(SecureSession* session)
 }
 
 bool v2DecryptFragment(SecureSession* session, toothpaste_DataPacket* packet,
-                       uint8_t* plaintext_out)
+                       uint8_t* plaintext_out, size_t plaintext_capacity)
 {
     if (s_state != V2State::kOffered || session == nullptr) {
         return false;
@@ -237,7 +237,8 @@ bool v2DecryptFragment(SecureSession* session, toothpaste_DataPacket* packet,
                  static_cast<unsigned long>(packet->cryptoSuite));
         return false;
     }
-    return session->decryptWithKey(s_k0, packet, plaintext_out) == 0;
+    return session->decryptWithKey(s_k0, packet, plaintext_out,
+                                   plaintext_capacity) == 0;
 }
 
 bool v2HandleMessage(SecureSession* session, uint8_t type,

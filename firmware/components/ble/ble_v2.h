@@ -43,8 +43,10 @@ void v2Reset();
 bool v2Offer(SecureSession* session);
 
 // Decrypt one HANDSHAKE_PACKET fragment with K0. Only valid in kOffered.
+// `plaintext_capacity` must cover encryptedData.size; the callee has no way to
+// know how large the caller's buffer is, so the caller passes it explicitly.
 bool v2DecryptFragment(SecureSession* session, toothpaste_DataPacket* packet,
-                       uint8_t* plaintext_out);
+                       uint8_t* plaintext_out, size_t plaintext_capacity);
 
 // Handle a complete decrypted HandshakePacket. Only KEM_CT is accepted.
 bool v2HandleMessage(SecureSession* session, uint8_t type,

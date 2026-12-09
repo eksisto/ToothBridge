@@ -593,9 +593,11 @@ int SecureSession::decrypt(
     const uint8_t* ciphertext,
     const uint8_t tag[TAG_SIZE],
     uint8_t* plaintext_out,
+    size_t out_capacity,
     const char* base64pubKey)
 {
-    return decryptWithKey(aesKey, iv, ciphertext_len, ciphertext, tag, plaintext_out);
+    return decryptWithKey(aesKey, iv, ciphertext_len, ciphertext, tag,
+                          plaintext_out, out_capacity);
 }
 
 // Decrypt with an explicit key
@@ -605,8 +607,18 @@ int SecureSession::decryptWithKey(
     size_t ciphertext_len,
     const uint8_t* ciphertext,
     const uint8_t tag[TAG_SIZE],
-    uint8_t* plaintext_out)
+    uint8_t* plaintext_out,
+    size_t out_capacity)
 {
+    // The output is exactly ciphertext_len bytes. There is no NUL terminator:
+    // pb_decode() does not need one, and writing at [ciphertext_len] would be
+    // an out-of-bounds store for any caller whose buffer is exactly sized.
+    if (ciphertext_len > out_capacity) {
+        ESP_LOGE(TAG, "Decrypt output buffer too small: %u > %u",
+                 (unsigned)ciphertext_len, (unsigned)out_capacity);
+        return -1;
+    }
+
     mbedtls_gcm_init(&gcm);
     int ret = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, key, ENC_KEYSIZE * 8);
     if (ret != 0) {
@@ -624,21 +636,22 @@ int SecureSession::decryptWithKey(
         plaintext_out
     );
     mbedtls_gcm_free(&gcm);
-
-    plaintext_out[ciphertext_len] = '\0';
     return ret;
 }
 
 // Decrypt a toothPaste_DataPacket and return the plaintext bytes in decrypted_out
-int SecureSession::decrypt(toothpaste_DataPacket* packet, uint8_t* decrypted_out, const char* base64pubKey)
+int SecureSession::decrypt(toothpaste_DataPacket* packet, uint8_t* decrypted_out,
+                           size_t out_capacity, const char* base64pubKey)
 {
-    // Decrypt the packet data
+    // Decrypt the packet data. The plaintext length is encryptedData.size, not
+    // dataLen: dataLen is a sender-controlled field with no bound of its own.
     int ret = decrypt(
         packet->iv.bytes,
         packet->encryptedData.size,
         packet->encryptedData.bytes,
         packet->tag.bytes,
         decrypted_out,
+        out_capacity,
         base64pubKey
     );
     return ret;
@@ -647,14 +660,16 @@ int SecureSession::decrypt(toothpaste_DataPacket* packet, uint8_t* decrypted_out
 // Decrypt a DataPacket with an explicit key (v2 handshake fragments use K0)
 int SecureSession::decryptWithKey(const uint8_t key[ENC_KEYSIZE],
                                   toothpaste_DataPacket* packet,
-                                  uint8_t* decrypted_out)
+                                  uint8_t* decrypted_out,
+                                  size_t out_capacity)
 {
     return decryptWithKey(key,
                           packet->iv.bytes,
                           packet->encryptedData.size,
                           packet->encryptedData.bytes,
                           packet->tag.bytes,
-                          decrypted_out);
+                          decrypted_out,
+                          out_capacity);
 }
 
 int SecureSession::setSessionKey(const uint8_t key[ENC_KEYSIZE])

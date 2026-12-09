@@ -107,6 +107,16 @@ tools/test_storage.sh                      # 主机侧交叉验证
 
 **组件只注册一次。** `components/storage/CMakeLists.txt` 调用一次 `idf_component_register()`，用条件化的 `SRCS` 决定是否编译源码。不要改成先注册再 `return()` 的写法：在同一个 `CMakeLists.txt` 里第二次调用会覆盖第一次记录的 `REQUIRES`，mbedtls 和 esp_partition 的头文件路径会静默消失。依赖走 `REQUIRES`（不是 `PRIV_REQUIRES`），因为 `MbedTlsCrypto.h` 和 `PartitionFlashRegion.h` 的 include 必须传给使用方。
 
+## 主机侧回归测试
+
+数据路径的安全边界抽成了纯函数或可独立编译的源文件，因此不必上板就能回归：
+
+| 脚本 | 覆盖 | 依赖 |
+|---|---|---|
+| `tools/test_datalen_bound.sh` | 真实 nanopb + 生成的 `toothpacket.pb.c`：`dataLen` 不能当作解码长度，解密不得越界写 | nanopb（`idf.py reconfigure` 拉下来的 `managed_components/`） |
+
+`test_datalen_bound.sh` 不在 CI 里跑：nanopb 由 IDF 组件管理器下载、不入库，CI 的工作区没有它。改了 `ble_taskexec.cpp` 的数据路径或 `SecureSession::decrypt*` 之后，在本地 `firmware/` 下执行过一次 `idf.py reconfigure` 再跑这个脚本。
+
 ## 日志级别
 
 `main/log_config.cpp` 顶部三选一（取消注释一行）。改完只需重新编译该文件，不需要 full rebuild：

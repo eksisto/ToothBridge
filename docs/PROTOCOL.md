@@ -82,10 +82,14 @@ VERIFY 包很小：明文约 22 字节，加密后连 DataPacket 外层约 60 �
 | totalPackets | uint32 | — | 分包总数。普通数据包固定为 1；HANDSHAKE_PACKET 填分片总数 |
 | slowMode | bool | — | 为 true 时固件在按键间加延时（`SLOWMODE_DELAY_MS`，5 ms，见 `espHID.h`） |
 | iv | bytes | 12 B | AES-GCM IV，AUTH 包为空（12 个 0） |
-| dataLen | uint32 | — | 密文长度（AUTH 包为公钥 base64 长度） |
+| dataLen | uint32 | — | 发送端声明的载荷字节数（AUTH 包为公钥 base64 / 标签长度，suite-2 AUTH 必须为 32）。加密数据包的解码只看 `encryptedData` 实际长度 |
 | encryptedData | bytes | 460 B | 密文，或 AUTH 包的 base64 公钥，或一个握手指令分片 |
 | tag | bytes | 16 B | GCM tag，AUTH 包为空（16 个 0） |
 | cryptoSuite | uint32 | — | 报文保护套件，缺省 0；未知值必须拒绝，见「cryptoSuite」 |
+
+`dataLen` 只在 AUTH 包上有语义（suite-2 标签长度必须是 32）。加密数据包的解密输出
+恒等于 `encryptedData.size`，固件用后者做 `pb_decode` 的可读长度；`dataLen` 写大了
+既不会引起越界读，也不会被当成明文长度。
 
 `packetNumber`/`totalPackets` 只在 HANDSHAKE_PACKET 上有语义。分片重组以
 `HandshakePacket.fragIndex/fragCount` 为准，外层字段是给抓包和旧实现看的提示，

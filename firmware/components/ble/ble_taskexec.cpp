@@ -314,9 +314,10 @@ static void handleHandshakeFragment(toothpaste_DataPacket* packet, SecureSession
     return;
   }
 
-  // encryptedData is at most 460 B; decrypt() also writes a NUL at [len].
+  // encryptedData is at most 460 B; the plaintext is exactly that long, so
+  // 480 B leaves headroom for the largest allowed ciphertext.
   uint8_t plaintext[480];
-  if (!toothpaste::v2DecryptFragment(session, packet, plaintext)) {
+  if (!toothpaste::v2DecryptFragment(session, packet, plaintext, sizeof(plaintext))) {
     ESP_LOGE(TAG, "HANDSHAKE fragment decryption failed");
     discardPartialHandshake();
     if (!decryptFailedNotified) {
@@ -329,7 +330,10 @@ static void handleHandshakeFragment(toothpaste_DataPacket* packet, SecureSession
   }
 
   toothpaste_HandshakePacket fragment = toothpaste_HandshakePacket_init_default;
-  pb_istream_t stream = pb_istream_from_buffer(plaintext, packet->dataLen);
+  // encryptedData.size, not dataLen: decryption output length is fixed by the
+  // ciphertext length, and dataLen is sender-controlled.
+  pb_istream_t stream = pb_istream_from_buffer(plaintext,
+                                               packet->encryptedData.size);
   if (!pb_decode(&stream, toothpaste_HandshakePacket_fields, &fragment)) {
     ESP_LOGE(TAG, "HANDSHAKE protobuf decode failed: %s", PB_GET_ERROR(&stream));
     discardPartialHandshake();
@@ -486,7 +490,8 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
   uint8_t decrypted_bytes[480];
   toothpaste_EncryptedData decrypted = toothpaste_EncryptedData_init_default;
 
-  int ret = session->decrypt(packet, decrypted_bytes, clientPubKey);
+  int ret = session->decrypt(packet, decrypted_bytes, sizeof(decrypted_bytes),
+                             clientPubKey);
   int64_t decryptUs = esp_timer_get_time() - t0;
 
   if (ret != 0) {
@@ -501,7 +506,11 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
     return;
   }
 
-  pb_istream_t stream = pb_istream_from_buffer(decrypted_bytes, packet->dataLen);
+  // The plaintext length is encryptedData.size (decrypt() writes exactly that
+  // many bytes). dataLen is a sender-controlled proto field and must not be
+  // used as a readable length, or pb_decode walks off the buffer.
+  pb_istream_t stream = pb_istream_from_buffer(decrypted_bytes,
+                                               packet->encryptedData.size);
   if (!pb_decode(&stream, toothpaste_EncryptedData_fields, &decrypted)) {
     ESP_LOGE(TAG, "Protobuf decode failed: %s", PB_GET_ERROR(&stream));
     return;
@@ -514,7 +523,7 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
     {
       auto& kp = decrypted.packetData.keyboardPacket;
       ESP_LOGD(TAG, "KEYBOARD  decrypt=%lldus  len=%lu  slow=%d  msg=\"%.*s\"",
-        decryptUs, packet->dataLen, packet->slowMode,
+        decryptUs, (unsigned long)kp.length, packet->slowMode,
         (int)kp.length, kp.message);
       sendString(kp.message, kp.length, packet->slowMode);
       break;
@@ -711,7 +720,7 @@ void packetTask(void* params)
 
       if (toothPacket.packetID == toothpaste_DataPacket_PacketID_DATA_PACKET) {
         ESP_LOGD(TAG, "DATA  raw=%uB  payload=%luB  slow=%d  suite=%lu  pkt=%ld/%ld",
-          pkt.len, toothPacket.dataLen, toothPacket.slowMode,
+          pkt.len, (unsigned long)toothPacket.dataLen, toothPacket.slowMode,
           (unsigned long)toothPacket.cryptoSuite,
           toothPacket.packetNumber, toothPacket.totalPackets);
         if (toothpaste::v3Active()) {

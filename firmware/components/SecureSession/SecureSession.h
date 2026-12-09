@@ -75,17 +75,22 @@ public:
         uint8_t TAG[TAG_SIZE],
         const char* base64pubKey);
 
-    // Decrypt ciphertext buffer using IV and auth tag
+    // Decrypt ciphertext buffer using IV and auth tag. The caller owns the
+    // output buffer and must pass its capacity: no implicit NUL terminator is
+    // written, because the decrypted length is exactly ciphertext_len and a
+    // caller-sized buffer is the only thing that can bound it.
     int decrypt(
         const uint8_t IV[IV_SIZE],
         size_t ciphertext_len,
         const uint8_t* ciphertext, 
         const uint8_t TAG[TAG_SIZE],
         uint8_t* plaintext_out,
+        size_t out_capacity,
         const char* base64pubKey
     );
     
-    int decrypt(toothpaste_DataPacket* packet, uint8_t* decrypted_out, const char* base64pubKey);
+    int decrypt(toothpaste_DataPacket* packet, uint8_t* decrypted_out,
+                size_t out_capacity, const char* base64pubKey);
 
     bool isSharedSecretReady() const { return sharedReady; }
 
@@ -133,13 +138,15 @@ public:
                        uint8_t TAG[TAG_SIZE]);
     int decryptWithKey(const uint8_t key[ENC_KEYSIZE],
                        toothpaste_DataPacket* packet,
-                       uint8_t* decrypted_out);
+                       uint8_t* decrypted_out,
+                       size_t out_capacity);
     int decryptWithKey(const uint8_t key[ENC_KEYSIZE],
                        const uint8_t iv[IV_SIZE],
                        size_t ciphertext_len,
                        const uint8_t* ciphertext,
                        const uint8_t tag[TAG_SIZE],
-                       uint8_t* plaintext_out);
+                       uint8_t* plaintext_out,
+                       size_t out_capacity);
 
 private:
 
