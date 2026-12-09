@@ -77,7 +77,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 20
+          # Node 20 is past end of life (2026-04) and disagrees with
+          # web/package.json engines (>=22.18) and the other jobs. The two
+          # scripts this job runs (mlkem-interop.mjs, pqc-interop.mjs) need the
+          # same floor as everything else (B12-O4).
+          node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -168,6 +172,15 @@ jobs:
         run: npm run typecheck
       - name: Unit tests
         run: npm test
+      # typecheck and vitest both miss what only the bundler sees: the PWA
+      # plugin config, the dynamic import of @noble/post-quantum, tree shaking
+      # across the contexts. This is the path a release actually ships (B12-O2).
+      # `npx vite build` rather than `npm run build`: the latter's prebuild hook
+      # downloads the newest fw-v* release from GitHub, which a fork without a
+      # release would fail on. The fetch + signature path has its own job
+      # (firmware-manifest) and its own test.
+      - name: Production bundle
+        run: npx vite build
 
   firmware-schema:
     name: Firmware protobuf schema bounds
@@ -196,3 +209,57 @@ jobs:
       - name: dataLen bounds
         run: tools/test_datalen_bound.sh
 
+  rust:
+    name: Desktop shell (cargo check)
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: src-tauri
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy
+      # Tauri's build script links against the system WebKitGTK; without these
+      # `cargo check` stops in build.rs rather than on our own code.
+      - name: Install Linux dependencies (Tauri / WebKitGTK)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev \
+            libssl-dev build-essential
+      # src-tauri/src had zero compile coverage: the whole desktop shell was
+      # only built on an app-v* tag, so a type error reached the release job
+      # first (B12-O2). Default features are what desktop-release.yml builds.
+      - name: cargo check
+        run: cargo check --all-targets --locked
+
+  firmware-build:
+    name: Firmware build (${{ matrix.config }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # One variant per build family. The matrix in firmware-release.yml
+        # builds all five on a tag; compiling the two that differ in crypto path
+        # and in partition layout catches a broken component or defaults file in
+        # PR review instead of at release time (B12-O2).
+        include:
+          - config: 4MB_MBEDTLS_LED48
+            defaults: sdkconfig.defaults;sdkconfig.defaults.4mb_mbedtls_led48
+          - config: 8MB_ATECC
+            defaults: sdkconfig.defaults;sdkconfig.defaults.8mb_atecc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      # The committed sdkconfig is a local 8 MB snapshot; CI compiles from the
+      # variant defaults chain so drift in either the defaults or the code shows
+      # up here.
+      - name: Build firmware (${{ matrix.config }})
+        uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5 # v1.2.0
+        with:
+          esp_idf_version: v5.5.4
+          target: esp32s3
+          path: firmware
+          command: rm -f sdkconfig && idf.py "-DSDKCONFIG_DEFAULTS=${{ matrix.defaults }}" build
