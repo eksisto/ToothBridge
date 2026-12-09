@@ -133,7 +133,7 @@ BOOT 键（GPIO0）由 `hwUI` 组件自己的 FreeRTOS 任务 `hwUITask` 每 10 
 
 ### hwUI 任务与内部 RAM 预算
 
-2026-12-09 之前，SuperMini 上长按 BOOT 没有反应。根因是 `xTaskCreate` 失败，按键任务从未被创建。本节记录实测数字、修复和遗留风险。
+2026-12-09 之前，SuperMini 上长按 BOOT 没有反应。根因是 `xTaskCreate` 失败，按键任务从未被创建。本节记录实测数字与两处修复。
 
 **症状。** HEAD `0f5e80a` 的构建长按 BOOT 15 秒，LED 保持黄色（`UNPAIRED`），不进 `PAIRING`。BLE 日志只有 `Suite-2 label is not enrolled`，没有 `Entering pairing mode`。0.15.0 发布版同一操作正常。
 
@@ -148,19 +148,61 @@ BOOT 键（GPIO0）由 `hwUI` 组件自己的 FreeRTOS 任务 `hwUITask` 每 10 
 | `bleSetup()` 后 | 16607 | 8704 |
 | `sec.init()` 后 | 14967 | 7680 |
 
-`hidSetup()` 这一行含 TinyUSB 和键盘任务的 13180 B。`mscSpikeInit()` 自己占 5580 B，其中 `bringUpVolume()` 一项 4872 B，加密自检 376 B，其余在 `StorageManager` 构造和 diskio 绑定时分配，部分在退出前已归还。`bleSetup()` 的 PQC 身份和 NimBLE 占 126876 B，是最大的一块。
+`hidSetup()` 这一行含 TinyUSB 和键盘任务的 13180 B。`mscSpikeInit()` 自己占 5580 B，其中 `bringUpVolume()` 一项 4872 B，加密自检 376 B，其余在 `StorageManager` 构造和 diskio 绑定时分配，部分在退出前已归还。`bleSetup()` 的 PQC 身份和 NimBLE 占约 126.9 KB，是最大的一块。
 
 坏范围落在 `6a3dd80..0f5e80a` 的存储提交里。存储层的 5.6 KB 永久占用把预算压到刚好不够：创建任务时最大连续块 7680 B，比需要的约 8312 B 少 630 B。这不是某一行写错，是一道预算悬崖。`bleSetup()` 之后只剩 16607 B，任何一个几 KB 的新增占用都会踩到。0.15.0 没有存储层，同一位置够一块 8 KiB 栈。
 
-**修复。**
+**第一次修复：让任务装得下。**
 
 - 任务栈改为 5120 B（`kHwUITaskStackBytes`）。实测峰值占用 2184 B，含回调与当时的诊断日志。
 - `hwUIBegin()` 返回 `bool` 并检查 `xTaskCreate` 返回值。失败时打错误日志，`main.cpp` 把 LED 常红，不再静默失败。
 - 删除主循环轮询的临时方案 `hwUIPoll`。
 
-**验收判据。** 不接 BLE 客户端，长按 BOOT 10 秒（`holdTime`），LED 黄变紫。2026-12-09 实测：`event=2` 在按下约 10 秒触发，`Entering pairing mode` 和 `Pairing commitment: …` 都出现，LED 变紫。
+**`bleSetup()` 的内部 RAM 去向。** 2026-12-09 仪器化构建，每个调用后读一次 `MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT`。单行数字是调用返回瞬间的快照（临时任务栈可能尚未回收），首尾合计 `bleSetup()` 占 126868 B：
 
-**仍未解决。** 修复后内部 RAM 只剩约 9.5 KB，内部堆上任何新的 8 KiB 连续请求都会以同样方式失败。`CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_INTERNAL=y` 把 NimBLE 的分配锁在内部 RAM。要把预算松开，得改 `CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL`，并重新验证 BLE 配对与文件传输。
+| 阶段 | 减少 | 占比 | 说明 |
+|---|---|---|---|
+| `handshakeTransportInit()` | 88 | — | 重组缓冲 |
+| `createPacketTask()` | 33128 | 26.1% | PacketWorker 的 32 KiB 内部栈 + TCB |
+| `startKeyboardTask()` | 0 | — | `hidSetup()` 已创建过键盘任务 |
+| `initPqcIdentity()` | 25572 | 20.2% | 含 24576 B 的 PqcIdentity 临时任务栈（快照时未回收）；另有 98308 B PSRAM 给 PqcWorker 的 96 KiB 栈 |
+| `BLEDevice::init()` | 53936 | 42.5% | 见下一行拆分 |
+| ├ 控制器 | 8256 | 6.5% | `esp_bt_controller_init/enable` |
+| ├ NimBLE 主机堆 | 36168 | 28.5% | `esp_nimble_init()`：msys 池、ACL 缓冲、主机结构 |
+| └ 主机任务 + 存储 | 9520 | 7.5% | `ble_store_config_init()`、8192 B 主机任务栈、同步等待 |
+| Server + Service | 1092 | 0.9% | Arduino BLE 包装对象 |
+| 16 个 Characteristic | 10740 | 8.5% | 3 个功能特征 + 13 个身份分片 |
+| Service start + 广播 | 2312 | 1.8% | |
+
+主机堆和 GATT 特征是 `bt_osi_mem_*` 分配的，正是下面能搬走的部分；任务栈、控制器和 NPL 原语不在其中。
+
+**第二次修复：把 NimBLE 主机分配移到 PSRAM。** `sdkconfig.defaults` 增加 `CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y`。`bt_osi_mem_malloc/calloc` 改从 `MALLOC_CAP_SPIRAM` 取；主机任务栈（`xTaskCreate`）、控制器内存和 NPL 原语（`bt_osi_mem_malloc_internal`，带 DMA 能力）仍留在内部 RAM。
+
+同一仪器化构建的对照：
+
+| 指标 | 改前 | 改后 |
+|---|---|---|
+| `bleSetup()` 后 `int_free` | 16683 | 54031 |
+| `bleSetup()` 后 `int_largest` | 8704 | 23552 |
+| `bleSetup()` 总占用 | 126868 | 89540 |
+| 启动完成（`hwUIBegin()` 后）`int_free` / `int_largest` | —（任务创建失败） | 46911 / 23552 |
+
+最后一行来自 `main.cpp` 在 `hwUIBegin()` 之后的常驻日志 `internal heap after boot: free=… largest=…`，不需要重新埋点就能看到余量。8 KiB 的连续请求现在有约 2.8 倍余量。
+
+**验收（最终固件，2026-12-09）。** 三关都过：
+
+1. 不接 BLE 客户端，长按 BOOT 15 秒，LED 黄变紫；日志出现 `Entering pairing mode` 与 `Pairing commitment: …`。
+2. suite-2 重新认证 + VERIFY/PONG + 256 KB 文件传输 PASS，主机侧 SHA-256 一致；吞吐 14.3 KiB/s（0.11.1 基线 14.2 KiB/s，无可测退化）。
+3. MSC 卷 `TOOTHBRIDGE` 枚举，RO=1，卷内文件可读。
+
+`tools/ble_file_probe.py` 会先尝试 suite-2 认证（读只读身份分片，用 `identity_v3.json` + `board_identity.bin`），没有 suite-2 身份时才回退到旧 ECDH 路径。数据包的 `cryptoSuite` 必须与会话一致，否则固件按降级尝试丢弃。
+
+**不要再走的路。**
+
+- 把 `hwUIBegin()` 提前到 `hidSetup()` 之前：总占用不变，只是把同样的 8 KiB 需求挪到 BLE 之前，NimBLE 主机任务栈的余量反而更小。
+- 继续缩小 hwUI 栈：5120 B 已是实测峰值 2184 B 的 2.3 倍，再缩只是把失败方式从“任务不存在”换成“栈溢出重启”。
+- 换更大 flash/PSRAM 的板子：内部 SRAM 固定 512 KB，仓库里 8 MB 变体的内部 RAM 配置与 SuperMini 相同。
+- 用 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` 把普通的 4–16 KB 分配推到 PSRAM：这次没用到。NimBLE 的 `bt_osi_mem_*` 走显式 caps，不受该选项影响，收益不明确。
 
 ## LED 状态
 

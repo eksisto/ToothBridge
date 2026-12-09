@@ -8,6 +8,7 @@
 
 // ClipBoard libraries
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "log_config.h"
 #include "espHID.h"
 #include "main.h"
@@ -60,6 +61,14 @@ extern "C" void app_main() {
         led.blinkEnd();
         led.set(Colors::Red);
     }
+
+    // The internal heap is tight enough that a failed task creation is a
+    // realistic regression. Keep the post-boot numbers in the log so the margin
+    // is visible without re-instrumenting. See docs/FIRMWARE.md
+    // "hwUI 任务与内部 RAM 预算".
+    ESP_LOGI(TAG, "internal heap after boot: free=%u largest=%u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 
     // Main loop: LED blink updates
     while (true) {

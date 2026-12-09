@@ -9,6 +9,12 @@ CONFIG_SR_WN_WN9_HILEXIN=y
 CONFIG_APPTRACE_DEST_JTAG=y
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
+# NimBLE host allocations (ACL/mbuf pools, GATT attributes) are ~46 KiB of the
+# 512 KiB internal SRAM. Move them to PSRAM. The host task stack, controller
+# memory and NPL primitives stay internal: they use xTaskCreate or
+# bt_osi_mem_malloc_internal(), which ignores this option. See
+# docs/FIRMWARE.md "hwUI 任务与内部 RAM 预算".
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
 CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=8192
 CONFIG_BT_NIMBLE_CRYPTO_STACK_MBEDTLS=y
 CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT=50
