@@ -176,19 +176,113 @@ describe("capability downgrade policy", () => {
     const v1Caps = CAPS.HANDSHAKE_FRAGMENT;
 
     it("uses v2 when the device advertises both bits", () => {
-        expect(chooseHandshake(0, v2Caps)).toBe("v2");
-        expect(chooseHandshake(v1Caps, v2Caps)).toBe("v2");
+        expect(chooseHandshake("v2", 0, v2Caps, false)).toEqual({ kind: "v2", reason: "caps" });
+        expect(chooseHandshake("v2", v1Caps, v2Caps, false)).toEqual({ kind: "v2", reason: "caps" });
     });
 
     it("allows first-contact v1 fallback for old firmware", () => {
-        expect(chooseHandshake(0, v1Caps)).toBe("v1");
-        expect(chooseHandshake(undefined, 0)).toBe("v1");
+        expect(chooseHandshake("v2", 0, v1Caps, false)).toEqual({ kind: "v1", reason: "no-caps" });
+        expect(chooseHandshake("v2", undefined, 0, false)).toEqual({ kind: "v1", reason: "no-caps" });
+        expect(chooseHandshake("v1", 0, 0, false)).toEqual({ kind: "v1", reason: "no-caps" });
     });
 
     it("refuses a v1 answer from a device that previously advertised v2", () => {
-        expect(chooseHandshake(v2Caps, v1Caps)).toBe("downgrade");
-        expect(chooseHandshake(v2Caps, 0)).toBe("downgrade");
+        expect(chooseHandshake("v2", v2Caps, v1Caps, false).kind).toBe("downgrade");
+        expect(chooseHandshake("v2", v2Caps, 0, false).kind).toBe("downgrade");
         // A device that advertises the handshake but not suite 1 is also refused
-        expect(chooseHandshake(v2Caps, CAPS.HANDSHAKE_V2)).toBe("downgrade");
+        expect(chooseHandshake("v2", v2Caps, CAPS.HANDSHAKE_V2, false).kind).toBe("downgrade");
     });
+
+    it("reports the caps pair that triggered a downgrade", () => {
+        expect(chooseHandshake("v2", v2Caps, v1Caps, false)).toEqual({
+            kind: "downgrade",
+            reason: "stronger-seen",
+            seen: v2Caps,
+            now: v1Caps,
+        });
+    });
+
+    it("does not treat dropping the weaker bits of a still-suite-2 device as a downgrade", () => {
+        const suite2Only = CAPS.PQC_IDENTITY | capsSuiteBit(2);
+        const suite2AndV2 = suite2Only | v2Caps;
+        expect(chooseHandshake("v3", suite2AndV2, suite2Only, true))
+            .toEqual({ kind: "v3", reason: "caps" });
+    });
+});
+
+// B05-R1's bug lived in a dimension the old tests never varied: what the
+// caller intended vs. what the device offers. This is the full 3 x 4 x 2
+// matrix; every row asserts the concrete action kind (and the reason where it
+// distinguishes a fallback from an explicit refusal).
+describe("handshake decision matrix (intent x caps x local identity)", () => {
+    const noCaps = 0;
+    const v2Caps = CAPS.HANDSHAKE_FRAGMENT | CAPS.HANDSHAKE_V2 | capsSuiteBit(1);
+    const suite2Caps = v2Caps | CAPS.PQC_IDENTITY | capsSuiteBit(2);
+    const suite2OnlyCaps = CAPS.HANDSHAKE_FRAGMENT | CAPS.PQC_IDENTITY | capsSuiteBit(2);
+
+    const capsCases = [
+        { name: "no-caps", caps: noCaps },
+        { name: "v2", caps: v2Caps },
+        { name: "suite2", caps: suite2Caps },
+        { name: "suite2-only", caps: suite2OnlyCaps },
+    ] as const;
+
+    type Expected = { kind: string; reason: string };
+    const matrix: Record<"v3" | "v2" | "v1", Record<"yes" | "no", Record<string, Expected>>> = {
+        v3: {
+            yes: {
+                "no-caps": { kind: "refuse", reason: "identity-but-no-suite2" },
+                v2: { kind: "refuse", reason: "identity-but-no-suite2" },
+                suite2: { kind: "v3", reason: "caps" },
+                "suite2-only": { kind: "v3", reason: "caps" },
+            },
+            no: {
+                "no-caps": { kind: "v1", reason: "no-local-identity" },
+                v2: { kind: "v2", reason: "no-local-identity" },
+                suite2: { kind: "v2", reason: "no-local-identity" },
+                "suite2-only": { kind: "v1", reason: "no-local-identity" },
+            },
+        },
+        v2: {
+            yes: {
+                "no-caps": { kind: "v1", reason: "no-caps" },
+                v2: { kind: "v2", reason: "caps" },
+                suite2: { kind: "v3", reason: "caps" },
+                "suite2-only": { kind: "v3", reason: "caps" },
+            },
+            no: {
+                "no-caps": { kind: "v1", reason: "no-caps" },
+                v2: { kind: "v2", reason: "caps" },
+                // The B05-R1 row: suite-2 board, old P-256 pairing, no ML-DSA
+                // identity. Must stay on the hybrid handshake.
+                suite2: { kind: "v2", reason: "no-local-identity" },
+                "suite2-only": { kind: "v1", reason: "no-local-identity" },
+            },
+        },
+        v1: {
+            yes: {
+                "no-caps": { kind: "v1", reason: "no-caps" },
+                v2: { kind: "v1", reason: "no-local-identity" },
+                suite2: { kind: "v1", reason: "no-local-identity" },
+                "suite2-only": { kind: "v1", reason: "no-local-identity" },
+            },
+            no: {
+                "no-caps": { kind: "v1", reason: "no-caps" },
+                v2: { kind: "v1", reason: "no-local-identity" },
+                suite2: { kind: "v1", reason: "no-local-identity" },
+                "suite2-only": { kind: "v1", reason: "no-local-identity" },
+            },
+        },
+    };
+
+    for (const intent of ["v3", "v2", "v1"] as const) {
+        for (const identity of ["yes", "no"] as const) {
+            for (const capsCase of capsCases) {
+                const expected = matrix[intent][identity][capsCase.name];
+                it(`${intent} intent, ${capsCase.name} caps, local identity=${identity} -> ${expected.kind}`, () => {
+                    expect(chooseHandshake(intent, 0, capsCase.caps, identity === "yes")).toEqual(expected);
+                });
+            }
+        }
+    }
 });

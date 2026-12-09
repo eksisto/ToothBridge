@@ -13,11 +13,16 @@ import {
     generateIdentity,
     identityCommitment,
     identityLabel,
+    isMissingIdentityCharacteristic,
     parseIdentityPackage,
+    readFirstIdentityChunk,
     signClientData,
     supportsPqcIdentity,
-    verifySignature,
+    V3_CONSERVATIVE_FRAGMENT_BYTES,
+    V3_MIN_FRAGMENT_BYTES,
     V3_PROTOCOL,
+    v3HandshakeFragmentBytes,
+    verifySignature,
 } from "./v3";
 
 const fill = (len: number, seed: number, step = 1) =>
@@ -167,11 +172,88 @@ describe("capability negotiation", () => {
     });
 
     it("prefers suite 2, then v2, and refuses downgrades", () => {
-        expect(chooseHandshake(0, CAPS.PQC_IDENTITY | suite2Bit)).toBe("v3");
-        expect(chooseHandshake(0, CAPS.HANDSHAKE_V2 | capsSuiteBit(1))).toBe("v2");
-        expect(chooseHandshake(CAPS.PQC_IDENTITY | suite2Bit, CAPS.HANDSHAKE_V2 | capsSuiteBit(1)))
+        expect(chooseHandshake("v3", 0, CAPS.PQC_IDENTITY | suite2Bit, true))
+            .toEqual({ kind: "v3", reason: "caps" });
+        expect(chooseHandshake("v2", 0, CAPS.HANDSHAKE_V2 | capsSuiteBit(1), false))
+            .toEqual({ kind: "v2", reason: "caps" });
+        expect(chooseHandshake("v3", CAPS.PQC_IDENTITY | suite2Bit, CAPS.HANDSHAKE_V2 | capsSuiteBit(1), true).kind)
             .toBe("downgrade");
-        expect(chooseHandshake(CAPS.PQC_IDENTITY | suite2Bit, 0)).toBe("downgrade");
-        expect(chooseHandshake(0, 0)).toBe("v1");
+        expect(chooseHandshake("v3", CAPS.PQC_IDENTITY | suite2Bit, 0, true).kind).toBe("downgrade");
+        expect(chooseHandshake("v2", 0, 0, false)).toEqual({ kind: "v1", reason: "no-caps" });
+    });
+});
+
+describe("suite-2 fragment sizing", () => {
+    it("needs 104 B per fragment so the 3309 B signature fits 32 fragments", () => {
+        expect(V3_MIN_FRAGMENT_BYTES).toBe(104);
+        expect(V3_CONSERVATIVE_FRAGMENT_BYTES).toBe(104);
+        expect(Math.ceil(V3_PROTOCOL.signatureBytes / 32)).toBe(104);
+    });
+
+    it("uses the firmware's mtu - 96 formula when the host reports a MTU", () => {
+        expect(v3HandshakeFragmentBytes(200)).toBe(104);
+        expect(v3HandshakeFragmentBytes(216)).toBe(120);
+        expect(v3HandshakeFragmentBytes(247)).toBe(151);
+        expect(v3HandshakeFragmentBytes(256)).toBe(160);
+        expect(v3HandshakeFragmentBytes(517)).toBe(420);
+        expect(v3HandshakeFragmentBytes(185)).toBeLessThan(V3_MIN_FRAGMENT_BYTES);
+        expect(v3HandshakeFragmentBytes(23)).toBe(0);
+    });
+
+    it("falls back to the conservative 104 B when the MTU is hidden", () => {
+        // Browsers expose no MTU. 104 B is the largest payload that still
+        // fits a 157 B ATT MTU without giving up the 32-fragment cap.
+        expect(v3HandshakeFragmentBytes(null)).toBe(V3_CONSERVATIVE_FRAGMENT_BYTES);
+        expect(v3HandshakeFragmentBytes(undefined)).toBe(V3_CONSERVATIVE_FRAGMENT_BYTES);
+    });
+});
+
+describe("first identity chunk read", () => {
+    const chunk = Uint8Array.from([1, 2, 3]);
+    const noSleep = async () => {};
+
+    it("returns the first successful read without retrying", async () => {
+        let calls = 0;
+        const data = await readFirstIdentityChunk(async () => {
+            calls++;
+            return chunk;
+        }, noSleep);
+        expect(data).toBe(chunk);
+        expect(calls).toBe(1);
+    });
+
+    it("retries a transient read failure", async () => {
+        let calls = 0;
+        const data = await readFirstIdentityChunk(async () => {
+            calls++;
+            if (calls === 1) throw new Error("GATT operation failed");
+            return chunk;
+        }, noSleep);
+        expect(data).toBe(chunk);
+        expect(calls).toBe(2);
+    });
+
+    it("returns null immediately when the firmware has no identity chunks", async () => {
+        let calls = 0;
+        const data = await readFirstIdentityChunk(async () => {
+            calls++;
+            throw new DOMException("Characteristic not found", "NotFoundError");
+        }, noSleep);
+        expect(data).toBeNull();
+        expect(calls).toBe(1);
+    });
+
+    it("recognizes the Tauri backend's missing-characteristic error", () => {
+        expect(isMissingIdentityCharacteristic(new Error("characteristic not found: 19b10003"))).toBe(true);
+        expect(isMissingIdentityCharacteristic(new Error("reading characteristic failed: timed out"))).toBe(false);
+    });
+
+    it("throws instead of falling back after repeated transient failures", async () => {
+        let calls = 0;
+        await expect(readFirstIdentityChunk(async () => {
+            calls++;
+            throw new Error("GATT operation failed");
+        }, noSleep)).rejects.toThrow(/after 3 attempts/);
+        expect(calls).toBe(3);
     });
 });

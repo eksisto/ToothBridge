@@ -236,10 +236,12 @@ async fn characteristic(uuid_str: String) -> Result<Characteristic, String> {
         .parse::<Uuid>()
         .map_err(|_| format!("invalid characteristic UUID: {uuid_str}"))?;
     let guard = state().lock().await;
-    guard
-        .as_ref()
-        .and_then(|s| s.characteristics.get(&uuid).cloned())
-        .ok_or_else(|| "not connected or characteristic not found".to_string())
+    let state = guard.as_ref().ok_or("not connected")?;
+    state
+        .characteristics
+        .get(&uuid)
+        .cloned()
+        .ok_or_else(|| format!("characteristic not found: {uuid}"))
 }
 
 #[tauri::command]

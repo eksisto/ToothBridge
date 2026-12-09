@@ -129,6 +129,7 @@ function statusBorderClass(status: ConnectionStatus): string {
             [ConnectionStatus.mismatch]: "border-secondary",
             [ConnectionStatus.downgrade]: "border-secondary",
             [ConnectionStatus.legacyPairing]: "border-secondary",
+            [ConnectionStatus.hostMtuTooSmall]: "border-orange",
             [ConnectionStatus.scanning]: "border-blueish animate-pulse",
         }[status] || "border-orange"
     );
@@ -229,6 +230,20 @@ function ConnectionBanner({ onChangeOverlay }: ConnectionBannerProps) {
                         {t('navbar.banner.repair')}
                     </button>
                 </div>
+            </div>
+        );
+    }
+
+    // This host's link cannot carry the suite-2 handshake. Re-pairing does not
+    // help, so the banner has no action: it tells the user to change host or
+    // adapter instead of blaming the device's pairing.
+    if (status === ConnectionStatus.hostMtuTooSmall) {
+        return (
+            <div className="w-full bg-orange/20 border-b border-orange px-5 py-2 flex items-center gap-2">
+                <ExclamationTriangleIcon className="h-5 w-5 text-orange shrink-0" />
+                <span className="text-text text-sm font-body break-words">
+                    {t('navbar.banner.hostMtuTooSmall')}
+                </span>
             </div>
         );
     }
@@ -548,7 +563,8 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
         || status === ConnectionStatus.verifying
         || status === ConnectionStatus.mismatch
         || status === ConnectionStatus.downgrade
-        || status === ConnectionStatus.legacyPairing;
+        || status === ConnectionStatus.legacyPairing
+        || status === ConnectionStatus.hostMtuTooSmall;
 
     // Auto-close the pair overlay when pairing just succeeded or the device
     // dropped — but NOT when it was opened while already ready (Re-pair

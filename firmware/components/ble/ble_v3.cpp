@@ -39,6 +39,9 @@ constexpr size_t kIdPkLen = PQC_MLDSA65_PUBLICKEYBYTES;
 constexpr size_t kMaxFragmentPayload = 430;
 constexpr size_t kPreferredFragmentPayload = 420;
 constexpr size_t kMinFragmentPayload = 50;
+// Protobuf/IV/tag headroom reserved on top of the payload, same value the
+// file-chunk path uses (mtu - 96).
+constexpr size_t kFragmentOverhead = 96;
 
 // The fragment-copy buffer in ble_taskexec.cpp is sized from this constant;
 // keep it above every message the suite-2 flow can legitimately produce.
@@ -87,9 +90,13 @@ bool failV3(SecureSession* session)
 
 size_t fragmentPayloadForMtu()
 {
-    uint16_t mtu = (bleConnId != 0) ? ble_att_mtu(bleConnId) : 0;
-    if (mtu <= 96) return kPreferredFragmentPayload;
-    size_t payload = static_cast<size_t>(mtu) - 96;
+    const uint16_t mtu = (bleConnId != 0) ? ble_att_mtu(bleConnId) : 0;
+    // 0 means the MTU exchange has not completed; < 146 means the link cannot
+    // carry the 50 B minimum fragment. Report failure instead of using the
+    // 420 B preference, which would exceed the link's notify capacity and
+    // leave the client waiting for a message that was never delivered.
+    if (mtu < kFragmentOverhead + kMinFragmentPayload) return 0;
+    size_t payload = static_cast<size_t>(mtu) - kFragmentOverhead;
     if (payload > kPreferredFragmentPayload) payload = kPreferredFragmentPayload;
     return payload;
 }
@@ -99,16 +106,21 @@ bool sendBoardMessage(uint8_t type, const uint8_t* payload, size_t len)
 {
     if (payload == nullptr && len != 0) return false;
 
+    const uint16_t mtu = (bleConnId != 0) ? ble_att_mtu(bleConnId) : 0;
     const size_t fragmentSize = fragmentPayloadForMtu();
     if (fragmentSize < kMinFragmentPayload) {
-        ESP_LOGE(TAG, "MTU too small for suite-2 fragments");
+        ESP_LOGE(TAG, "ATT MTU %u too small for suite-2 fragments (need >= %u)",
+                 static_cast<unsigned>(mtu),
+                 static_cast<unsigned>(kFragmentOverhead + kMinFragmentPayload));
         return false;
     }
     const uint32_t fragCount = static_cast<uint32_t>(
         std::max<size_t>(1, (len + fragmentSize - 1) / fragmentSize));
     if (fragCount > 32) {
-        ESP_LOGE(TAG, "Message needs %lu fragments (max 32)",
-                 static_cast<unsigned long>(fragCount));
+        ESP_LOGE(TAG, "Message needs %lu fragments at %u B (MTU %u, max 32)",
+                 static_cast<unsigned long>(fragCount),
+                 static_cast<unsigned>(fragmentSize),
+                 static_cast<unsigned>(mtu));
         return false;
     }
 

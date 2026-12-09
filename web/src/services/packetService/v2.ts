@@ -161,35 +161,93 @@ export function classifyPairingLabel(
     return "legacy";
 }
 
-export type HandshakeChoice = "v3" | "v2" | "v1" | "downgrade";
+/**
+ * What the caller originally asked for. `v3` means a stored ML-DSA identity
+ * was used in AUTH, `v2` means a stored P-256 key, `v1` means no stored key.
+ */
+export type HandshakeIntent = "v3" | "v2" | "v1";
+
+/**
+ * The handshake the caller must run after CHALLENGE. A discriminated union
+ * rather than a bare string: the dispatcher switches on `kind` and the reason
+ * codes make the decision testable without parsing logs.
+ */
+export type HandshakeAction =
+    | { kind: "v3"; reason: "caps" }
+    | { kind: "v2"; reason: "caps" | "no-local-identity" }
+    | { kind: "v1"; reason: "no-caps" | "no-local-identity" }
+    | { kind: "downgrade"; reason: "stronger-seen"; seen: number; now: number }
+    | { kind: "refuse"; reason: "identity-but-no-suite2" };
 
 /**
  * Decide how to proceed after CHALLENGE.
  *
- * - v3: the device advertises the suite-2 pure-PQC identity handshake.
- * - v2: the device advertises the hybrid handshake and suite 1.
- * - downgrade: the device previously advertised v3 or v2 but no longer does;
- *   refuse instead of falling back.
- * - v1: never seen a stronger handshake from this device; old firmware is
- *   still allowed.
+ * Intent and capability are separate inputs: a v2 client (old P-256 pairing)
+ * that talks to a suite-2 board must upgrade if it owns an ML-DSA identity,
+ * but must keep using the hybrid handshake if it does not. The old API folded
+ * those cases into one "v3" answer that the v2 dispatcher never handled.
+ *
+ * A device that used to offer a stronger handshake is always refused, even if
+ * the local client could not use that strength (downgrade detection wins over
+ * the fallback).
  */
-export function chooseHandshake(knownCaps: number | null | undefined, currentCaps: number | null | undefined): HandshakeChoice {
+export function chooseHandshake(
+    intent: HandshakeIntent,
+    knownCaps: number | null | undefined,
+    currentCaps: number | null | undefined,
+    clientHasV3: boolean
+): HandshakeAction {
     const current = currentCaps ?? 0;
     const known = knownCaps ?? 0;
     const currentV3 = hasCapability(current, CAPS.PQC_IDENTITY) &&
         hasCapability(current, capsSuiteBit(2));
     const knownV3 = hasCapability(known, CAPS.PQC_IDENTITY) ||
         hasCapability(known, capsSuiteBit(2));
-    if (currentV3) return "v3";
-    if (supportsHybridHandshake(current) && supportsCryptoSuite(current, V2_PROTOCOL.suite)) {
-        // A device that used to offer suite 2 must not be allowed to settle
-        // for the weaker hybrid handshake.
-        return knownV3 ? "downgrade" : "v2";
+    const currentHybrid = supportsHybridHandshake(current) &&
+        supportsCryptoSuite(current, V2_PROTOCOL.suite);
+    const knownHybrid = supportsHybridHandshake(known) ||
+        supportsCryptoSuite(known, V2_PROTOCOL.suite);
+
+    // Compare strengths, not individual bits: a device that still offers
+    // suite 2 has not downgraded just because it dropped the weaker v2 bits.
+    const knownStrength = knownV3 ? 2 : knownHybrid ? 1 : 0;
+    const currentStrength = currentV3 ? 2 : currentHybrid ? 1 : 0;
+    if (knownStrength > currentStrength) {
+        return { kind: "downgrade", reason: "stronger-seen", seen: known, now: current };
     }
-    if (knownV3 || hasCapability(known, CAPS.HANDSHAKE_V2) || supportsCryptoSuite(known, V2_PROTOCOL.suite)) {
-        return "downgrade";
+
+    switch (intent) {
+        case "v3":
+            if (currentV3 && clientHasV3) return { kind: "v3", reason: "caps" };
+            if (clientHasV3) return { kind: "refuse", reason: "identity-but-no-suite2" };
+            // Callers only set v3 intent after loading an identity. If that
+            // invariant is broken, use the strongest handshake we can honour.
+            return currentHybrid
+                ? { kind: "v2", reason: "no-local-identity" }
+                : { kind: "v1", reason: "no-local-identity" };
+        case "v2":
+            // A v2 client that did get an ML-DSA identity can still move up.
+            if (currentV3 && clientHasV3) return { kind: "v3", reason: "caps" };
+            if (currentHybrid) {
+                // The B05-R1 case: suite-2 board, old P-256 pairing, no ML-DSA
+                // identity. Stay on the hybrid handshake instead of falling to
+                // v1 (the board drops everything in its kOffered state).
+                return {
+                    kind: "v2",
+                    reason: currentV3 ? "no-local-identity" : "caps",
+                };
+            }
+            return currentV3
+                ? { kind: "v1", reason: "no-local-identity" }
+                : { kind: "v1", reason: "no-caps" };
+        case "v1":
+            // No local key can drive v2/v3; let the board answer PEER_UNKNOWN
+            // and turn that into the pairing prompt.
+            return {
+                kind: "v1",
+                reason: currentV3 || currentHybrid ? "no-local-identity" : "no-caps",
+            };
     }
-    return "v1";
 }
 
 // Capability pinning per device MAC. Caps are public; plain localStorage is

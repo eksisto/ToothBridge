@@ -1,7 +1,7 @@
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { ml_kem1024 } from "@noble/post-quantum/ml-kem.js";
 
-import { CAPS, capsSuiteBit, hasCapability } from "./handshake";
+import { CAPS, capsSuiteBit, hasCapability, maxHandshakeFragmentBytes } from "./handshake";
 
 // Suite 2: pure-PQC identity and key exchange (PQC_PLAN.md batch 5).
 //
@@ -39,8 +39,8 @@ export const V3_HANDSHAKE_TYPE = {
 } as const;
 
 // Read-only identity chunks, 160 B each (firmware ble.h). 160 B keeps one
-// read response inside the common minimum ATT MTUs and matches the web
-// handshake fragment size.
+// read response inside the common minimum ATT MTUs (185/256) and leaves room
+// for the response header; it is unrelated to the handshake fragment size.
 export const IDENTITY_CHUNK_UUIDS = [
     "19b10003-e8f2-537e-4f6c-d104768a1214",
     "19b10004-e8f2-537e-4f6c-d104768a1214",
@@ -56,6 +56,75 @@ export const IDENTITY_CHUNK_UUIDS = [
     "19b1000e-e8f2-537e-4f6c-d104768a1214",
     "19b1000f-e8f2-537e-4f6c-d104768a1214",
 ] as const;
+
+// Suite 2 signs with a 3309 B ML-DSA-65 signature and the transport accepts at
+// most 32 fragments, so anything below 104 B per fragment cannot finish the
+// handshake even on a perfect link.
+export const V3_MIN_FRAGMENT_BYTES = Math.ceil(V3_PROTOCOL.signatureBytes / 32);
+
+/** Fragment size used when the host refuses to report its ATT MTU. */
+export const V3_CONSERVATIVE_FRAGMENT_BYTES = V3_MIN_FRAGMENT_BYTES;
+
+/**
+ * Payload bytes per suite-2 fragment for a known ATT MTU, or the conservative
+ * 104 B when the browser hides it. Returns the firmware's mtu - 96 value
+ * (capped at 420) otherwise; values below 104 cannot carry a suite-2 handshake
+ * and 0 means no fragment fits at all.
+ */
+export function v3HandshakeFragmentBytes(mtu: number | null | undefined): number {
+    if (mtu == null) return V3_CONSERVATIVE_FRAGMENT_BYTES;
+    return maxHandshakeFragmentBytes(mtu);
+}
+
+/** How often the first identity chunk read is retried before giving up. */
+export const IDENTITY_READ_ATTEMPTS = 3;
+const IDENTITY_READ_RETRY_DELAY_MS = 300;
+
+/**
+ * A missing characteristic means pre-suite-2 firmware, not a failed read.
+ * WebTransport throws NotFoundError; TauriTransport forwards the Rust
+ * backend's "characteristic not found: <uuid>" string.
+ */
+export function isMissingIdentityCharacteristic(error: unknown): boolean {
+    if (typeof DOMException !== "undefined" && error instanceof DOMException) {
+        return error.name === "NotFoundError";
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    return /characteristic not found/i.test(message);
+}
+
+function describeError(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Read the first identity chunk with retries.
+ *
+ * Returning null is reserved for "this device has no identity chunks" (old
+ * firmware). A transient read failure is retried and then thrown: callers must
+ * not treat it as an old device, because that would clear a confirmed suite-2
+ * identity and fall back to a pairing the firmware no longer accepts.
+ */
+export async function readFirstIdentityChunk(
+    read: (uuid: string) => Promise<Uint8Array>,
+    sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+): Promise<Uint8Array | null> {
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < IDENTITY_READ_ATTEMPTS; attempt++) {
+        try {
+            return await read(IDENTITY_CHUNK_UUIDS[0]);
+        } catch (error) {
+            lastError = error;
+            if (isMissingIdentityCharacteristic(error)) return null;
+            if (attempt + 1 < IDENTITY_READ_ATTEMPTS) {
+                await sleep(IDENTITY_READ_RETRY_DELAY_MS);
+            }
+        }
+    }
+    throw new Error(
+        `Device identity read failed after ${IDENTITY_READ_ATTEMPTS} attempts: ${describeError(lastError)}`
+    );
+}
 
 const encoder = new TextEncoder();
 

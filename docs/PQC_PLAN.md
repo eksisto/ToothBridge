@@ -340,11 +340,11 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 协议：
 
 - 身份是 ML-DSA-65（FIPS 204）。选 65 而不是 87：公钥 1952 B、签名 3309 B，已经足够覆盖 BLE 一次握手的预算。87 的公钥 2592 B、签名 4627 B，在 32 片上限下会把最小 MTU 推得更高，收益不明显。将来需要 CNSA 2.0 级别时按算法 ID 升 87，不改传输层。身份包 = 12 B 头（`TPQ1`、版本、算法 ID、公钥长度）+ 1952 B 公钥。配对标签 = `SHA-256(身份包)` 截断 128 位，沿用 32 字符十六进制格式，因此和批次 3 的 ECDH 标签共用 `SlotManager`，不需要再迁移表。
-- 带外信道改成承诺制：板子经 HID 输出 `base64(SHA-256(身份包))` 的 44 字符；身份包本体走 13 个 160 B 只读 GATT 特征值（`19b10003`–`19b1000f`），发射端拼接后自己算哈希比对。选 160 B 而不是 512 B，是为了让 MTU 185/256 的主机一次读响应取完一片，不依赖 Read Blob。160 B 也是网页端 suite-2 握手分片的大小。
+- 带外信道改成承诺制：板子经 HID 输出 `base64(SHA-256(身份包))` 的 44 字符；身份包本体走 13 个 160 B 只读 GATT 特征值（`19b10003`–`19b1000f`），发射端拼接后自己算哈希比对。选 160 B 而不是 512 B，是为了让 MTU 185/256 的主机一次读响应取完一片，不依赖 Read Blob。它与网页端 suite-2 握手分片大小无关（后者按 MTU 计算，拿不到 MTU 时用 104 B）。
 - 握手（全部明文 `HandshakePacket`，由 salt 和签名保护）：AUTH（32 字符标签）→ CHALLENGE(salt0) → CLIENT_IDENTITY（type 3）→ KEM_PUB（type 1，ML-KEM-1024，1568 B）+ BOARD_SIG（type 4）→ KEM_CT（type 2）+ CLIENT_SIG（type 5）→ VERIFY/PONG（suite 2）。BOARD_SIG 绑定 salt、双方身份包和 KEM_PUB；CLIENT_SIG 再绑定 KEM_CT。替换任一环节都会让签名验证失败。
 - `K_sess = HKDF-SHA256(salt0 || transcript_hash, ikm = ss_kem, info = "toothpaste-v3 aead")`。transcript 布局和签名载荷见 [PROTOCOL.md](PROTOCOL.md)「Suite 2」。
 - 固件在 CLIENT_SIG 验证通过后才把发射端标签写入配对槽；失败、超时、断连都不留登记。新配对不再生成 ECDH 密钥，配对模式只打印承诺值。
-- suite 2 要求 ATT MTU ≥ 256：ML-DSA-65 签名 3309 B 在 32 片上限下需要每片 ≥104 B。网页端固定 160 B 分片，探针按协商 MTU 取 `min(420, mtu-96)`。MTU 185 的链路会停在握手，继续使用旧套件。
+- suite 2 的端到端下限是 ATT MTU 200：ML-DSA-65 签名 3309 B 在 32 片上限下需要每片 ≥104 B，固件按 `mtu - 96` 分片。网页端按协商 MTU 取 `min(420, mtu-96)`（浏览器拿不到 MTU 时用 104 B），探针同样按协商 MTU 取 `min(420, mtu-96)`。MTU 185 的链路会停在握手，继续使用旧套件。
 - 旧登记仍可按 v1/v2 重连；`--v1` 探针路径保留。旧发射端无法再做 v1/v2 新配对，这是「退役 ECDH」的兼容边界。
 
 实现：

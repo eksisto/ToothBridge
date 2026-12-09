@@ -35,13 +35,18 @@ import {
     PAIRING_LABEL_LEGACY,
     PAIRING_LABEL_SCHEME,
 } from "../services/packetService/v2";
+import type { HandshakeIntent } from "../services/packetService/v2";
 import {
     IDENTITY_CHUNK_UUIDS,
     identityCommitment,
     parseIdentityPackage,
+    readFirstIdentityChunk,
     supportsPqcIdentity,
+    V3_CONSERVATIVE_FRAGMENT_BYTES,
     V3_HANDSHAKE_TYPE,
+    V3_MIN_FRAGMENT_BYTES,
     V3_PROTOCOL,
+    v3HandshakeFragmentBytes,
 } from "../services/packetService/v3";
 import {
     createTransport,
@@ -75,6 +80,7 @@ export const ConnectionStatus = {
     scanning: 6,  // desktop: scanning for advertising devices (no UI feedback from a native picker)
     downgrade: 7, // device previously advertised v2 but no longer does; refuse v1
     legacyPairing: 8, // pairing predates the device's SHA-256 label migration; re-pair
+    hostMtuTooSmall: 9, // this host's ATT MTU cannot carry a suite-2 fragment
 } as const;
 export type ConnectionStatus = typeof ConnectionStatus[keyof typeof ConnectionStatus];
 
@@ -117,6 +123,17 @@ function utf8Prefix(bytes: Uint8Array, maxBytes: number): string {
         end--;
     }
     return new TextDecoder().decode(bytes.slice(0, end));
+}
+
+// Web Bluetooth rejects a write larger than ATT MTU - 3. Chrome reports this
+// as NotSupportedError; other hosts use a message. Only these errors are
+// mapped to hostMtuTooSmall, so a disconnect is still reported as a mismatch.
+function isMtuWriteRejection(error: unknown): boolean {
+    if (typeof DOMException !== "undefined" && error instanceof DOMException) {
+        if (error.name === "NotSupportedError") return true;
+    }
+    const message = getErrorMessage(error).toLowerCase();
+    return /mtu|too (long|large)|exceed|invalid attribute|maximum (length|size)/.test(message);
 }
 
 interface VoidWaiter {
@@ -254,6 +271,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     const v3KemPubRef = useRef<Uint8Array | null>(null);
     const v3BoardSigRef = useRef<Uint8Array | null>(null);
     const v3KemPubFragmentSizeRef = useRef(0);
+    // Fragment size we use for our own messages. Fixed at the first send from
+    // the host's MTU (or the conservative 104 B fallback) so all three client
+    // messages use the same size.
+    const v3ClientFragmentSizeRef = useRef(0);
     const v3TimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     // File transfer state. Only one transfer is active at a time; the Files
@@ -282,6 +303,13 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             await transportRef.current!.write(PACKET_CHARACTERISTIC_UUID, packetData);
         } catch (error) {
             console.error("Error sending AUTH packet", error);
+            // At ATT MTU 23..156 the AUTH packet itself does not fit. Report
+            // the link limit instead of leaving the UI on "connected" with no
+            // CHALLENGE ever arriving.
+            if (isMtuWriteRejection(error)) {
+                resetSession();
+                setStatus(ConnectionStatus.hostMtuTooSmall);
+            }
         }
     };
 
@@ -655,6 +683,17 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         v3KemPubRef.current = null;
         v3BoardSigRef.current = null;
         v3KemPubFragmentSizeRef.current = 0;
+        v3ClientFragmentSizeRef.current = 0;
+    };
+
+    // The host, not the device, is the limiting side here: the board also
+    // cannot carry a suite-2 signature on such a link, so "re-pair" would be
+    // wrong advice. Keep this distinct from the key-mismatch state.
+    const failV3Mtu = (message: string) => {
+        console.error("[v3]", message);
+        resetV3Runtime();
+        resetSession();
+        setStatus(ConnectionStatus.hostMtuTooSmall);
     };
 
     // A suite-2 failure is fatal for this connection: the identity handshake
@@ -837,14 +876,14 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // the first characteristic does not exist.
     const readBoardIdentityPackage = async (tp: Transport): Promise<Uint8Array | null> => {
         const chunks: Uint8Array[] = [];
-        // The first chunk answers "does this firmware have suite 2?". A later
-        // read failure is an error, not a reason to fall back and discard a
-        // valid suite-2 identity.
-        try {
-            chunks.push(await tp.read(IDENTITY_CHUNK_UUIDS[0]));
-        } catch {
-            return null;
-        }
+        // The first chunk answers "does this firmware have suite 2?". Retry a
+        // transient read: one failed GATT read must not be mistaken for old
+        // firmware, because the caller would then clear a confirmed suite-2
+        // identity and start a pairing 0.15.0 no longer accepts. null is
+        // reserved for a genuinely missing characteristic.
+        const first = await readFirstIdentityChunk((uuid) => tp.read(uuid));
+        if (!first) return null;
+        chunks.push(first);
         for (const uuid of IDENTITY_CHUNK_UUIDS.slice(1)) {
             chunks.push(await tp.read(uuid));
         }
@@ -916,26 +955,37 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         clearVerifyTimer();
         resetV3Runtime();
         // A suite-2 board emits KEM_PUB and BOARD_SIG back to back (3309 B of
-        // signature, 20 fragments at 160 B each) and pauses 20 ms per fragment
-        // while notifying. Reassembling both inside a 10 s window is tight on a
-        // slow link, so the transport deadline (5 s per message, not renewed)
-        // plus this 20 s overall guard leaves room without weakening anything.
+        // signature is 32 fragments at the 104 B minimum) and pauses 20 ms per
+        // fragment while notifying. The transport deadline (5 s per message,
+        // not renewed) plus this 20 s overall guard leaves room on slow links.
         const boardMessageTimeoutMs = 20000;
         v3StateRef.current = "waiting-board";
         v3SaltRef.current = salt;
         setStatus(ConnectionStatus.verifying);
 
+        const mtu = tp.mtu();
+        const fragmentBytes = v3HandshakeFragmentBytes(mtu);
+        if (fragmentBytes < V3_MIN_FRAGMENT_BYTES) {
+            failV3Mtu(
+                `host ATT MTU ${mtu ?? "unknown"} allows ${fragmentBytes} B per fragment; `
+                + `suite 2 needs at least ${V3_MIN_FRAGMENT_BYTES} B`
+            );
+            return;
+        }
+        v3ClientFragmentSizeRef.current = fragmentBytes;
+
         try {
             const clientPackage = await loadPqcIdentity(deviceObj.macAddress);
-            // The web host has no MTU API. 160 B keeps every DataPacket under
-            // an ATT MTU of 256; the largest message (CLIENT_SIG) then needs
-            // 21 fragments, inside the 32-fragment reassembly cap.
             for await (const packet of createPlaintextHandshakePackets(
-                V3_HANDSHAKE_TYPE.CLIENT_IDENTITY, clientPackage, 160)) {
+                V3_HANDSHAKE_TYPE.CLIENT_IDENTITY, clientPackage, fragmentBytes)) {
                 await tp.write(PACKET_CHARACTERISTIC_UUID, toBinary(ToothPacketPB.DataPacketSchema, packet));
             }
         } catch (error) {
-            failV3(`CLIENT_IDENTITY failed: ${getErrorMessage(error)}`);
+            if (isMtuWriteRejection(error)) {
+                failV3Mtu(`CLIENT_IDENTITY write rejected by the host's ATT MTU: ${getErrorMessage(error)}`);
+            } else {
+                failV3(`CLIENT_IDENTITY failed: ${getErrorMessage(error)}`);
+            }
             return;
         }
         v3TimerRef.current = setTimeout(
@@ -953,9 +1003,12 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         }
         try {
             const { kemCt, clientSig, transcriptHash } = await finishV3Handshake(kemPub, boardSig, salt);
-            // The board's fragment size reflects the negotiated MTU, but the
-            // web client is deliberately conservative: 160 B works at MTU 256.
-            const fragmentSize = Math.min(160, v3KemPubFragmentSizeRef.current || 160);
+            // Keep both our own size and the board's notified fragment size:
+            // the smaller one fits both directions even when the host hides
+            // its MTU and we started from the 104 B fallback.
+            const clientFragment = v3ClientFragmentSizeRef.current || V3_CONSERVATIVE_FRAGMENT_BYTES;
+            const boardFragment = v3KemPubFragmentSizeRef.current || clientFragment;
+            const fragmentSize = Math.min(clientFragment, boardFragment);
             for await (const packet of createPlaintextHandshakePackets(
                 V3_HANDSHAKE_TYPE.KEM_CT, kemCt, fragmentSize)) {
                 await tp.write(PACKET_CHARACTERISTIC_UUID, toBinary(ToothPacketPB.DataPacketSchema, packet));
@@ -968,7 +1021,11 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             clearV3Timer();
             sendVerifyPacket(transcriptHash);
         } catch (error) {
-            failV3(`KEM_CT/CLIENT_SIG failed: ${getErrorMessage(error)}`);
+            if (isMtuWriteRejection(error)) {
+                failV3Mtu(`KEM_CT/CLIENT_SIG write rejected by the host's ATT MTU: ${getErrorMessage(error)}`);
+            } else {
+                failV3(`KEM_CT/CLIENT_SIG failed: ${getErrorMessage(error)}`);
+            }
         }
     };
 
@@ -979,6 +1036,17 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             const fragment = fromBinary(ToothPacketPB.HandshakePacketSchema, payload);
             if (v3KemPubFragmentSizeRef.current === 0 && fragment.data.length > 0) {
                 v3KemPubFragmentSizeRef.current = fragment.data.length;
+                // The board's fragment size is the link's effective MTU minus
+                // its own headroom. Below 104 B it cannot fit BOARD_SIG into
+                // the 32-fragment cap, so waiting for the 20 s timeout would
+                // only turn a host limitation into a bogus key mismatch.
+                if (v3KemPubFragmentSizeRef.current < V3_MIN_FRAGMENT_BYTES) {
+                    failV3Mtu(
+                        `device can only send ${v3KemPubFragmentSizeRef.current} B fragments; `
+                        + `suite 2 needs at least ${V3_MIN_FRAGMENT_BYTES} B`
+                    );
+                    return;
+                }
             }
             const result = handshakeReassembler.push(fragment);
             if (result.status === "error") {
@@ -1025,50 +1093,61 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     setCaps(deviceCaps);
                     const salt = responsePacket.challengeData as Uint8Array<ArrayBuffer>;
 
-                    if (v3IntentRef.current) {
-                        const choice = chooseHandshake(knownCapsRef.current, deviceCaps);
-                        if (choice === "v3") {
+                    const intent: HandshakeIntent = v3IntentRef.current
+                        ? "v3"
+                        : v2IntentRef.current ? "v2" : "v1";
+                    const action = chooseHandshake(
+                        intent,
+                        knownCapsRef.current,
+                        deviceCaps,
+                        v3IntentRef.current
+                    );
+
+                    switch (action.kind) {
+                        case "v3":
                             await startV3Handshake(deviceObj, salt);
-                        } else if (choice === "downgrade") {
+                            break;
+                        case "v2":
+                            if (action.reason === "no-local-identity") {
+                                console.warn(
+                                    "[v2] no local suite-2 identity; staying on the hybrid handshake"
+                                );
+                            }
+                            await startV2Handshake(deviceObj, salt);
+                            break;
+                        case "v1":
+                            if (intent === "v2") {
+                                console.warn("[v2] device does not offer the hybrid handshake; using v1");
+                            }
+                            if (supportsVerify(responsePacket.firmwareVersion)) {
+                                // Firmware >= 0.10.0: verify the derived key via
+                                // VERIFY/PONG before trusting the connection.
+                                await startVerification(deviceObj, salt);
+                            } else {
+                                await loadKeys(deviceObj.macAddress, salt);
+                                setStatus(ConnectionStatus.ready);
+                            }
+                            break;
+                        case "downgrade":
                             console.error(
-                                "[v3] capability downgrade detected: device previously offered a stronger handshake",
-                                `(known=0x${knownCapsRef.current.toString(16)}, now=0x${deviceCaps.toString(16)})`
+                                `[${intent}] capability downgrade detected: device previously offered a stronger handshake`,
+                                `(seen=0x${action.seen.toString(16)}, now=0x${action.now.toString(16)})`
                             );
+                            resetV2Runtime();
                             resetV3Runtime();
                             setStatus(ConnectionStatus.downgrade);
-                        } else {
+                            break;
+                        case "refuse":
                             // A stored ML-DSA identity cannot be used without
                             // suite 2, and falling back would defeat the
                             // downgrade protection.
                             failV3(`device does not offer suite 2 (caps=0x${deviceCaps.toString(16)})`);
+                            break;
+                        default: {
+                            const exhaustive: never = action;
+                            console.error("[handshake] unhandled action", exhaustive);
+                            failV3("unhandled handshake action");
                         }
-                    } else if (v2IntentRef.current) {
-                        const choice = chooseHandshake(knownCapsRef.current, deviceCaps);
-                        if (choice === "v2") {
-                            await startV2Handshake(deviceObj, salt);
-                        } else if (choice === "downgrade") {
-                            console.error(
-                                "[v2] capability downgrade detected: device previously offered v2",
-                                `(known=0x${knownCapsRef.current.toString(16)}, now=0x${deviceCaps.toString(16)})`
-                            );
-                            resetV2Runtime();
-                            setStatus(ConnectionStatus.downgrade);
-                        } else if (supportsVerify(responsePacket.firmwareVersion)) {
-                            // First contact with firmware that predates v2
-                            console.warn("[v2] device does not offer the hybrid handshake; using v1");
-                            await startVerification(deviceObj, salt);
-                        } else {
-                            await loadKeys(deviceObj.macAddress, salt);
-                            setStatus(ConnectionStatus.ready);
-                        }
-                    } else if (supportsVerify(responsePacket.firmwareVersion)) {
-                        // Firmware >= 0.10.0: verify the derived key via VERIFY/PONG
-                        // before trusting the connection. Older firmware would drop
-                        // the VERIFY and the timeout would false-positive a mismatch.
-                        await startVerification(deviceObj, salt);
-                    } else {
-                        await loadKeys(deviceObj.macAddress, salt);
-                        setStatus(ConnectionStatus.ready);
                     }
                 }
 
@@ -1320,8 +1399,9 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         });
 
         const connected = await tp.connect(deviceId);
-        if (connected.mtu) {
-            console.log("Negotiated ATT MTU:", connected.mtu);
+        const effectiveMtu = tp.mtu() ?? connected.mtu;
+        if (effectiveMtu) {
+            console.log("Negotiated ATT MTU:", effectiveMtu);
         }
         const deviceObj: ClipboardDevice = {
             id: connected.id,

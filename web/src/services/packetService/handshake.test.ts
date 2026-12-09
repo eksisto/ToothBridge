@@ -68,11 +68,16 @@ describe("capability bitfield", () => {
 });
 
 describe("maxHandshakeFragmentBytes", () => {
-    it("uses 420 B at MTU 517 and shrinks on low-MTU links", () => {
+    it("maps the range of real ATT MTUs to payload sizes", () => {
         expect(HANDSHAKE_TRANSPORT.maxResponseBlobBytes).toBe(480);
-        expect(maxHandshakeFragmentBytes(517)).toBe(HANDSHAKE_TRANSPORT.preferredFragmentBytes);
+        expect(maxHandshakeFragmentBytes(23)).toBe(0);
+        expect(maxHandshakeFragmentBytes(157)).toBe(61);
+        expect(maxHandshakeFragmentBytes(185)).toBe(89);
+        expect(maxHandshakeFragmentBytes(200)).toBe(104);
+        expect(maxHandshakeFragmentBytes(216)).toBe(120);
+        expect(maxHandshakeFragmentBytes(247)).toBe(151);
         expect(maxHandshakeFragmentBytes(256)).toBe(160);
-        expect(maxHandshakeFragmentBytes(160)).toBe(64);
+        expect(maxHandshakeFragmentBytes(517)).toBe(HANDSHAKE_TRANSPORT.preferredFragmentBytes);
     });
 
     it("reports 0 when no fragment can fit", () => {

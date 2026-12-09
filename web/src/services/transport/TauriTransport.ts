@@ -30,6 +30,10 @@ export class TauriTransport implements Transport {
     // Write-window state
     private writeQueue: Array<() => void> = [];
     private inFlight = 0;
+    // btleplug 0.11 has no MTU accessor, so ble_connect reports null today.
+    // Keep the value here so a backend that does report it needs no frontend
+    // change.
+    private connectedMtu: number | null = null;
 
     private async ensureListeners(): Promise<void> {
         if (this.unlistenNotification) return;
@@ -49,7 +53,13 @@ export class TauriTransport implements Transport {
 
     async connect(id: DeviceId): Promise<ConnectedDevice> {
         await this.ensureListeners();
-        return invoke<ConnectedDevice>("ble_connect", { deviceId: id });
+        const connected = await invoke<ConnectedDevice>("ble_connect", { deviceId: id });
+        this.connectedMtu = connected.mtu;
+        return connected;
+    }
+
+    mtu(): number | null {
+        return this.connectedMtu;
     }
 
     async subscribe(characteristicUUID: string, handler: (data: Uint8Array) => void): Promise<void> {
@@ -82,6 +92,7 @@ export class TauriTransport implements Transport {
     }
 
     async disconnect(): Promise<void> {
+        this.connectedMtu = null;
         this.handlers.clear();
         this.unlistenNotification?.();
         this.unlistenNotification = null;

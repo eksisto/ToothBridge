@@ -22,6 +22,7 @@
         "holdToRename": "长按重命名",
         "banner": {
             "keyMismatch": "安全验证失败，设备可能已重置配对，请重新配对。",
+            "hostMtuTooSmall": "本机蓝牙协商出的 ATT MTU 过小，无法完成安全握手。请更换蓝牙适配器或电脑，重新配对无效。",
             "downgrade": "该设备此前提供更强的抗量子连接，现在不再提供。可能正被降级，请重新配对或更新固件。",
             "retryVerify": "重试验证",
             "repair": "重新配对",
@@ -55,6 +56,7 @@
         "mismatch": "密钥不匹配",
         "downgrade": "安全降级",
         "legacyPairing": "需要重新配对",
+        "hostMtuTooSmall": "本机 MTU 过小",
         "unpaired": "未配对",
         "scanning": "扫描中",
         "noDevice": "无设备",

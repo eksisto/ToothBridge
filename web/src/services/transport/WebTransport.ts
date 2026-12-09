@@ -109,6 +109,12 @@ export class WebTransport implements Transport {
         return { id: device.id, name: device.name ?? null, macAddress: macStr, mtu: null };
     }
 
+    // Web Bluetooth deliberately hides the negotiated ATT MTU. The handshake
+    // layer falls back to its conservative fragment size.
+    mtu(): number | null {
+        return null;
+    }
+
     async subscribe(characteristicUUID: string, handler: (data: Uint8Array) => void): Promise<void> {
         const char = await this.getChar(characteristicUUID);
         await char.startNotifications();

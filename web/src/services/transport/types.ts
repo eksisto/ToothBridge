@@ -20,7 +20,7 @@ export interface ConnectedDevice {
     id: DeviceId;
     name: string | null;
     macAddress: string;
-    // Effective ATT MTU if the host reports it (Tauri only, may be null)
+    // Effective ATT MTU if the host reports it (may be null); see mtu().
     mtu: number | null;
 }
 
@@ -35,6 +35,11 @@ export interface Transport {
     // Connect, discover the ToothBridge service/characteristics and read the MAC
     // characteristic. Throws on failure.
     connect(id: DeviceId): Promise<ConnectedDevice>;
+
+    // Effective ATT MTU of the current link, or null when the host hides it
+    // (Web Bluetooth has no API; btleplug 0.11 does not expose one either).
+    // Callers fall back to a conservative handshake fragment size on null.
+    mtu(): number | null;
 
     // Forward notifications for a characteristic to the handler.
     subscribe(characteristicUUID: string, handler: (data: Uint8Array) => void): Promise<void>;

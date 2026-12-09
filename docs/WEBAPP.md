@@ -137,8 +137,8 @@ Web 侧生成物是 `src/services/packetService/toothpacket/toothpacket_pb.js`�
 ## Suite 2 纯 PQC 身份（固件 ≥ 0.15.0）
 
 - `services/packetService/v3.ts` 实现身份包编解码、ML-DSA-65 签名载荷、transcript 与 K_sess 派生；noble 提供 ML-KEM-1024 封装和 ML-DSA-65 签名。
-- 配对弹窗先调 `BLEContext.pairPqcDevice()`：读 13 个只读身份分片（`19b10003`–`19b1000f`）→ 与用户输入的 44 字符承诺值比对（含 Caps Lock 反转重试）→ 生成 ML-DSA 身份并保存 → AUTH 带 32 字符标签。读不到分片时返回 false，弹窗回退旧的 P-256 粘贴流程。
-- 连接时若本地有 `PqcIdentitySeed`，AUTH 直接请求 `cryptoSuite=2`；`chooseHandshake()` 优先返回 `v3`，见过 suite 2 后再缺失则 `downgrade`。
+- 配对弹窗先调 `BLEContext.pairPqcDevice()`：读 13 个只读身份分片（`19b10003`–`19b1000f`）→ 与用户输入的 44 字符承诺值比对（含 Caps Lock 反转重试）→ 生成 ML-DSA 身份并保存 → AUTH 带 32 字符标签。首片读取会重试瞬态失败；只有确实没有该特征（`NotFoundError`）才返回 false 回退旧的 P-256 粘贴流程，读失败则报错并保留已确认的 suite-2 身份。
+- 连接时若本地有 `PqcIdentitySeed`，AUTH 直接请求 `cryptoSuite=2`。`chooseHandshake()` 把「意图 × 历史 caps × 本次 caps × 本地身份」映射成 `v3`/`v2`/`v1`/`downgrade`/`refuse` 动作：有 ML-DSA 身份且板子支持 suite 2 才走 v3；旧 P-256 配对没有 ML-DSA 身份时留在 v2（B05-R1）；见过更强的握手后再缺失则 `downgrade`，不会被静默降级。客户端首条握手分片按 MTU 计算，拿不到 MTU 时用保守的 104 B。
 - 握手消息是明文 `HandshakePacket`：客户端发 CLIENT_IDENTITY，收 KEM_PUB + BOARD_SIG 并验证签名，再发 KEM_CT + CLIENT_SIG，最后发带 transcript hash 的 VERIFY。BOARD_SIG 失败会按「身份或 KEM_PUB 被替换」中止。
 - `v3.test.ts` 覆盖身份包、transcript 向量、KEM 会话密钥和主动替换测试。C ↔ noble 的字节级互通由 `tools/test_pq_interop.sh` 覆盖。
 

@@ -22,6 +22,7 @@
         "holdToRename": "Hold to Rename",
         "banner": {
             "keyMismatch": "Security verification failed — the device may have reset its pairing. Please re-pair.",
+            "hostMtuTooSmall": "This computer's Bluetooth link is too small for the secure handshake (ATT MTU). Try another adapter or computer — re-pairing will not help.",
             "downgrade": "This device previously offered a stronger quantum-resistant connection but no longer does. Re-pair or update its firmware.",
             "retryVerify": "Retry verification",
             "repair": "Re-pair",
@@ -55,6 +56,7 @@
         "mismatch": "Key mismatch",
         "downgrade": "Security downgrade",
         "legacyPairing": "Re-pair required",
+        "hostMtuTooSmall": "Host MTU too small",
         "unpaired": "Not paired",
         "scanning": "Scanning",
         "noDevice": "No device",
