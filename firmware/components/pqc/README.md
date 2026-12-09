@@ -11,8 +11,8 @@ primitives live here; the handshake state machines are in `components/ble`.
   - `mlkem768/`: `crypto_kem/ml-kem-768/clean`
   - `mlkem1024/`: `crypto_kem/ml-kem-1024/clean`
   - `mldsa65/`: `crypto_sign/ml-dsa-65/clean`
-- License: CC0 / public domain (`LICENSE` in each tree). Keccak code is
-  public domain.
+- License: CC0 / public domain. Every tree carries its own `LICENSE` and
+  `META.yml` (`mlkem768/`, `mlkem1024/`, `mldsa65/`).
 - Each tree's `META.yml` records the upstream implementation commit and the
   NIST KAT hash.
 
