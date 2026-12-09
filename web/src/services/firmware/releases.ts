@@ -24,6 +24,7 @@ export interface ReleaseAssetSummary {
 export interface ReleaseSummary {
     tag_name: string;
     draft?: boolean;
+    prerelease?: boolean;
     assets?: ReleaseAssetSummary[];
 }
 
@@ -31,10 +32,16 @@ export interface ReleaseSummary {
  * A draft is skipped on purpose: drafts are not visible to clients that hold no
  * write token, so embedding one would publish a build pointing at assets nobody
  * else can download.
+ *
+ * A prerelease is skipped for a different reason: it is readable by everyone,
+ * but it is not a release the maintainers consider shippable. Without this
+ * check a `fw-v2.0.0-rc1` published with `--prerelease` would be picked as the
+ * newest firmware and baked into the next app build.
  */
 export function isFirmwareRelease(release: ReleaseSummary | null | undefined): boolean {
     if (!release || typeof release.tag_name !== "string") return false;
     if (release.draft) return false;
+    if (release.prerelease) return false;
     return release.tag_name.startsWith(FIRMWARE_TAG_PREFIX);
 }
 

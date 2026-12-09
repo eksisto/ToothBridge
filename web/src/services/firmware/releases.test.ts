@@ -35,6 +35,22 @@ describe("firmware release selection", () => {
         expect(isFirmwareRelease(release("fw-v1.2.3", { draft: true }))).toBe(false);
     });
 
+    it("rejects prereleases, which are readable but not shippable", () => {
+        // `gh release create --prerelease` is one flag away; a `-rc` tag that
+        // leaked into the app would ship an unverified firmware.
+        expect(isFirmwareRelease(release("fw-v2.0.0-rc1", { prerelease: true }))).toBe(false);
+        expect(isFirmwareRelease(release("fw-v1.2.3", { prerelease: false }))).toBe(true);
+    });
+
+    it("skips a newer prerelease and returns the newest stable one", () => {
+        const list = [
+            release("fw-v2.0.0-rc1", { prerelease: true }),
+            release("fw-v1.4.0"),
+            release("fw-v1.3.0"),
+        ];
+        expect(pickFirmwareRelease(list)?.tag_name).toBe("fw-v1.4.0");
+    });
+
     it("rejects entries without a tag name", () => {
         expect(isFirmwareRelease(undefined)).toBe(false);
         expect(isFirmwareRelease(null)).toBe(false);

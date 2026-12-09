@@ -15,16 +15,14 @@ import { getErrorMessage } from "../../lib/utils";
 import {
   boardUrl,
   formatPublicKeyFingerprint,
-  MANIFEST_FILE,
   matchesDetectedFlashSize,
   PINNED_FIRMWARE_KEY,
   sha256Hex,
-  validateManifest,
   verifyBinary,
-  verifyManifestSignature,
   type FirmwareBoard,
   type FirmwareManifest,
 } from "../../services/firmware/manifest";
+import { loadServedManifest, type ManifestTrust } from "../../services/firmware/manifestFetch";
 import {
   formatImageSize,
   inspectLocalImage,
@@ -47,11 +45,8 @@ const UpdateStatus = {
 // One firmware image per board. public/firmware/manifest.json is written at
 // build time by scripts/fetch-firmware.mjs, which verifies the ML-DSA-65
 // signature before writing. The app verifies it again on load (see
-// services/firmware/manifest.ts): the build output lives on the web server it
-// was downloaded from, so a tampered host must not be able to swap a binary in.
-interface ServedManifest extends FirmwareManifest {
-  signature: string;
-}
+// services/firmware/manifestFetch.ts): the build output lives on the web server
+// it was downloaded from, so a tampered host must not be able to swap a binary in.
 
 interface LocalImage {
   name: string;
@@ -87,10 +82,14 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
   const [error, setError] = useState<string | null>(null);
   const [manifest, setManifest] = useState<FirmwareManifest | null>(null);
   const [selectedBoard, setSelectedBoard] = useState<FirmwareBoard | null>(null);
-  // Signature state of the served manifest: "pending" until verified, then
-  // "ok" or "rejected". A rejected manifest leaves `manifest` null, so no binary
-  // can be picked or flashed from it; the reason lives in `error`.
-  const [manifestTrust, setManifestTrust] = useState<"pending" | "ok" | "rejected">("pending");
+  // Signature state of the served manifest: "pending" until loaded, then "ok",
+  // "unavailable" (the document could not be fetched at all: offline, 404, a
+  // proxy) or "rejected" (fetched, but the shape or signature failed). Only the
+  // last one is a security finding, so only it gets the red badge; the first
+  // two leave `manifest` null, so no binary can be picked or flashed.
+  const [manifestTrust, setManifestTrust] = useState<"pending" | ManifestTrust>("pending");
+  // Bumped by the retry button to re-run the manifest load.
+  const [manifestAttempt, setManifestAttempt] = useState(0);
   // Set when the chip's flash size could not be read, so the board/image match
   // is unverified. Shown rather than swallowed: the flash-size gate is the only
   // thing standing between a wrong pick and a rewritten partition table.
@@ -108,27 +107,21 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
 
   useEffect(() => {
     let cancelled = false;
+    setManifestTrust("pending");
     (async () => {
-      try {
-        const res = await fetch(`/firmware/${MANIFEST_FILE}`, { cache: "no-store" });
-        if (!res.ok) throw new Error(`Failed to load firmware list (${res.status})`);
-        const served = (await res.json()) as ServedManifest;
-        if (typeof served.signature !== "string") {
-          throw new Error("Firmware list carries no signature");
-        }
-        const parsed = validateManifest(served);
-        await verifyManifestSignature(parsed, served.signature);
-        if (cancelled) return;
-        setManifest(parsed);
+      const result = await loadServedManifest(fetch);
+      if (cancelled) return;
+      if (result.trust === "ok") {
+        setManifest(result.manifest);
         setManifestTrust("ok");
-      } catch (err: unknown) {
-        if (cancelled) return;
-        setManifestTrust("rejected");
-        setError(getErrorMessage(err));
+        return;
       }
+      setManifest(null);
+      setManifestTrust(result.trust);
+      setError(result.error);
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [manifestAttempt]);
 
   // Connect to ESP32
   const connect = async () => {
@@ -424,6 +417,11 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
                 {t('update.signatureBad')}
               </span>
             )}
+            {manifestTrust === "unavailable" && (
+              <span className="rounded-full border border-ash bg-well px-2.5 py-1 font-header text-[11px] text-dust">
+                {t('update.signatureUnavailable')}
+              </span>
+            )}
             <button
               type="button"
               onClick={() => onChangeOverlay(null)}
@@ -484,7 +482,9 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
                     ? t('update.selectBoard')
                     : manifestTrust === "pending"
                       ? t('update.loadingManifest')
-                      : t('update.manifestUnverified')}
+                      : manifestTrust === "unavailable"
+                        ? t('update.manifestUnavailable')
+                        : t('update.manifestUnverified')}
                 </option>
                 {manifest?.boards.map((board) => (
                   <option key={board.file} value={board.file}>
@@ -494,6 +494,18 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
               </select>
               <ChevronDownIcon className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-dust" />
             </div>
+            {/* A fetch failure is not a verdict on the firmware source, and it is
+                the one failure a retry can fix. A rejected signature cannot. */}
+            {manifestTrust === "unavailable" && (
+              <button
+                type="button"
+                onClick={() => setManifestAttempt((attempt) => attempt + 1)}
+                disabled={busy}
+                className="mt-1.5 rounded-md border border-ash px-2.5 py-1 font-header text-[11px] text-text transition-colors hover:bg-ash/60 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+              >
+                {t('update.manifestRetry')}
+              </button>
+            )}
           </label>
 
           {/* Local file: for images the user built themselves. The release list only

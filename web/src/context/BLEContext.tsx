@@ -63,6 +63,7 @@ import {
     BEGIN_TIMEOUT_MS,
     storeTimeoutMs,
 } from "../services/fileTransfer/timeouts";
+import { fileErrorToError, isStaleFileError, parseFileError } from "../services/fileTransfer/errors";
 
 import * as ToothPacketPB from '../services/packetService/toothpacket/toothpacket_pb.js';
 import type { DataPacket, EncryptedData } from '../services/packetService/toothpacket/toothpacket_pb.js';
@@ -1331,18 +1332,20 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                         }
 
                         else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_ERROR && fd.length >= 6) {
-                            const code = fd[4];
-                            const len = fd[5];
-                            const message = fd.length >= 6 + len
-                                ? new TextDecoder().decode(fd.slice(6, 6 + len))
-                                : "File transfer failed";
-                            const error = new Error(`${message} (code ${code})`);
-                            fileBeginWaiter.current?.reject(error);
-                            fileBeginWaiter.current = null;
-                            fileDoneWaiter.current?.reject(error);
-                            fileDoneWaiter.current = null;
-                            for (const waiter of fileAckRef.current.waiters) waiter.reject(error);
-                            fileAckRef.current.waiters = [];
+                            const info = parseFileError(fd);
+                            // Errors naming another transfer (leftover chunks,
+                            // a late 0x10, or a 0x11 "nothing to cancel" after
+                            // the store already finished) must not reject the
+                            // waiters the current transfer just armed.
+                            if (info && !isStaleFileError(info, fileXferIdRef.current)) {
+                                const error = fileErrorToError(info);
+                                fileBeginWaiter.current?.reject(error);
+                                fileBeginWaiter.current = null;
+                                fileDoneWaiter.current?.reject(error);
+                                fileDoneWaiter.current = null;
+                                for (const waiter of fileAckRef.current.waiters) waiter.reject(error);
+                                fileAckRef.current.waiters = [];
+                            }
                         }
 
                         else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_CLEARED) {
