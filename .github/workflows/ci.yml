@@ -227,12 +227,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
             libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev \
-            libssl-dev build-essential
+            libssl-dev libevdev-dev build-essential
       # src-tauri/src had zero compile coverage: the whole desktop shell was
       # only built on an app-v* tag, so a type error reached the release job
       # first (B12-O2). Default features are what desktop-release.yml builds.
       - name: cargo check
         run: cargo check --all-targets --locked
+      # The input-event wire contract and the log escaping are unit tests, not
+      # something a type check can cover.
+      - name: cargo test
+        run: cargo test --locked
+      # Global capture is behind a feature flag; without this step a break in
+      # the grab state machine only shows up when someone builds it by hand.
+      - name: cargo check (global input capture)
+        run: cargo check --all-targets --locked --features global-input
 
   firmware-build:
     name: Firmware build (${{ matrix.config }})
