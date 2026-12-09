@@ -109,10 +109,11 @@ tools/test_storage.sh                      # 主机侧交叉验证
 
 ## 主机侧回归测试
 
-数据路径的安全边界抽成了纯函数或可独立编译的源文件，因此不必上板就能回归：
+数据路径的安全边界全部抽成了纯函数或可独立编译的源文件，因此不必上板就能回归：
 
 | 脚本 | 覆盖 | 依赖 |
 |---|---|---|
+| `tools/test_packet_gate.sh` | `packet_gate.h`：会话密钥/套件门禁、VERIFY 前置 | 无（纯 C++，CI 运行） |
 | `tools/test_datalen_bound.sh` | 真实 nanopb + 生成的 `toothpacket.pb.c`：`dataLen` 不能当作解码长度，解密不得越界写 | nanopb（`idf.py reconfigure` 拉下来的 `managed_components/`） |
 
 `test_datalen_bound.sh` 不在 CI 里跑：nanopb 由 IDF 组件管理器下载、不入库，CI 的工作区没有它。改了 `ble_taskexec.cpp` 的数据路径或 `SecureSession::decrypt*` 之后，在本地 `firmware/` 下执行过一次 `idf.py reconfigure` 再跑这个脚本。

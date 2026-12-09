@@ -26,7 +26,7 @@ static void swPrivateKeyName(uint8_t slot, char out[8])
 #endif
 
 // Class constructor
-SecureSession::SecureSession() : sharedReady(false), pairingCommitDeferred_(false), aesKeyReady(false)
+SecureSession::SecureSession() : sharedReady(false), pairingCommitDeferred_(false), aesKeyReady(false), sessionVerified_(false)
 {
     // PSA Crypto initialization handled in init() method
     private_key_id = 0;
@@ -51,6 +51,7 @@ SecureSession::~SecureSession()
     memset(sharedSecret, 0, ENC_KEYSIZE);
     memset(aesKey, 0, ENC_KEYSIZE);
     aesKeyReady = false;
+    sessionVerified_ = false;
 
     mbedtls_gcm_free(&gcm);
 }
@@ -435,8 +436,19 @@ bool SecureSession::commitDeferredPairing()
     return true;
 }
 
+void SecureSession::clearSessionKey()
+{
+    memset(aesKey, 0, sizeof(aesKey));
+    aesKeyReady = false;
+    sessionVerified_ = false;
+}
+
 void SecureSession::abortDeferredPairing()
 {
+    // A new AUTH (or an aborted pairing) always starts a new session, so a
+    // verified flag from the previous one must not survive.
+    sessionVerified_ = false;
+
     if (!pairingCommitDeferred_) return;
 
     pairingCommitDeferred_ = false;
@@ -485,6 +497,7 @@ int SecureSession::deriveAESKeyFromSecret(const char* base64pubKey)
     if (ret == 0) {
         ESP_LOGI(TAG, "AES key derived");
         aesKeyReady = true;
+        sessionVerified_ = false;  // a freshly derived key proves nothing yet
     } else {
         ESP_LOGE(TAG, "AES key derivation failed: %d", ret);
     }
@@ -530,6 +543,7 @@ int SecureSession::deriveAESKeyFromSecret(const char* base64pubKey)
     if (ret == 0) {
         ESP_LOGI(TAG, "AES key derived");
         aesKeyReady = true;
+        sessionVerified_ = false;  // a freshly derived key proves nothing yet
     } else {
         ESP_LOGE(TAG, "HKDF Expand failed: %d", ret);
     }
@@ -678,6 +692,7 @@ int SecureSession::setSessionKey(const uint8_t key[ENC_KEYSIZE])
     memset(aesKey, 0, sizeof(aesKey));
     memcpy(aesKey, key, sizeof(aesKey));
     aesKeyReady = true;
+    sessionVerified_ = false;  // the peer has not proved the key yet
     return 0;
 }
 

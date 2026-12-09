@@ -1,6 +1,7 @@
 #include "ble.h"
 #include "ble_v2.h"
 #include "ble_v3.h"
+#include "packet_gate.h"
 #include "StateManager.h"
 #include "mscSpike.h"
 #include "handshake_reassembly.h"
@@ -481,6 +482,19 @@ static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* sessi
   unlockHandshake();
 }
 
+// Current session as the data gate sees it. v2/v3 "active" means K_sess is
+// installed; "blocks" covers an in-progress or failed handshake.
+static toothpaste::SessionSuite currentSessionSuite()
+{
+  if (toothpaste::v3Active()) return toothpaste::SessionSuite::kV3;
+  if (toothpaste::v2Active()) return toothpaste::SessionSuite::kV2;
+  // v3BlocksData/v2BlocksData already cover "in progress" and "failed".
+  if (toothpaste::v3BlocksData() || toothpaste::v2BlocksData()) {
+    return toothpaste::SessionSuite::kBlocked;
+  }
+  return toothpaste::SessionSuite::kNone;
+}
+
 // Decrypt a data packet and dispatch its payload to the appropriate HID function
 void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
 {
@@ -513,6 +527,37 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
                                                packet->encryptedData.size);
   if (!pb_decode(&stream, toothpaste_EncryptedData_fields, &decrypted)) {
     ESP_LOGE(TAG, "Protobuf decode failed: %s", PB_GET_ERROR(&stream));
+    return;
+  }
+
+  // Second gate, per payload: VERIFY is always allowed (it is what sets the
+  // flag); everything that can move the host needs a verified v2/suite-2
+  // session. v1 sessions are exempt — pre-0.10.0 clients never send VERIFY.
+  toothpaste::PayloadClass payloadClass = toothpaste::PayloadClass::kHid;
+  switch (decrypted.which_packetData) {
+    case toothpaste_EncryptedData_verifyPacket_tag:
+      payloadClass = toothpaste::PayloadClass::kVerify;
+      break;
+    case toothpaste_EncryptedData_fileBeginPacket_tag:
+    case toothpaste_EncryptedData_fileChunkPacket_tag:
+    case toothpaste_EncryptedData_fileEndPacket_tag:
+    case toothpaste_EncryptedData_fileAbortPacket_tag:
+    case toothpaste_EncryptedData_fileCapsRequest_tag:
+    case toothpaste_EncryptedData_fileClearRequest_tag:
+      payloadClass = toothpaste::PayloadClass::kFile;
+      break;
+    case toothpaste_EncryptedData_renamePacket_tag:
+      payloadClass = toothpaste::PayloadClass::kDeviceControl;
+      break;
+    default:
+      payloadClass = toothpaste::PayloadClass::kHid;
+      break;
+  }
+  if (toothpaste::payloadGate(session->sessionVerified(), currentSessionSuite(),
+                              payloadClass) != toothpaste::DataGate::kAccept) {
+    ESP_LOGW(TAG, "Payload dropped: session key not verified (tag=%d)",
+             (int)decrypted.which_packetData);
+    stateManager->setState(DROP);
     return;
   }
 
@@ -600,7 +645,10 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
         break;
       }
       // GCM success already proves both sides derived the same key, so the
-      // nonce is echoed in the clear — it only signals "decryption works"
+      // nonce is echoed in the clear — it only signals "decryption works".
+      // Reaching here means this connection proved possession of K_sess; that
+      // is what unlocks the HID/file branches for the rest of the session.
+      session->markSessionVerified();
       notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_PONG, vp.nonce.bytes, vp.nonce.size);
       break;
     }
@@ -723,45 +771,36 @@ void packetTask(void* params)
           pkt.len, (unsigned long)toothPacket.dataLen, toothPacket.slowMode,
           (unsigned long)toothPacket.cryptoSuite,
           toothPacket.packetNumber, toothPacket.totalPackets);
-        if (toothpaste::v3Active()) {
-          // Suite 2 only. Anything else is a downgrade attempt (drop
-          // silently) or an unknown suite (clear error).
-          if (toothPacket.cryptoSuite == 2) {
+        // One gate for all three session states. Before this, every path reached
+        // decryptSendString() without asking whether a key existed, so a packet
+        // sealed with the zero-filled aesKey passed GCM and drove HID.
+        switch (toothpaste::dataGate(session->hasSessionKey(),
+                                     toothPacket.cryptoSuite,
+                                     currentSessionSuite())) {
+          case toothpaste::DataGate::kAccept:
             decryptSendString(&toothPacket, session);
-          }
-          else if (toothPacket.cryptoSuite == 0 || toothPacket.cryptoSuite == 1) {
-            ESP_LOGW(TAG, "Suite-2 session: suite=%lu data dropped (downgrade attempt)",
+            break;
+          case toothpaste::DataGate::kNoSessionKey:
+            ESP_LOGW(TAG, "DATA dropped: no session key on this connection");
+            stateManager->setState(DROP);
+            break;
+          case toothpaste::DataGate::kSessionUnverified:
+            // Only reachable from payloadGate(); kept for exhaustiveness.
+            ESP_LOGW(TAG, "DATA dropped: session key not verified");
+            stateManager->setState(DROP);
+            break;
+          case toothpaste::DataGate::kHandshakeBlocked:
+            ESP_LOGW(TAG, "PQC handshake incomplete: data packet dropped");
+            stateManager->setState(DROP);
+            break;
+          case toothpaste::DataGate::kDowngrade:
+            ESP_LOGW(TAG, "Suite session: suite=%lu data dropped (downgrade attempt)",
                      (unsigned long)toothPacket.cryptoSuite);
             stateManager->setState(DROP);
-          }
-          else {
+            break;
+          case toothpaste::DataGate::kUnsupportedSuite:
             reportUnsupportedSuite(toothPacket.cryptoSuite);
-          }
-        }
-        else if (toothpaste::v2Active()) {
-          // A v2 session only accepts suite 1. Suite 0 is a downgrade attempt
-          // (drop silently); anything else is an unknown suite and must get a
-          // clear UNSUPPORTED_SUITE error.
-          if (toothPacket.cryptoSuite == 1) {
-            decryptSendString(&toothPacket, session);
-          }
-          else if (toothPacket.cryptoSuite == 0) {
-            ESP_LOGW(TAG, "v2 session: suite=0 data dropped (downgrade attempt)");
-            stateManager->setState(DROP);
-          }
-          else {
-            reportUnsupportedSuite(toothPacket.cryptoSuite);
-          }
-        }
-        else if (toothpaste::v3BlocksData() || toothpaste::v2BlocksData()) {
-          ESP_LOGW(TAG, "PQC handshake incomplete: data packet dropped");
-          stateManager->setState(DROP);
-        }
-        else if (toothPacket.cryptoSuite != 0) {
-          reportUnsupportedSuite(toothPacket.cryptoSuite);
-        }
-        else {
-          decryptSendString(&toothPacket, session);
+            break;
         }
       }
       else if (toothPacket.packetID == toothpaste_DataPacket_PacketID_AUTH_PACKET) {

@@ -121,6 +121,10 @@ void DeviceServerCallbacks::onDisconnect(BLEServer* bluServer)
     handshakeTransportReset();
     toothpaste::v2Reset();
     toothpaste::v3Reset();
+    // The session key belongs to this connection. Without this the next
+    // connection could decrypt with a key it never negotiated, and a session
+    // already marked verified would stay verified across a reconnect.
+    if (session != nullptr) session->clearSessionKey();
     // A client that disconnects mid-transfer can never finish it; drop the
     // staging state so the next connection is not stuck on "already active".
     mscSpikeAbortActive();
@@ -190,7 +194,7 @@ void bleSetup(SecureSession* session)
   ESP_LOGI(TAG, "preferred ATT MTU 517 (setMTU rc=%d)", mtuErr);
 
   bluServer = BLEDevice::createServer();
-  bluServer->setCallbacks(new DeviceServerCallbacks());
+  bluServer->setCallbacks(new DeviceServerCallbacks(session));
 
   BLEService* pService = bluServer->createService(SERVICE_UUID);
 

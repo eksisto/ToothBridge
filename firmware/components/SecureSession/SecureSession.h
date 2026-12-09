@@ -94,6 +94,22 @@ public:
 
     bool isSharedSecretReady() const { return sharedReady; }
 
+    // Session key gate. aesKey is a zeroed array until a handshake installs a
+    // key, so "can decrypt" alone never meant "this peer is authenticated":
+    // any centre could seal a packet with 32 zero bytes. The data path checks
+    // hasSessionKey() before it touches aesKey at all.
+    bool hasSessionKey() const { return aesKeyReady; }
+
+    // Set once the peer proved it derives the same key (VERIFY/PONG with a
+    // matching transcript). A fresh key is unverified: setSessionKey() and
+    // deriveAESKeyFromSecret() clear it, the VERIFY branch sets it.
+    bool sessionVerified() const { return sessionVerified_; }
+    void markSessionVerified() { sessionVerified_ = true; }
+
+    // Drop the session key. Called on disconnect so the next connection starts
+    // without a usable key instead of inheriting this session's one.
+    void clearSessionKey();
+
     // Check if an AUTH packet is known and compute shared secret on-the-fly
     bool loadIfEnrolled(const uint8_t* peerPublicKey, size_t peerPubLen, const char* base64pubKey);
 
@@ -173,6 +189,7 @@ private:
     // Session AES key - generated once per session from shared secret, used for all packets
     uint8_t aesKey[ENC_KEYSIZE];
     bool aesKeyReady;
+    bool sessionVerified_ = false;
 
 
     SlotManager slotManager_;

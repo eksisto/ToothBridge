@@ -80,6 +80,13 @@ jobs:
         working-directory: web
       - name: Python handshake conformance vectors
         run: python tools/ble_probe.py --selftest
+      # Data-path admission: a session key must exist, the packet suite must
+      # match the session, and num_frames must equal the decoded frames_count.
+      # The nanopb-backed dataLen test (tools/test_datalen_bound.sh) is not
+      # wired here: managed_components/ is fetched by the IDF component manager
+      # and is not in the repository, so it would always skip.
+      - name: Data-path gate
+        run: tools/test_packet_gate.sh
       - name: v2 transcript vector
         run: tools/test_v2_transcript.sh
       - name: Pairing label (SHA-256/128)

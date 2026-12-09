@@ -99,8 +99,13 @@ struct NotificationPacket {
 
 class DeviceServerCallbacks : public BLEServerCallbacks {
 public:
+    explicit DeviceServerCallbacks(SecureSession* session) : session(session) {}
     void onConnect(BLEServer* bluServer);
     void onDisconnect(BLEServer* bluServer);
+private:
+    // Used on disconnect to drop the session key of the connection that just
+    // ended, so the next one cannot inherit it.
+    SecureSession* session;
 };
 
 class InputCharacteristicCallbacks : public BLECharacteristicCallbacks {

@@ -100,6 +100,21 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 消息由 CHALLENGE 盐和 ML-DSA 签名保护；板子发出的明文分片放在
 `ResponsePacket.handshakeData` 里。
 
+### 数据门禁（DATA_PACKET 的接收条件）
+
+固件在接触密文之前先判三件事，任一不满足就丢弃整包（LED 蓝灯，不回加密内容）：
+
+1. **本连接已安装会话密钥。** 会话密钥只由 AUTH 成功后的握手写入，断连即清空。
+   新连接在没有完成握手之前，数据包一律丢弃——不存在“用默认密钥能解开”的窗口。
+2. **`cryptoSuite` 与会话一致。** v1 会话只收 suite 0，v2 只收 suite 1，
+   suite 2 只收 suite 2。在同一会话里换成更弱的套件视为降级尝试，丢弃而不报错。
+3. **v2/suite 2 会话必须已完成 VERIFY/PONG。** 密钥相同不等于对端就是登记的那个，
+   VERIFY 成功后才允许 HID 与文件分支。v1 会话不强制：0.10.0 之前的发射端不发 VERIFY。
+
+`dataLen` 只在 AUTH 包上有语义（suite-2 标签长度必须是 32）。加密数据包的解密输出
+恒等于 `encryptedData.size`，固件用后者做 `pb_decode` 的可读长度；`dataLen` 写大了
+既不会引起越界读，也不会被当成明文长度。
+
 固件优先协商 ATT MTU 517，此时整个 DataPacket 上限约 514 字节，接收缓冲
 `BLE_MAX_RAW_PACKET` 为 600 字节（`ble.h`）。中心设备只支持 MTU 256 时，发射端
 必须把文件分片降到约 160 B（`maxChunk = mtu - 96`），并按 MTU 截断 FileBegin
@@ -448,4 +463,4 @@ Suite 2 的握手不依赖任何经典公钥：被动录制的流量在 ML-KEM-1
 
 `tools/ble_probe.py` 是独立于浏览器的发射端实现（Python，bleak + cryptography），用于验证板子的整条数据路径：BLE 写入 → protobuf 解析 → 身份认证 → 密钥派生 → 解密 → USB HID 输出。首次使用需配对（`--pubkey-file` 配合长按 BOOT），之后一条命令自检，音量变化作为自动判据。固件 ≥ 0.15.0 默认走 suite 2：探针读取身份分片、校验 44 字符承诺值、生成 ML-DSA-65 身份；`--v2` / `--v1` 强制旧路径，`--re-pair` 清除整套身份重来。
 
-不敲键盘的验证模式：`--verify-only` 只做 AUTH → CHALLENGE → VERIFY/PONG 并打印固件版本与 `caps`；`--handshake-dummy N` 发送 N 字节假握手消息验证分片重组；`--handshake-partial` 只发第一片、保持连接 6.5 秒验证超时释放；`--handshake-fault` 发 `合法frag0 → 431 B frag1 → 合法frag1`，验证被拒绝的分片会丢弃整条消息（上面「分片规则与上限」的“不能续传”）；`--test-unsupported-suite` 验证未知 `cryptoSuite` 被明确拒绝。后四项可和 `--verify-only` 组合，判据在固件 UART 日志（见 [SERIAL_DEBUG.md](SERIAL_DEBUG.md)）。`--handshake-dummy` 与 `--handshake-partial` 只在 v1 模式有效（v2/suite 2 下重组器已用于握手，脚本会跳过并说明）；`--handshake-fault` 相反只在 v2/suite 2 下有效，因为它需要在真实握手序列中插入被拒绝的分片。
+不敲键盘的验证模式：`--verify-only` 只做 AUTH → CHALLENGE → VERIFY/PONG 并打印固件版本与 `caps`；`--handshake-dummy N` 发送 N 字节假握手消息验证分片重组；`--handshake-partial` 只发第一片、保持连接 6.5 秒验证超时释放；`--handshake-fault` 发 `合法frag0 → 431 B frag1 → 合法frag1`，验证被拒绝的分片会丢弃整条消息（上面「分片规则与上限」的“不能续传”）；`--test-unsupported-suite` 验证未知 `cryptoSuite` 被明确拒绝；`--test-data-gate` 在 v2/suite 2 会话里发一条弱套件数据包，验证数据门禁拒绝且无 HID 输出。均可和 `--verify-only` 组合，判据在固件 UART 日志（见 [SERIAL_DEBUG.md](SERIAL_DEBUG.md)）。`--handshake-dummy` 与 `--handshake-partial` 只在 v1 模式有效（v2/suite 2 下重组器已用于握手，脚本会跳过并说明）；`--handshake-fault` 相反只在 v2/suite 2 下有效，因为它需要在真实握手序列中插入被拒绝的分片。

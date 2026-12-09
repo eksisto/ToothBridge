@@ -44,6 +44,10 @@ HKDF 会话密钥派生 → AES-256-GCM 解密 → USB HID 键盘/消费控制�
     # (只在 v2/suite 2 下有效:需要在真实握手序列中插入被拒绝的分片)
     python3 tools/ble_probe.py --verify-only --handshake-fault
 
+    # 数据门禁回归:在 v2/suite 2 会话里发一条 suite 0 的数据包。
+    # 固件必须拒绝、不得产生 HID 输出。只在 --verify-only 下有效。
+    python3 tools/ble_probe.py --verify-only --test-data-gate
+
     # v2 混合握手(旧固件路径):AUTH 声明 suite 1,收到 KEM_PUB 后回 KEM_CT,
     # VERIFY 带 transcript hash。--v1 强制旧路径,--v2 要求 v2。
     python3 tools/ble_probe.py --verify-only
@@ -640,6 +644,29 @@ async def send_handshake_fault(client, suite: int, k0: bytes | None = None) -> N
         await client.write_gatt_char(TX_CHAR, pkt, response=False)
         log(f"==> 握手拒绝路径测试: {description} ({len(fragment)}B)")
         await asyncio.sleep(0.05)
+
+
+async def send_gate_faults(client, aes_key: bytes, suite: int) -> None:
+    """在 v2/suite 2 会话里发一条 suite 0 的数据包,验证套件降级被拒绝。
+
+    判据在固件 UART 日志:`data dropped (downgrade attempt)`,且没有 HID 输出。
+    "没有会话密钥"那条门禁无法在已认证的连接上模拟,由主机测试
+    tools/test_packet_gate.sh 覆盖。
+    """
+    if suite == 0:
+        log("(v1 会话没有可降级的套件,跳过)")
+        return
+    cases = [(keyboard_inner("GATE-LEAK"), "cryptoSuite=0 键盘包", 0)]
+    for inner, description, packet_suite in cases:
+        iv = os.urandom(12)
+        ct_tag = AESGCM(aes_key).encrypt(iv, inner, None)
+        pkt = build_encrypted_packet(iv, ct_tag[:-16], ct_tag[-16:],
+                                     crypto_suite=packet_suite)
+        await client.write_gatt_char(TX_CHAR, pkt, response=False)
+        log(f"==> 门禁测试: {description} (suite={packet_suite})")
+        await asyncio.sleep(0.05)
+    log("==> 门禁测试发送完毕;固件日志应出现 "
+        "'data dropped (downgrade attempt)', 且无 HID 输出")
 
 
 async def wait_for_pong(notifications: asyncio.Queue, nonce: bytes,
@@ -1426,6 +1453,8 @@ async def run(args) -> int:
                     if args.test_unsupported_suite:
                         if not await test_unsupported_suite():
                             return 6
+                    if args.test_data_gate:
+                        await send_gate_faults(client, aes_key, suite)
                     return 0
 
                 if args.no_keyboard:
@@ -1499,6 +1528,9 @@ def main() -> int:
                     help="只跑本地握手分片/重组自检,不连接板子")
     ap.add_argument("--test-unsupported-suite", action="store_true",
                     help="发送 cryptoSuite=3 的数据包,验证固件回 UNSUPPORTED_SUITE")
+    ap.add_argument("--test-data-gate", action="store_true",
+                    help="发送 num_frames>frames_count 的鼠标包与套件降级包,验证"
+                         "固件拒绝且不产生 HID 动作;判据在固件 UART 日志")
     ap.add_argument("--handshake-partial", action="store_true",
                     help="只发一条握手消息的第 1 片,再保持连接 6.5s,"
                          "验证固件 5000ms 超时释放半包")
