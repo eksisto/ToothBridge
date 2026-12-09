@@ -133,3 +133,20 @@ Suite 2 不依赖 ATECC 的 ECDH：板子 ML-DSA-65 私钥存 NVS `pqcident`，�
 | ATECC608B（仅 V2.0） | ECDH 私钥 | 芯片内生成与保存，总线只出会话密钥 |
 
 Web BLE 上报的 MAC 是混淆过的，固件提供 MAC 读取特征返回真实 MAC，存储键用真实 MAC（`BLEContext.tsx`）。
+
+## 命名与兼容常量
+
+两个名字不是同义词，混用会让用户和工具都对不上：
+
+| 名字 | 指什么 | 出现在哪里 |
+|---|---|---|
+| **ToothBridge** | 项目与设备（固件、BLE 广播名、FAT 卷标、发布资产前缀） | `firmware/`、`ToothBridgeFirmware_*.bin`、`manifest.json` 的 `tag` |
+| **ToothBrush** | 客户端（Tauri 桌面应用 + 同一份 React UI 在浏览器里的 PWA） | `web/`、`src-tauri/`、`<title>`、PWA `name` |
+
+内部标识符保留更早的名字，**它们不参与改名**：
+
+- `toothpaste`：protobuf package 名（`toothpacket.proto`）与 `toothpaste-v2-*` / `toothpaste-v3-*` 的 HKDF info、签名域分隔符。三端逐字节依赖这些字符串（`ble_v2.cpp`、`web/src/services/packetService/v2.ts`、`tools/ble_probe.py`），改一次会让所有已配对设备失效。
+- `TOOTHPASTE_*`：固件 `main/Kconfig.projbuild` 的 Kconfig 符号前缀。`sdkconfig.defaults.*` 里按名字引用，改名等于重写每个变体文件。
+- `ToothPaste.*.png/ico/glb`：仍在用的图片与模型文件名（`web/public/`、`web/vite.config.ts` 的 `includeAssets`）。
+
+发布侧的两个字符串一旦改了就会断开旧客户端，改动时要当迁移处理：资产前缀 `ToothBridgeFirmware_` 与 FAT 卷标 `TOOTHBRIDGE`。0.1.x 的 app 只认改名前的 `ToothPasteFirmware_`，升级时不擦存储的板子卷标仍是旧值（`tools/verify_msc.sh` 因此保留了一个按容量猜挂载点的回退）。
