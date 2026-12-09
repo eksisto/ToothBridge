@@ -17,9 +17,11 @@ set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="$ROOT/firmware/build_supermini"
-# Override these two for a different ESP-IDF install.
-IDF_EXPORT="${IDF_EXPORT:-/media/linus/本地磁盘/esp/esp-idf/export.sh}"
-export IDF_TOOLS_PATH="${IDF_TOOLS_PATH:-/media/linus/本地磁盘/esp/.espressif}"
+# ESP-IDF location. Override IDF_EXPORT with the export.sh of your install; the
+# default covers the ESP-IDF installer's standard location. IDF_TOOLS_PATH only
+# needs setting when the toolchain lives somewhere other than ~/.espressif.
+IDF_EXPORT="${IDF_EXPORT:-$HOME/esp/esp-idf/export.sh}"
+export IDF_TOOLS_PATH="${IDF_TOOLS_PATH:-$HOME/.espressif}"
 
 if [[ ! -f "$BUILD_DIR/ToothBridge.bin" ]]; then
   echo "error: $BUILD_DIR/ToothBridge.bin not found; build first:" >&2

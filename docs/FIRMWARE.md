@@ -40,7 +40,11 @@ idf.py -B build_4mb -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults
 idf.py -B build_4mb flash monitor
 ```
 
-完整生成的 `sdkconfig` / `sdkconfig_4mb` 不入库（见根目录 `.gitignore`）。改配置请改 `sdkconfig.defaults.*`，不要提交生成的完整配置。
+**`firmware/sdkconfig` 是被跟踪的本地快照，不是配置来源。** 它记录的是维护者机器上一次 8 MB + octal PSRAM 构建的结果，`git ls-files` 能看到，`idf.py build`（不传 `-D SDKCONFIG=`）会就地改写它。因此：
+
+- 改配置请改 `sdkconfig.defaults.*`，这是唯一的配置来源；
+- 构建本板固件时显式传 `-D SDKCONFIG=`（[FIRMWARE_BUILD.md](FIRMWARE_BUILD.md) 的命令已经这么写），避免把本机配置混进这个快照；
+- PR 里不要包含 `firmware/sdkconfig` 的 diff。变体构建生成的 `sdkconfig_*` 由根目录 `.gitignore` 忽略，不入库。
 
 SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)。
 

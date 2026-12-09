@@ -6,7 +6,7 @@
 
 ## 编译方式是怎么回事
 
-构建用 ESP-IDF，Arduino 以组件形式参与编译（`firmware/main/idf_component.yml` 声明了 `espressif/arduino-esp32`）。仓库不保存完整的 `sdkconfig`，配置由一组 `sdkconfig.defaults.*` 文件表达。
+构建用 ESP-IDF，Arduino 以组件形式参与编译（`firmware/main/idf_component.yml` 声明了 `espressif/arduino-esp32`）。配置由一组 `sdkconfig.defaults.*` 文件表达；`firmware/sdkconfig` 是一份被跟踪的本地快照，不是配置来源（见 [FIRMWARE.md](FIRMWARE.md)「构建变体」）。
 
 编译一个变体，就是把基线文件和该变体的 defaults 文件按顺序传给 `idf.py`。文件用分号连接。后面的文件覆盖前面的同名选项。
 
@@ -35,11 +35,15 @@ SuperMini 依次叠加三个 defaults 文件：
 
    路径按实际安装位置替换。Windows 安装器用户从开始菜单打开 "ESP-IDF CMD"，环境已自动激活。
 
-   实测机器把工具链挪到了 IDF 同级的 `.espressif`（home 分区空间小），并留了激活脚本，2026-11-22 与 2026-11-25 的构建烧录都用的它：
+   如果安装器把工具链放在别处（home 分区空间小、多版本共存时常见），先设好这两个变量再激活，路径按实际安装位置替换：
 
    ```bash
-   . /media/linus/本地磁盘/esp/env.sh   # 内容即 export IDF_TOOLS_PATH + export IDF_PATH + export.sh
+   export IDF_PATH=<你的 esp-idf 目录>
+   export IDF_TOOLS_PATH=<你的 ESP-IDF 工具链目录>   # 默认 $HOME/.espressif
+   . "$IDF_PATH/export.sh"
    ```
+
+   确认方式：`echo $IDF_PATH` 指向的目录里应有 `export.sh`，`echo $IDF_TOOLS_PATH` 指向的目录里应有 `python_env/` 与 `tools/`。两者都设好再跑 `idf.py`，否则同一条命令会找不到工具链。
 
 3. 确认版本：
 
@@ -79,7 +83,7 @@ idf.py -B build_supermini \
 | 参数 | 作用 |
 |---|---|
 | `-B build_supermini` | 产物放独立目录。`firmware/build*/` 都被 gitignore，不同变体互不覆盖 |
-| `-D SDKCONFIG=sdkconfig_supermini` | 生成的完整配置写到这个独立文件。不传的话 idf.py 会改写仓库已提交的 `firmware/sdkconfig` |
+| `-D SDKCONFIG=sdkconfig_supermini` | 生成的完整配置写到这个独立文件。不传的话 idf.py 会改写被跟踪的 `firmware/sdkconfig`（那是 8 MB 板的本机快照，与这里的三个 defaults 冲突） |
 | `-D SDKCONFIG_DEFAULTS=…` | 上一节的三个 defaults 文件 |
 
 首次编译要编完整个 IDF 和 Arduino 组件，耗时几分钟到十几分钟，取决于机器。构建成功后产物在 `build_supermini/`：

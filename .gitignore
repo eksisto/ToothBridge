@@ -9,8 +9,11 @@ Thumbs.db
 # ESP-IDF build output (all build variants; build/ itself also ignored in firmware/.gitignore)
 firmware/build*/
 
-# Generated full configs from variant builds (committed configs live in sdkconfig.defaults.*)
+# Generated full configs from variant builds (configuration lives in sdkconfig.defaults.*).
+# firmware/sdkconfig itself is tracked as a local dev snapshot (docs/FIRMWARE.md);
+# menuconfig backups and variant configs are not.
 firmware/sdkconfig_*
+firmware/sdkconfig.old
 
 # Temporary handoff document (see .agents/skills/handoff-docs)
 HANDOFF.md

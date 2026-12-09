@@ -103,17 +103,23 @@ def parse_error(fd: bytes) -> tuple[int, int, str]:
 
 
 def find_mount() -> Path | None:
-    # The auto-mount path is stable on this host; fall back to /proc/mounts.
-    candidate = Path("/media/linus/TOOTHBRIDGE")
-    if (candidate / "UPLOADS").is_dir():
-        return candidate
+    # Where the desktop auto-mounts the volume is host-specific (udisks puts it
+    # under /media/<user>/, macOS under /Volumes/, a headless box wherever it
+    # was mounted by hand), so the default is a lookup instead of a guessed
+    # path: any mount point whose last component is TOOTHBRIDGE. Set
+    # TOOTHBRIDGE_MOUNT when the volume is mounted under another name.
+    override = os.environ.get("TOOTHBRIDGE_MOUNT")
+    if override:
+        p = Path(override)
+        return p if (p / "UPLOADS").is_dir() else None
     try:
         for line in Path("/proc/mounts").read_text().splitlines():
             parts = line.split()
-            if len(parts) >= 2 and "TOOTHBRIDGE" in parts:
-                p = Path(parts[1].replace("\\040", " "))
-                if (p / "UPLOADS").is_dir():
-                    return p
+            if len(parts) < 2:
+                continue
+            p = Path(parts[1].replace("\\040", " "))
+            if p.name.upper() == "TOOTHBRIDGE" and (p / "UPLOADS").is_dir():
+                return p
     except OSError:
         pass
     return None
