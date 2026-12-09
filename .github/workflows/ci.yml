@@ -69,9 +69,17 @@ jobs:
       - name: Install Python probe dependencies (cryptography ML-KEM)
         run: pip install -r tools/ble-probe-requirements.txt
       # Compiles the firmware reassembler natively with ASan + UBSan and fuzzes
-      # it. The same source file runs on the ESP32-S3.
+      # it. The same source file runs on the ESP32-S3. The test also replays
+      # shared/handshake_vectors.txt.
       - name: Build and run reassembly tests
         run: tools/test_handshake_reassembly.sh
+      # The web and Python implementations replay the same vector file, so a
+      # limit changed on only one side fails here instead of drifting.
+      - name: Web handshake conformance vectors
+        run: npx vitest run src/services/packetService/handshake.vectors.test.ts
+        working-directory: web
+      - name: Python handshake conformance vectors
+        run: python tools/ble_probe.py --selftest
       - name: v2 transcript vector
         run: tools/test_v2_transcript.sh
       - name: Pairing label (SHA-256/128)
