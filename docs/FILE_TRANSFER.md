@@ -103,12 +103,36 @@ ACK 往返限制，后续调优方向是加大在途窗口（`WRITE_WINDOW`）�
 
 - 固件优先协商 MTU 517（`BLEDevice::setMTU(517)` + Kconfig），请求 2M PHY。
 - App 从 FILE_CAPS 读取实际 MTU/PHY/`maxChunk`：
-  - MTU 517：420 B 分片；
-  - MTU 256：160 B 分片（`mtu - 96`）；FileBegin 的 name ≤64 B、mime ≤24 B；
+  - MTU 517：420 B 分片；FileBegin 的 name ≤120 B、mime ≤40 B；
+  - MTU 256：160 B 分片（`mtu - 96`）；name ≤64 B、mime ≤24 B；
   - MTU <240：name ≤32 B、mime 为空；
   - 更低 MTU 自动降到 ≥64 B；低于 160 不启用文件传输。
+- name 与 mime 的上限都是 **UTF-8 字节数**，不是字符数，截断必须落在码点边界上。
+  固件侧数组是 `char name[121]` / `char mime[41]`：nanopb 的 `max_size` 含结尾 NUL，
+  所以 `shared/toothpacket.options` 写 121/41，实际容纳 120/40 字节。写小了会让
+  `pb_dec_string` 报 `string overflow`、整个 EncryptedData 解码失败，而固件只打一行日志、
+  不回任何响应——App 只能等到 5 s 的 begin 超时。边界由
+  `tools/test_file_begin_bounds.sh` 钉住（`docs/FIRMWARE.md` 的「主机侧回归测试」）。
 - 发送窗口：每批 8 片，等固件 FILE_ACK 后再发下一批；固件收包队列 32，避免溢出。
 - 桌面端（btleplug）不暴露 MTU，以固件回报值为准；Web BLE 的实际写入上限也由固件回报的 MTU 约束。
+- FILE_ABORT 只有在确实取消了一条活动传输时才回 `0x10`；没有活动传输时回 `0x11`
+  （见 [PROTOCOL.md](PROTOCOL.md) 的 FILE_ERROR 代码表）。App 必须按 `transferId` 过滤
+  FILE_ERROR，并把 `0x11` 当作"无事发生"。
+
+## 超时预算
+
+写盘发生在 END 之后、由固件独占：断 USB（500 ms）→ 挂载 → 16 KiB 分块写 + AES-XTS 逐扇区
+加密 → `f_sync` → `f_close` → `f_rename` → 卸载 → 重新枚举。实测约 16 s/MB，所以预算不能写死：
+
+| 等待 | 预算 | 依据 |
+|---|---|---|
+| FILE_BEGIN 的 ACK | 5 s | 固件在收包任务上直接回，不涉及 flash |
+| 每批 8 片的 FILE_ACK | 5 s | 同上；实测每批约 0.24 s |
+| END 之后的 FILE_OK | `20 s + ceil(size / 1 MB) × 25 s` | 20 s 覆盖断 USB/挂载/改名/重枚举，25 s/MB 是实测 16 s/MB 上留约 50% 余量 |
+
+预算见 `web/src/services/fileTransfer/timeouts.ts`（有单测）。写死 30 s 时，自称上限
+1.83 MB 的文件需要约 29 s，落在断言的边上；存储层改用 AES-XTS 后只会更慢，
+近上限的传输会被报成 `File store timeout`，而文件其实已经正确落盘。
 
 ## 构建与刷机
 

@@ -141,7 +141,7 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 | consumerControlPacket (6) | `ConsumerControlPacket{code[], length}` | 消费控制（标准 HID Usage，如音量+ `0x00E9`、音量− `0x00EA`、电源 `0x0030`） |
 | mouseJigglePacket (7) | `MouseJigglePacket{enable}` | 鼠标抖动开关 |
 | verifyPacket (8) | `VerifyPacket{nonce, transcriptHash}`，nonce 16 B，transcriptHash 32 B（仅 v2） | 连接验证，固件 ≥ 0.10.0，回 PONG |
-| fileBeginPacket (9) | `FileBeginPacket{transferId, name, size, sha256, mime}`，name ≤ 120 B，sha256 32 B | 开始文件传输，固件 ≥ 0.11.0 |
+| fileBeginPacket (9) | `FileBeginPacket{transferId, name, size, sha256, mime}`，name ≤ 120 B、mime ≤ 40 B（均为 UTF-8 字节数），sha256 32 B | 开始文件传输，固件 ≥ 0.11.0 |
 | fileChunkPacket (10) | `FileChunkPacket{transferId, offset, data}`，data ≤ 420 B | 文件分片 |
 | fileEndPacket (11) | `FileEndPacket{transferId}` | 校验 SHA、写盘、USB 重新枚举 |
 | fileAbortPacket (12) | `FileAbortPacket{transferId}` | 放弃当前传输 |
@@ -175,7 +175,20 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 - FILE_ACK：`id u32` + `received u32` + `status u8`（1 = BEGIN ready，0 = 分片进度）。
 - FILE_CAPS：`protocol u8` + `phy u8`（0 未知/1 1M/2 2M）+ `mtu u16` + `maxChunk u16` +
   `freeBytes u32` + `maxFile u32` + `bufferBytes u32` + `totalBytes u32`，全部小端，共 22 B。
-- FILE_ERROR：`id u32` + `code u8` + `len u8` + `message[len]`。
+- FILE_ERROR：`id u32` + `code u8` + `len u8` + `message[len]`。code 取值：
+
+  | code | 含义 |
+  |---|---|
+  | 0x01 | 缺 sha256 |
+  | 0x02 | BEGIN 被拒（已有活动传输、超出缓冲/空间、名字非法） |
+  | 0x03 | CHUNK 被拒（无匹配传输、offset 不连续、越界） |
+  | 0x04 | END 失败（长度不符、SHA 不符、落盘失败） |
+  | 0x10 | 传输被 ABORT 取消 |
+  | 0x11 | ABORT 时没有匹配的活动传输（文件已落盘或从未开始）——**不是错误**，发射端应忽略 |
+
+  发射端必须按 `id` 与当前传输比对后再处理：取消或超时之后，固件会为队列里残留的分片各回一条
+  0x03，这些回应属于上一轮传输。0x11 表示"没东西可取消"，只在客户端超时迟到时出现，
+  把它当成失败会把一次已成功的落盘报成错误。
 
 DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失败成串出现，逐条通知会刷爆特征，所以每次连接只发第一条。
 
