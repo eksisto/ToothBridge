@@ -9,10 +9,10 @@
 // Board ML-DSA-65 identity (PQC_PLAN.md batch 5).
 //
 // The keypair is generated once and kept in NVS; the package is rebuilt at
-// boot and exposed through four read-only GATT chunks (512 B each, the
-// maximum attribute value size). The HID pairing output is the SHA-256
-// commitment over that package, so the out-of-band comparison is independent
-// of how many bytes the key occupies.
+// boot and exposed through 13 read-only GATT chunks of 160 B each (not the
+// 512 B attribute maximum: a 160 B chunk fits one read response at MTU 185).
+// The HID pairing output is the SHA-256 commitment over that package, so the
+// out-of-band comparison is independent of how many bytes the key occupies.
 namespace toothpaste {
 
 // Chunk size for the read-only identity characteristics. 160 B keeps a

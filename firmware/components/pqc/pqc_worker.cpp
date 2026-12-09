@@ -1,6 +1,7 @@
 #include "pqc_worker.h"
 
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "freertos/idf_additions.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -11,6 +12,8 @@
 namespace toothpaste {
 
 namespace {
+
+constexpr char TAG[] = "PQCWorker";
 
 // ML-DSA sign is the largest operation at ~78.3 KiB; 96 KiB leaves margin.
 constexpr uint32_t kWorkerStackBytes = 96 * 1024;
@@ -65,6 +68,13 @@ void workerTask(void*)
             req->rc = -1;
             break;
         }
+        // Printed after every operation, which is once or twice per handshake:
+        // the 96 KiB budget was measured on the host, and an Xtensa -Os build
+        // lays the frame out differently. This is the only way to see the real
+        // headroom without a debugger; if it ever drops below 8 KiB the stack
+        // has to grow (B04-O5).
+        ESP_LOGI(TAG, "stack headroom after op %d: %u bytes", (int)req->op,
+                 (unsigned)uxTaskGetStackHighWaterMark(nullptr));
         xSemaphoreGive(s_done);
     }
 }

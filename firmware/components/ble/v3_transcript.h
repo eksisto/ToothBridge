@@ -46,7 +46,18 @@ constexpr char kV3TranscriptLabel[] = "toothpaste-v3 transcript";
 constexpr char kV3AeadInfo[] = "toothpaste-v3 aead";
 
 constexpr size_t kV3SaltBytes = 32;
-constexpr size_t kV3TranscriptMaxBytes = 8192;
+
+// Largest encoded payload the three functions below can produce: the transcript
+// with two full identity packages and both KEM halves.
+//
+//   24 label + 32 salt + 2 + 1964 id_t + 2 + 1964 id_b
+//     + 4 + 1568 kem_pub + 4 + 1568 kem_ct = 7132
+//
+// client_sig_data is 4 bytes shorter (7108) and board_sig_data much shorter
+// (5555). 7168 leaves 36 B headroom; the static_assert in ble_v3.cpp pins the
+// buffer to these constants, so growing a field fails the build instead of
+// silently truncating a signature payload.
+constexpr size_t kV3TranscriptMaxBytes = 7168;
 
 // Each encoder returns the number of bytes written, or 0 when an input is
 // invalid (null, oversized) or `out` is too small.

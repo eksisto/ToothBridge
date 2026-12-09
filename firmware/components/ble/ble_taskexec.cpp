@@ -101,7 +101,10 @@ static void put32le(uint8_t* p, uint32_t v)
   p[3] = (uint8_t)((v >> 24) & 0xff);
 }
 
-static void sendResponse(toothpaste_ResponsePacket_ResponseType responseType,
+// Returns false when the packet never reached a subscriber. notify() itself is
+// void; ResponseCharacteristicCallbacks::onStatus() runs synchronously inside
+// it and records the failure in responseNotifyFailed.
+static bool sendResponse(toothpaste_ResponsePacket_ResponseType responseType,
                          const uint8_t* challengeData, size_t challengeDataLen,
                          const uint8_t* fileData, size_t fileDataLen,
                          const uint8_t* handshakeData, size_t handshakeDataLen)
@@ -146,32 +149,44 @@ static void sendResponse(toothpaste_ResponsePacket_ResponseType responseType,
 
   if (!pb_encode(&stream, toothpaste_ResponsePacket_fields, &responsePacket)) {
     ESP_LOGE(TAG, "Encoding response packet failed: %s", PB_GET_ERROR(&stream));
-    return;
+    return false;
   }
 
+  if (responseCharacteristic == nullptr) {
+    ESP_LOGE(TAG, "Response characteristic not initialized");
+    return false;
+  }
+
+  responseNotifyFailed = false;
   responseCharacteristic->setValue(buffer, stream.bytes_written);
   responseCharacteristic->notify();
+  if (responseNotifyFailed) {
+    ESP_LOGE(TAG, "Response notify failed: type=%d len=%u", (int)responseType,
+             (unsigned)stream.bytes_written);
+    return false;
+  }
+  return true;
 }
 
 void notifyResponsePacket(toothpaste_ResponsePacket_ResponseType responseType,
                           const uint8_t* challengeData, size_t challengeDataLen)
 {
-  sendResponse(responseType, challengeData, challengeDataLen, nullptr, 0, nullptr, 0);
+  (void)sendResponse(responseType, challengeData, challengeDataLen, nullptr, 0, nullptr, 0);
 }
 
 void notifyFileResponse(toothpaste_ResponsePacket_ResponseType responseType,
                         const uint8_t* fileData, size_t fileDataLen)
 {
-  sendResponse(responseType, nullptr, 0, fileData, fileDataLen, nullptr, 0);
+  (void)sendResponse(responseType, nullptr, 0, fileData, fileDataLen, nullptr, 0);
 }
 
-void notifyHandshakeFragment(const uint8_t* iv, const uint8_t* ciphertext,
+bool notifyHandshakeFragment(const uint8_t* iv, const uint8_t* ciphertext,
                              size_t ciphertextLen, const uint8_t* tag)
 {
-  if (iv == nullptr || ciphertext == nullptr || tag == nullptr) return;
+  if (iv == nullptr || ciphertext == nullptr || tag == nullptr) return false;
   if (ciphertextLen > 430) {
     ESP_LOGE(TAG, "Handshake fragment ciphertext too large: %u", (unsigned)ciphertextLen);
-    return;
+    return false;
   }
 
   // ResponsePacket has no separate iv/tag fields, so the blob is
@@ -182,21 +197,21 @@ void notifyHandshakeFragment(const uint8_t* iv, const uint8_t* ciphertext,
   memcpy(blob + SecureSession::IV_SIZE + ciphertextLen, tag, SecureSession::TAG_SIZE);
   size_t blobLen = SecureSession::IV_SIZE + ciphertextLen + SecureSession::TAG_SIZE;
 
-  sendResponse(toothpaste_ResponsePacket_ResponseType_HANDSHAKE_FRAGMENT,
-               nullptr, 0, nullptr, 0, blob, blobLen);
+  return sendResponse(toothpaste_ResponsePacket_ResponseType_HANDSHAKE_FRAGMENT,
+                      nullptr, 0, nullptr, 0, blob, blobLen);
 }
 
 // Suite 2 carries a plaintext HandshakePacket fragment: the messages are
 // covered by the handshake signatures and salt, not by a pre-shared key.
-void notifyHandshakePlain(const uint8_t* fragment, size_t fragmentLen)
+bool notifyHandshakePlain(const uint8_t* fragment, size_t fragmentLen)
 {
-  if (fragment == nullptr || fragmentLen == 0) return;
+  if (fragment == nullptr || fragmentLen == 0) return false;
   if (fragmentLen > 480) {
     ESP_LOGE(TAG, "Plain handshake fragment too large: %u", (unsigned)fragmentLen);
-    return;
+    return false;
   }
-  sendResponse(toothpaste_ResponsePacket_ResponseType_HANDSHAKE_FRAGMENT,
-               nullptr, 0, nullptr, 0, fragment, fragmentLen);
+  return sendResponse(toothpaste_ResponsePacket_ResponseType_HANDSHAKE_FRAGMENT,
+                      nullptr, 0, nullptr, 0, fragment, fragmentLen);
 }
 
 static void sendFileAck(uint32_t transferId, uint32_t received, uint8_t status)

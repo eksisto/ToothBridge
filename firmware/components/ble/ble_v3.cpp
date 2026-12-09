@@ -50,6 +50,18 @@ static_assert(kV3MaxMessageBytes >= kV3IdentityHeaderBytes + kIdPkLen,
               "copy buffer must fit an identity package");
 static_assert(kV3MaxMessageBytes >= kKemCtLen, "copy buffer must fit a KEM ciphertext");
 
+// The signature-payload buffer must hold the largest transcript:
+// label + salt + two length-prefixed identity packages + both length-prefixed
+// KEM halves. Pinned to the field sizes instead of a magic 8 KiB, so changing
+// any of them fails the build rather than truncating a signature.
+constexpr size_t kIdentityPackageBytes = kV3IdentityHeaderBytes + kIdPkLen;
+constexpr size_t kMaxTranscriptBytes =
+    sizeof(kV3TranscriptLabel) - 1 + kV3SaltBytes +
+    2 + kIdentityPackageBytes + 2 + kIdentityPackageBytes +
+    4 + kKemPkLen + 4 + kKemCtLen;
+static_assert(kV3TranscriptMaxBytes >= kMaxTranscriptBytes,
+              "signature buffer must fit the largest transcript");
+
 V3State s_state = V3State::kIdle;
 bool s_pairing = false;
 char s_authLabel[kPairingLabelHexLen + 1];
@@ -68,9 +80,9 @@ uint32_t s_startedMs = 0;
 // overall stall guard between messages.
 constexpr uint32_t kHandshakeTimeoutMs = 15000;
 
-// 8 KiB is enough for the largest signature payload (two ~1.9 KiB identity
-// packages + both KEM halves). Kept static so the packet task's stack is not
-// consumed by temporary buffers.
+// 7168 B is the largest signature payload (two ~1.9 KiB identity packages +
+// both KEM halves, 7132 B in total). Kept static so the packet task's stack is
+// not consumed by temporary buffers.
 uint8_t s_sigData[kV3TranscriptMaxBytes];
 
 void secureZero(void* p, size_t n)
@@ -149,7 +161,16 @@ bool sendBoardMessage(uint8_t type, const uint8_t* payload, size_t len)
             ESP_LOGE(TAG, "Handshake encode failed: %s", PB_GET_ERROR(&stream));
             return false;
         }
-        notifyHandshakePlain(encoded, stream.bytes_written);
+        if (!notifyHandshakePlain(encoded, stream.bytes_written)) {
+            // The peer never received this fragment: it cannot reply, so
+            // waiting for the next handshake message would only burn the 15 s
+            // timeout. Failing here makes the cause visible in the log.
+            ESP_LOGE(TAG, "Fragment %lu/%lu (type %u) not delivered",
+                     static_cast<unsigned long>(i + 1),
+                     static_cast<unsigned long>(fragCount),
+                     static_cast<unsigned>(type));
+            return false;
+        }
         vTaskDelay(pdMS_TO_TICKS(20));
     }
     return true;

@@ -32,6 +32,10 @@ bool decryptFailedNotified = false;
 // would otherwise trigger one notify per packet.
 bool unsupportedSuiteNotified = false;
 
+// Set by ResponseCharacteristicCallbacks::onStatus() when notify() could not
+// deliver the packet. Read by sendResponse() right after notify() returns.
+bool responseNotifyFailed = false;
+
 static const char* TAG = "BLE";
 
 static void createPacketTask(SecureSession* sec) {
@@ -171,6 +175,38 @@ void InputCharacteristicCallbacks::onWrite(BLECharacteristic* inputCharacteristi
   }
 }
 
+void ResponseCharacteristicCallbacks::onStatus(BLECharacteristic* characteristic,
+                                              Status status, uint32_t code)
+{
+  (void)characteristic;
+  switch (status) {
+  case SUCCESS_INDICATE:
+  case SUCCESS_NOTIFY:
+    return;
+  case ERROR_NO_CLIENT:
+    // A notify that races with disconnect is expected; the connection
+    // callbacks reset the session, so this is not worth a line per packet.
+    responseNotifyFailed = true;
+    return;
+  case ERROR_NO_SUBSCRIBER:
+    ESP_LOGW(TAG, "Response notify dropped: client has not subscribed");
+    responseNotifyFailed = true;
+    return;
+  case ERROR_NOTIFY_DISABLED:
+    ESP_LOGW(TAG, "Response notify dropped: notification not enabled");
+    responseNotifyFailed = true;
+    return;
+  case ERROR_GATT:
+    ESP_LOGE(TAG, "Response notify failed: GATT rc=%lu", (unsigned long)code);
+    responseNotifyFailed = true;
+    return;
+  default:
+    ESP_LOGW(TAG, "Response notify status %d code=%lu", (int)status, (unsigned long)code);
+    responseNotifyFailed = true;
+    return;
+  }
+}
+
 // Initialise BLE server, characteristics, and advertising
 void bleSetup(SecureSession* session)
 {
@@ -209,6 +245,9 @@ void bleSetup(SecureSession* session)
   responseCharacteristic = pService->createCharacteristic(
     RESPONSE_CHARACTERISTIC,
     BLECharacteristic::PROPERTY_NOTIFY);
+  // notify() is void and swallows every failure; this callback is the only
+  // place the error surfaces (B02-O5).
+  responseCharacteristic->setCallbacks(new ResponseCharacteristicCallbacks());
 
   macCharacteristic = pService->createCharacteristic(
     MAC_CHARACTERISTIC_UUID,

@@ -209,7 +209,15 @@ bool v2Offer(SecureSession* session)
             return failV2(session);
         }
 
-        notifyHandshakeFragment(iv, ciphertext, stream.bytes_written, tag);
+        if (!notifyHandshakeFragment(iv, ciphertext, stream.bytes_written, tag)) {
+            // No subscriber or a GATT error: retrying the remaining fragments
+            // cannot succeed, and the client would wait for a KEM_PUB that
+            // never arrives. Fail the offer with a log line instead (B02-O5).
+            ESP_LOGE(TAG, "KEM_PUB fragment %lu/%lu not delivered",
+                     static_cast<unsigned long>(i + 1),
+                     static_cast<unsigned long>(fragCount));
+            return failV2(session);
+        }
         // Let NimBLE drain its notify buffer; 3-19 fragments depending on MTU.
         // 20 ms is well under the 500 ms connection-time budget.
         vTaskDelay(pdMS_TO_TICKS(20));

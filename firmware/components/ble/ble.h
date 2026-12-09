@@ -116,6 +116,20 @@ private:
     SecureSession* session;
 };
 
+// Surfaces notification failures. BLECharacteristic::notify() returns void and
+// swallows every error path (no client, no subscriber, GATT error, packet
+// larger than the negotiated MTU), so a handshake fragment that never left the
+// device used to look exactly like one that arrived: the client waited out the
+// 5 s reassembly / 15 s handshake timeout with no diagnostic. The status
+// callback is invoked synchronously from notify(), so sendResponse() can read
+// this flag right after the call (B02-O5).
+extern bool responseNotifyFailed;
+
+class ResponseCharacteristicCallbacks : public BLECharacteristicCallbacks {
+public:
+    void onStatus(BLECharacteristic* characteristic, Status status, uint32_t code) override;
+};
+
 void bleSetup(SecureSession* session);
 // Suite-2 pairing: print the identity commitment over HID and wait for a
 // transmitter. Replaces the P-256 public-key pairing flow.
@@ -131,10 +145,12 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session);
 void notifyResponsePacket(toothpaste_ResponsePacket_ResponseType responseType, const uint8_t* challengeData, size_t challengeDataLen);
 void notifyFileResponse(toothpaste_ResponsePacket_ResponseType responseType, const uint8_t* fileData, size_t fileDataLen);
 // One encrypted HandshakePacket fragment on the response characteristic
-// (iv || ciphertext || tag, all produced by the caller).
-void notifyHandshakeFragment(const uint8_t* iv, const uint8_t* ciphertext, size_t ciphertextLen, const uint8_t* tag);
+// (iv || ciphertext || tag, all produced by the caller). Returns false when the
+// notification did not reach a subscriber; the caller must fail the handshake
+// instead of waiting for a reply to a message the peer never saw.
+bool notifyHandshakeFragment(const uint8_t* iv, const uint8_t* ciphertext, size_t ciphertextLen, const uint8_t* tag);
 // One plaintext HandshakePacket fragment (suite 2, PQC_PLAN.md batch 5).
-void notifyHandshakePlain(const uint8_t* fragment, size_t fragmentLen);
+bool notifyHandshakePlain(const uint8_t* fragment, size_t fragmentLen);
 void fileTransferReset();
 
 // Handshake fragment reassembly (PQC_PLAN.md batch 1). Init before the packet
