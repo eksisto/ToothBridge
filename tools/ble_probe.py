@@ -39,6 +39,11 @@ HKDF 会话密钥派生 → AES-256-GCM 解密 → USB HID 键盘/消费控制�
     python3 tools/ble_probe.py --verify-only --handshake-partial
     python3 tools/ble_probe.py --verify-only --test-unsupported-suite
 
+    # 拒绝路径回归:发一条 合法frag0 → 431B frag1 → 合法frag1 的序列。
+    # 固件必须丢弃整条消息,之后真正的握手仍能完成(PROTOCOL.md「不能续传」)。
+    # (只在 v2/suite 2 下有效:需要在真实握手序列中插入被拒绝的分片)
+    python3 tools/ble_probe.py --verify-only --handshake-fault
+
     # v2 混合握手(旧固件路径):AUTH 声明 suite 1,收到 KEM_PUB 后回 KEM_CT,
     # VERIFY 带 transcript hash。--v1 强制旧路径,--v2 要求 v2。
     python3 tools/ble_probe.py --verify-only
@@ -607,6 +612,36 @@ async def send_kem_ct(client, k0: bytes, kem_ct: bytes, max_fragment: int) -> No
         await asyncio.sleep(0.02)
 
 
+async def send_handshake_fault(client, suite: int, k0: bytes | None = None) -> None:
+    """验证被拒绝的分片会丢弃整条消息(PROTOCOL.md「不能续传」)。
+
+    发送 合法的 frag0 → 431B 的 frag1(超过单包 430 上限,固件在 nanopb
+    层就拒绝)→ 合法的 frag1。正确实现会先清空半包,然后第三包报 error;
+    之后真正的握手仍能从 frag0 开始。若固件保留半包,第三包会拼完一条
+    200B 的假消息并让消费方失败,后续握手无法继续。
+    """
+    type_ = HANDSHAKE_TYPE_CLIENT_IDENTITY if suite == V3_SUITE else HANDSHAKE_TYPE_KEM_CT
+    first = build_handshake_packet(type_, 0, 2, b"A" * 100)
+    too_big = build_handshake_packet(
+        type_, 1, 2, b"B" * (HANDSHAKE_MAX_FRAGMENT_BYTES + 1))
+    second = build_handshake_packet(type_, 1, 2, b"C" * 100)
+
+    for description, fragment in (
+            ("frag0", first), ("431B frag1", too_big), ("valid frag1", second)):
+        if suite == V3_SUITE:
+            pkt = build_encrypted_packet(b"\x00" * 12, fragment, b"\x00" * 16,
+                                         packet_id=2, crypto_suite=V3_SUITE)
+        else:
+            if k0 is None:
+                raise ValueError("v2 fault injection needs K0")
+            iv = os.urandom(12)
+            ct_tag = AESGCM(k0).encrypt(iv, fragment, None)
+            pkt = build_encrypted_packet(iv, ct_tag[:-16], ct_tag[-16:], packet_id=2)
+        await client.write_gatt_char(TX_CHAR, pkt, response=False)
+        log(f"==> 握手拒绝路径测试: {description} ({len(fragment)}B)")
+        await asyncio.sleep(0.05)
+
+
 async def wait_for_pong(notifications: asyncio.Queue, nonce: bytes,
                         timeout: float = 3.0) -> tuple[bool, str, int]:
     deadline = time.time() + timeout
@@ -1155,6 +1190,9 @@ async def run(args) -> int:
                         log(f"!! MTU={mtu} 太小,无法发送 suite-2 分片")
                         return 6
 
+                    if args.handshake_fault:
+                        await send_handshake_fault(client, V3_SUITE)
+
                     await send_plain_handshake(client, HANDSHAKE_TYPE_CLIENT_IDENTITY,
                                                client_package, max_frag)
                     kem_pub = await collect_board_message(
@@ -1245,6 +1283,8 @@ async def run(args) -> int:
                         k0 = derive_hkdf(shared, salt, V2_KEX_INFO)
                         log("K0 派生完成")
                         kem_pub, frag_size = await wait_for_kem_pub(client, notifications, k0)
+                        if args.handshake_fault:
+                            await send_handshake_fault(client, V2_SUITE, k0)
                         try:
                             public_key = mlkem.MLKEM768PublicKey.from_public_bytes(kem_pub)
                             ss_kem, kem_ct = public_key.encapsulate()  # (shared_secret, ciphertext)
@@ -1462,6 +1502,9 @@ def main() -> int:
     ap.add_argument("--handshake-partial", action="store_true",
                     help="只发一条握手消息的第 1 片,再保持连接 6.5s,"
                          "验证固件 5000ms 超时释放半包")
+    ap.add_argument("--handshake-fault", action="store_true",
+                    help="AUTH 后注入 合法frag0→431B frag1→合法frag1,验证固件"
+                         "拒绝超大分片时丢弃整条消息,之后握手仍能完成")
     ap.add_argument("--verify-only", action="store_true",
                     help="连上后只做 VERIFY/PONG 验证,不敲键盘、不发音量包;"
                          "可与其他测试参数组合")
