@@ -1,9 +1,11 @@
 // OS keychain access for device keys.
 //
-// Stores the per-device ECDH material (self/peer public keys, shared secret)
-// in the OS keychain: Windows Credential Manager, macOS Keychain, Linux
-// secret-service (GNOME Keyring/KWallet). Values arrive base64-encoded from
-// the frontend and are stored as-is.
+// Stores the per-device key material (public keys, shared secret, ML-DSA
+// identity seed, scheme markers) in the OS keychain: Windows Credential
+// Manager, macOS Keychain, Linux secret-service (GNOME Keyring/KWallet). The
+// frontend sends JSON-encoded values and keeps application data (Ducky
+// scripts and their index) in its encrypted IndexedDB instead — the keychain
+// is not a general-purpose KV store.
 //
 // If no secret-service is available (headless Linux), every call reports
 // unavailable=true via secret_available and the frontend falls back to its

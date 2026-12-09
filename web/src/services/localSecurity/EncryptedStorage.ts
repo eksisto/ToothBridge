@@ -19,6 +19,40 @@ import { isTauriHost } from '../transport';
 // via getKeyStoreMode().
 type KeyStoreMode = "keychain" | "encrypted-storage";
 
+// The OS keychain is not a general-purpose KV store: writes may prompt for
+// unlock and are slow. Only key material goes there; everything else (Ducky
+// scripts, their index) stays in the encrypted IndexedDB. The list is also
+// what keeps a buggy caller from silently storing an object through the
+// keychain path, which used to stringify it to "[object Object]".
+const KEYCHAIN_KEYS = new Set([
+    "SelfPublicKey",
+    "sharedSecret",
+    "PeerPublicKey",
+    "PqcIdentitySeed",
+    "BoardIdentity",
+    "IdentityScheme",
+    "LabelScheme",
+]);
+
+function isKeychainKey(key: string): boolean {
+    return KEYCHAIN_KEYS.has(key);
+}
+
+// Values written through the keychain are JSON so objects and arrays survive
+// the round trip. Strings written by older builds are read back as-is.
+function decodeKeychainValue(raw: string | null): unknown | null {
+    if (raw === null) return null;
+    const first = raw.trimStart()[0];
+    if (first === "{" || first === "[" || first === '"') {
+        try {
+            return JSON.parse(raw);
+        } catch {
+            return raw;
+        }
+    }
+    return raw;
+}
+
 let keyStoreMode: KeyStoreMode | null = null;
 let keyStoreModeResolved = false;
 
@@ -530,9 +564,12 @@ export function getSessionSalt(): Uint8Array | null {
  * Save encrypted base64 data to IndexedDB (or the OS keychain on desktop)
  */
 export async function saveBase64(clientID: string, key: string, value: unknown): Promise<boolean> {
-    if ((await resolveKeyStoreMode()) === "keychain") {
+    if ((await resolveKeyStoreMode()) === "keychain" && isKeychainKey(key)) {
         const { invoke } = await import("@tauri-apps/api/core");
-        await invoke("secret_set", { key: `${clientID}/${key}`, value: String(value) });
+        // JSON, not String(): an object used to be stored as
+        // "[object Object]" and the original value was unrecoverable.
+        const encoded = JSON.stringify(value) ?? "null";
+        await invoke("secret_set", { key: `${clientID}/${key}`, value: encoded });
         return true;
     }
     const encryptedValue = await encryptValue(value);
@@ -544,9 +581,9 @@ export async function saveBase64(clientID: string, key: string, value: unknown):
  * Uses the session key (derived at unlock time).
  */
 export async function loadBase64(clientID: string, key: string): Promise<unknown | null> {
-    if ((await resolveKeyStoreMode()) === "keychain") {
+    if ((await resolveKeyStoreMode()) === "keychain" && isKeychainKey(key)) {
         const { invoke } = await import("@tauri-apps/api/core");
-        return await invoke<string | null>("secret_get", { key: `${clientID}/${key}` });
+        return decodeKeychainValue(await invoke<string | null>("secret_get", { key: `${clientID}/${key}` }));
     }
     try {
         const storedValue = await Storage.loadBase64(clientID, key);
@@ -570,7 +607,7 @@ export async function loadBase64(clientID: string, key: string): Promise<unknown
  * Delete a specific key from a client's encrypted data in IndexedDB (or the OS keychain on desktop)
  */
 export async function deleteBase64(clientID: string, key: string): Promise<boolean> {
-    if ((await resolveKeyStoreMode()) === "keychain") {
+    if ((await resolveKeyStoreMode()) === "keychain" && isKeychainKey(key)) {
         const { invoke } = await import("@tauri-apps/api/core");
         return await invoke<boolean>("secret_delete", { key: `${clientID}/${key}` });
     }
@@ -587,6 +624,13 @@ export async function keyExists(clientID: string): Promise<boolean> {
         return selfKey !== null;
     }
     return Storage.keyExists(clientID);
+}
+
+/**
+ * Key material this build treats as keychain-resident.
+ */
+export function isKeychainBackedKey(key: string): boolean {
+    return isKeychainKey(key);
 }
 
 /**
