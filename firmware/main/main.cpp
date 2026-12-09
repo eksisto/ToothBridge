@@ -53,7 +53,13 @@ extern "C" void app_main() {
         toothpaste::enterPqcPairingMode(&sec);
     });
 
-    hwUIBegin(); // Start button polling task
+    // Button input is a core function. If the task cannot be started the device
+    // still runs, so say so out loud instead of leaving a dead BOOT key.
+    if (!hwUIBegin()) {
+        ESP_LOGE(TAG, "no hwUI task: BOOT key will not work");
+        led.blinkEnd();
+        led.set(Colors::Red);
+    }
 
     // Main loop: LED blink updates
     while (true) {

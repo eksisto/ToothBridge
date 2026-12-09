@@ -121,15 +121,46 @@ tools/test_storage.sh                      # 主机侧交叉验证
 
 ## 按钮交互
 
-BOOT 键（GPIO0）由 `hwUI` 组件轮询，回调在 `main.cpp` 注册：
+BOOT 键（GPIO0）由 `hwUI` 组件自己的 FreeRTOS 任务 `hwUITask` 每 10 ms 轮询一次状态机。任务在 `hwUIBegin()` 里创建，回调在 `main.cpp` 注册：
 
 | 操作 | 行为 |
 |---|---|
-| 单击 | 仅在 PAIRING 状态下有效：经 USB HID 重发一次本机公钥（公钥打字输出可能不完整，这是补发手段） |
-| 长按 10 秒 | 进入配对模式。约 5 秒后，本机公钥（压缩格式 base64）被打进当前聚焦的文本框 |
+| 单击 | 仅在 PAIRING 状态下有效：经 USB HID 重发一次本机配对码（打字输出可能不完整，这是补发手段） |
+| 长按 10 秒 | 进入配对模式。约 5 秒后，suite-2 配对码（身份承诺）被打进当前聚焦的文本框 |
 | 双击 | `hwUI` 能识别该事件，当前无绑定 |
 
 长按时长等常量在 `hwUI/hwUI.cpp` 顶部。
+
+### hwUI 任务与内部 RAM 预算
+
+2026-12-09 之前，SuperMini 上长按 BOOT 没有反应。根因是 `xTaskCreate` 失败，按键任务从未被创建。本节记录实测数字、修复和遗留风险。
+
+**症状。** HEAD `0f5e80a` 的构建长按 BOOT 15 秒，LED 保持黄色（`UNPAIRED`），不进 `PAIRING`。BLE 日志只有 `Suite-2 label is not enrolled`，没有 `Entering pairing mode`。0.15.0 发布版同一操作正常。
+
+**根因。** `hwUIBegin()` 的 `xTaskCreate(hwUITask, "hwUI", 8192, nullptr, 5, nullptr)` 返回 `-1`（`errCOULD_NOT_ALLOCATE_REQUIRED_MEMORY`）。任务栈只从内部 RAM 分配，调用时最大连续块只有 7680 B，装不下 8192 B 栈加约 120 B TCB。任务不存在，`pinMode(GPIO0)` 也没有执行，按键没有任何代码在读。
+
+**内部 RAM 实测。** 仪器化构建，`MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT`：
+
+| 阶段 | `int_free` | `int_largest` |
+|---|---|---|
+| `app_main` 入口 | 165763 | 63488 |
+| `hidSetup()` 后 | 143483 | 63488 |
+| `bleSetup()` 后 | 16607 | 8704 |
+| `sec.init()` 后 | 14967 | 7680 |
+
+`hidSetup()` 这一行含 TinyUSB 和键盘任务的 13180 B。`mscSpikeInit()` 自己占 5580 B，其中 `bringUpVolume()` 一项 4872 B，加密自检 376 B，其余在 `StorageManager` 构造和 diskio 绑定时分配，部分在退出前已归还。`bleSetup()` 的 PQC 身份和 NimBLE 占 126876 B，是最大的一块。
+
+坏范围落在 `6a3dd80..0f5e80a` 的存储提交里。存储层的 5.6 KB 永久占用把预算压到刚好不够：创建任务时最大连续块 7680 B，比需要的约 8312 B 少 630 B。这不是某一行写错，是一道预算悬崖。`bleSetup()` 之后只剩 16607 B，任何一个几 KB 的新增占用都会踩到。0.15.0 没有存储层，同一位置够一块 8 KiB 栈。
+
+**修复。**
+
+- 任务栈改为 5120 B（`kHwUITaskStackBytes`）。实测峰值占用 2184 B，含回调与当时的诊断日志。
+- `hwUIBegin()` 返回 `bool` 并检查 `xTaskCreate` 返回值。失败时打错误日志，`main.cpp` 把 LED 常红，不再静默失败。
+- 删除主循环轮询的临时方案 `hwUIPoll`。
+
+**验收判据。** 不接 BLE 客户端，长按 BOOT 10 秒（`holdTime`），LED 黄变紫。2026-12-09 实测：`event=2` 在按下约 10 秒触发，`Entering pairing mode` 和 `Pairing commitment: …` 都出现，LED 变紫。
+
+**仍未解决。** 修复后内部 RAM 只剩约 9.5 KB，内部堆上任何新的 8 KiB 连续请求都会以同样方式失败。`CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_INTERNAL=y` 把 NimBLE 的分配锁在内部 RAM。要把预算松开，得改 `CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL`，并重新验证 BLE 配对与文件传输。
 
 ## LED 状态
 
@@ -139,7 +170,7 @@ LED 驱动是 `rgbRMT` 组件，状态由 `stateManager` 的回调着色，主�
 |---|---|---|
 | 橙 | NOT_CONNECTED | 广播中，等待连接 |
 | 黄（暗） | UNPAIRED | 已连接，对端未认证 |
-| 紫闪 1 s → 常紫 | PAIRING | 配对模式：闪紫约 5 s 后公钥经 USB 打出，常紫 = 等待对端公钥 |
+| 紫闪 1 s → 常紫 | PAIRING | 配对模式：闪紫约 5 s 后配对码经 USB 打出，常紫 = 等待对端身份 |
 | 青（暗） | READY | 认证完成，可接收加密数据 |
 | 红闪 0.5 s | DISCONNECTED | 对端断开（异常断开自动重新广播） |
 | 蓝闪 0.5 s | DROP | 包被丢弃：长度不足 / 队列满 / 解密失败——排障时最有用的信号 |

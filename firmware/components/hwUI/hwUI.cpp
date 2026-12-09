@@ -101,8 +101,23 @@ static void dispatchEvent(int rawEvent) {
     }
 }
 
-void hwUIBegin() {
-    xTaskCreate(hwUITask, "hwUI", 8192, nullptr, 5, nullptr);
+// 5120, not 8192: by the time app_main gets here the largest free internal
+// block is ~7.5 KiB, because NimBLE and PQC identity take ~127 KiB and the
+// storage bring-up takes another ~5.5 KiB. xTaskCreate only fails, it never
+// makes room, so an 8 KiB request leaves the device without a button.
+// Measured peak in this task, callbacks included: ~2.2 KiB. See
+// docs/FIRMWARE.md "hwUI 任务与内部 RAM 预算".
+static constexpr uint32_t kHwUITaskStackBytes = 5120;
+
+bool hwUIBegin() {
+    const BaseType_t rc = xTaskCreate(hwUITask, "hwUI", kHwUITaskStackBytes,
+                                      nullptr, 5, nullptr);
+    if (rc != pdPASS) {
+        ESP_LOGE(TAG, "hwUI task not created (rc=%d): %u bytes of internal RAM unavailable",
+                 (int)rc, (unsigned)kHwUITaskStackBytes);
+        return false;
+    }
+    return true;
 }
 
 void hwUITask(void* arg) {

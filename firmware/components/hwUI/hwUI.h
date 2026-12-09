@@ -18,6 +18,8 @@ using ButtonCallback = std::function<void()>;
 void registerButtonCallback(ButtonEvent event, ButtonCallback cb);
 
 // Starts the hwUI FreeRTOS task. Call after registering all callbacks.
-void hwUIBegin();
+// Returns false when the task could not be created, which happens when the
+// internal heap has no free block large enough for the stack plus TCB.
+bool hwUIBegin();
 
 void hwUITask(void* arg);
