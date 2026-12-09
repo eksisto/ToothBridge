@@ -739,10 +739,16 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
     case toothpaste_EncryptedData_fileAbortPacket_tag:
     {
       auto& fa = decrypted.packetData.fileAbortPacket;
-      mscSpikeAbortTransfer(fa.transferId);
+      // Only report an abort for a transfer that was actually cancelled. A
+      // late ABORT (client timeout fired after the store already finished, or
+      // a batch of leftover chunks from the previous transfer) must not turn a
+      // success into "aborted": the file is on the volume either way.
+      const bool cancelled = mscSpikeAbortTransfer(fa.transferId);
+      // The ACK counters are unrelated to whether anything was cancelled.
       s_fileAckCount = 0;
       s_fileExpected = 0;
-      sendFileError(fa.transferId, 0x10, "aborted");
+      sendFileError(fa.transferId, cancelled ? 0x10 : 0x11,
+                    cancelled ? "aborted" : "no active transfer");
       break;
     }
 

@@ -58,6 +58,11 @@ import type { Transport, DiscoveredDevice } from "../services/transport";
 import { toBinary, fromBinary } from "@bufbuild/protobuf";
 import { getErrorMessage } from "../lib/utils";
 import { truncateUtf8, utf8Prefix } from "../lib/utf8";
+import {
+    ACK_TIMEOUT_MS,
+    BEGIN_TIMEOUT_MS,
+    storeTimeoutMs,
+} from "../services/fileTransfer/timeouts";
 
 import * as ToothPacketPB from '../services/packetService/toothpacket/toothpacket_pb.js';
 import type { DataPacket, EncryptedData } from '../services/packetService/toothpacket/toothpacket_pb.js';
@@ -528,7 +533,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     },
                 };
                 fileBeginWaiter.current = waiter;
-                timer = setTimeout(() => waiter.reject(new Error("File begin timeout")), 5000);
+                timer = setTimeout(() => waiter.reject(new Error("File begin timeout")), BEGIN_TIMEOUT_MS);
             });
 
         const waitForDone = () =>
@@ -550,7 +555,12 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     },
                 };
                 fileDoneWaiter.current = waiter;
-                timer = setTimeout(() => waiter.reject(new Error("File store timeout")), 30000);
+                // The firmware stages in PSRAM and writes the whole file on
+                // END, so this budget scales with the file (timeouts.ts).
+                timer = setTimeout(
+                    () => waiter.reject(new Error("File store timeout")),
+                    storeTimeoutMs(buffer.length)
+                );
             });
 
         setFileTransferActive(true);
@@ -590,7 +600,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
                 // Firmware ACKs every 8 chunks (or on the final chunk). Waiting
                 // here keeps its 32-slot packet queue from overflowing.
-                await waitForAck(endOffset, 5000);
+                await waitForAck(endOffset, ACK_TIMEOUT_MS);
                 onProgress?.({ sent, total: buffer.length, phase: "sending" });
             }
 

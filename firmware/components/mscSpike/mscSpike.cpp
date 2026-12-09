@@ -638,12 +638,13 @@ bool mscSpikeEndTransfer(uint32_t id, char* err, size_t errlen)
   return ok;
 }
 
-void mscSpikeAbortTransfer(uint32_t id)
+bool mscSpikeAbortTransfer(uint32_t id)
 {
-  if (!s_xfer_active || id != s_xfer_id) return;
+  if (!s_xfer_active || id != s_xfer_id) return false;
   mbedtls_sha256_free(&s_sha);
   resetTransfer();
   ESP_LOGW(TAG, "transfer id=%lu aborted", (unsigned long)id);
+  return true;
 }
 
 // Runs on the NimBLE host task while the packet task may be mid-chunk, so
@@ -907,7 +908,7 @@ bool mscSpikeEndTransfer(uint32_t, char* err, size_t errlen)
   return false;
 }
 
-void mscSpikeAbortTransfer(uint32_t) {}
+bool mscSpikeAbortTransfer(uint32_t) { return false; }
 
 void mscSpikeAbortActive() {}
 

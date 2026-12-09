@@ -39,7 +39,10 @@ bool mscSpikeWriteChunk(uint32_t id, uint32_t offset, const uint8_t* data,
 // This blocks for a few seconds (flash write + re-enumeration).
 bool mscSpikeEndTransfer(uint32_t id, char* err, size_t errlen);
 
-void mscSpikeAbortTransfer(uint32_t id);
+// Cancel the active transfer. Returns false when no transfer with this id is
+// active — the caller then knows the file was already stored or never started,
+// and must not report a cancellation it did not perform.
+bool mscSpikeAbortTransfer(uint32_t id);
 
 // Abort whatever transfer is active, no id needed. Used on BLE disconnect:
 // the sending client is gone, so a half-received transfer can never complete.
