@@ -40,6 +40,13 @@ constexpr size_t kMaxFragmentPayload = 430;
 constexpr size_t kPreferredFragmentPayload = 420;
 constexpr size_t kMinFragmentPayload = 50;
 
+// The fragment-copy buffer in ble_taskexec.cpp is sized from this constant;
+// keep it above every message the suite-2 flow can legitimately produce.
+static_assert(kV3MaxMessageBytes >= kSigLen, "copy buffer must fit a signature");
+static_assert(kV3MaxMessageBytes >= kV3IdentityHeaderBytes + kIdPkLen,
+              "copy buffer must fit an identity package");
+static_assert(kV3MaxMessageBytes >= kKemCtLen, "copy buffer must fit a KEM ciphertext");
+
 V3State s_state = V3State::kIdle;
 bool s_pairing = false;
 char s_authLabel[kPairingLabelHexLen + 1];

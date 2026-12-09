@@ -429,8 +429,20 @@ static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* sessi
     // Copy the message out before releasing the reassembly lock: v3HandleMessage
     // notifies the response characteristic (KEM_PUB/BOARD_SIG) and can block
     // for a few hundred milliseconds. Keep the lock out of that path.
-    static uint8_t s_v3Message[toothpaste::HandshakeReassembler::kMaxMessageBytes];
+    //
+    // The copy is bounded by the largest legitimate suite-2 message (3309 B
+    // signature); the transport itself accepts up to 8192 B, so an oversized
+    // message is rejected here instead of overflowing the buffer.
+    static uint8_t s_v3Message[toothpaste::kV3MaxMessageBytes];
     const size_t messageLen = s_handshake.messageSize();
+    if (messageLen > sizeof(s_v3Message)) {
+      ESP_LOGE(TAG, "Suite-2 message %u B exceeds %u B copy buffer, dropped",
+               (unsigned)messageLen, (unsigned)sizeof(s_v3Message));
+      s_handshake.reset();
+      unlockHandshake();
+      stateManager->setState(DROP);
+      return;
+    }
     memcpy(s_v3Message, s_handshake.messageData(), messageLen);
     s_handshake.reset();
     unlockHandshake();

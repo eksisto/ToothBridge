@@ -36,6 +36,13 @@ enum class V3State : uint8_t {
     kFailed,         // suite-2 handshake failed; data is refused
 };
 
+// Largest suite-2 handshake message carried over the fragment transport.
+// BOARD_SIG / CLIENT_SIG are ML-DSA-65 signatures (3309 B); the identity
+// package is 12 + 1952 B and the KEM halves are 1568 B each. 3328 leaves
+// 19 B headroom and replaces the 8192 B transport maximum, which suite 2
+// never needs.
+constexpr size_t kV3MaxMessageBytes = 3328;
+
 bool v3Supported();
 V3State v3State();
 bool v3Active();
