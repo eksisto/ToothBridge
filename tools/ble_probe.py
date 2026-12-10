@@ -48,6 +48,10 @@ HKDF 会话密钥派生 → AES-256-GCM 解密 → USB HID 键盘/消费控制�
     # 固件必须全部拒绝、不得产生 HID 输出。只在 --verify-only 下有效。
     python3 tools/ble_probe.py --verify-only --test-data-gate
 
+    # 开机窗口(PH-01):连上后不发 AUTH,直接用全 0 密钥封一个键盘包。
+    # 固件必须在解密之前丢弃(`DATA dropped: no session key ...`)
+    python3 tools/ble_probe.py --all-zero-key
+
     # v2 混合握手(旧固件路径):AUTH 声明 suite 1,收到 KEM_PUB 后回 KEM_CT,
     # VERIFY 带 transcript hash。--v1 强制旧路径,--v2 要求 v2。
     python3 tools/ble_probe.py --verify-only
@@ -651,6 +655,26 @@ async def send_handshake_fault(client, suite: int, k0: bytes | None = None) -> N
         await asyncio.sleep(0.05)
 
 
+async def send_zero_key_packets(client) -> None:
+    """未认证连接上发一条全 0 密钥的 DATA_PACKET,验证数据门禁(PH-01)。
+
+    这是「开机窗口」那条判据的可执行形式:不配对、不发 AUTH,直接用固件
+    在会话建立前持有的全 0 aesKey 封装一个键盘包。正确行为是固件在解密之前
+    就丢弃(`DATA dropped: no session key on this connection`),既不解密也
+    不产生 HID 动作——所以这里判据是"没有任何响应",HID 由人工确认。
+
+    旧固件会用全 0 密钥成功解出明文并真的打字,这是 P0 漏洞本身。
+    """
+    inner = keyboard_inner("GATE-ZERO-KEY")
+    iv = os.urandom(12)
+    ct_tag = AESGCM(b"\x00" * 32).encrypt(iv, inner, None)
+    pkt = build_encrypted_packet(iv, ct_tag[:-16], ct_tag[-16:])
+    await client.write_gatt_char(TX_CHAR, pkt, response=False)
+    log("==> 已发全 0 密钥 DATA_PACKET(未认证连接);固件应打 "
+        "'DATA dropped: no session key on this connection',且目标机不该出现 "
+        "'GATE-ZERO-KEY'")
+
+
 async def send_gate_faults(client, aes_key: bytes, suite: int) -> None:
     """发送固件必须拒绝的数据包,验证 PROTOCOL.md「数据门禁」的两条规则。
 
@@ -659,20 +683,12 @@ async def send_gate_faults(client, aes_key: bytes, suite: int) -> None:
       2. num_frames=21、frames 20 条         -> `MOUSE rejected`
       3. v2/suite 2 会话里发 cryptoSuite=0   -> `downgrade attempt`
 
-    "没有会话密钥"那条门禁无法在已认证的连接上模拟,由主机测试
-    tools/test_packet_gate.sh 覆盖。
+    "没有会话密钥"那条门禁在已认证的连接上无法模拟:用 --all-zero-key
+    在发 AUTH 之前单独跑,主机侧矩阵仍由 tools/test_packet_gate.sh 覆盖。
     """
-    def mouse_inner(num_frames: int, frames: int) -> bytes:
-        # EncryptedData{packetType=MOUSE(2), mousePacket=field 4};
-        # MousePacket{num_frames=field 1, frames=field 2}; Frame{x=1, y=2}
-        mp = _vi(1, num_frames)
-        for _ in range(frames):
-            mp += _ld(2, _vi(1, 0) + _vi(2, 0))
-        return _vi(1, 2) + _ld(4, mp)
-
     cases = [
-        (mouse_inner(1000, 1), "num_frames=1000 frames=1", suite),
-        (mouse_inner(21, 20), "num_frames=21 frames=20", suite),
+        (mouse_gate_inner(1000, 1), "num_frames=1000 frames=1", suite),
+        (mouse_gate_inner(21, 20), "num_frames=21 frames=20", suite),
     ]
     if suite == 0:
         log("(v1 会话跳过套件降级包:suite 0 在 v1 里是合法的,发了会真打字)")
@@ -860,6 +876,15 @@ def transport_selftest() -> int:
     check(r.push(t, i, c, d, now_ms=1)[0] == "error", "out-of-order fragment rejected")
     check(not r.active, "out-of-order releases state")
 
+    # --test-data-gate 的鼠标包必须用 varint wiretype:写错都会被 nanopb 在
+    # 解码阶段拒包,门禁就测不到 num_frames 的边界。测的是出货路径用的那个
+    # 构造函数本身,而不是再抄一份编码逻辑。
+    gate = mouse_gate_inner(1000, 1)
+    check(gate[:2] == b"\x08\x02", "gate packet carries EncryptedData.packetType=MOUSE")
+    check(gate[4:7] == b"\x08\xe8\x07",
+          "MousePacket.num_frames is a varint field (wiretype 0)")
+    check(gate[7] == 0x12, "MousePacket.frames is length-delimited (wiretype 2)")
+
     # 超时释放;边界值仍有效
     t, i, c, d = parse_handshake_packet(fragments[0])
     r.push(t, i, c, d, now_ms=1000)
@@ -934,6 +959,18 @@ def transport_selftest() -> int:
 def keyboard_inner(message: str) -> bytes:
     kb = _ld(1, message.encode()) + _vi(2, len(message))
     return _vi(1, 0) + _ld(2, kb)     # packetType=KEYBOARD_STRING + oneof field 2
+
+def mouse_gate_inner(num_frames: int, frames: int) -> bytes:
+    """门禁用鼠标包:EncryptedData{packetType=MOUSE(2), mousePacket=field 4}。
+
+    num_frames 是 uint32(field 1,wiretype 0),frames 是 repeated Frame
+    (field 2,wiretype 2)。wiretype 写错会被 nanopb 在解码阶段整包拒绝,
+    固件根本走不到 num_frames 的门禁,所以两条路径共用这一个构造函数。
+    """
+    mp = _vi(1, num_frames)
+    for _ in range(frames):
+        mp += _ld(2, _vi(1, 0) + _vi(2, 0))   # Frame{x=1, y=2}
+    return _vi(1, 2) + _ld(4, mp)             # packetType=MOUSE + oneof field 4
 
 def consumer_inner(code: int) -> bytes:
     cc = _ld(1, _varint(code)) + _vi(2, 1)
@@ -1112,6 +1149,15 @@ async def run(args) -> int:
                 await client.start_notify(RESP_CHAR, on_notify)
                 mtu = await negotiated_mtu(client)
                 log(f"已连接并订阅通知(ATT MTU={mtu})")
+
+                # PH-01 开机窗口:必须在发 AUTH 之前跑,否则会话里已经有密钥。
+                if args.all_zero_key:
+                    await send_zero_key_packets(client)
+                    await asyncio.sleep(2)
+                    log("=== 完成:请检查固件 UART 日志有 "
+                        "'DATA dropped: no session key on this connection',"
+                        "且目标机没有出现 GATE-ZERO-KEY ===")
+                    return 0
 
                 # ---- suite 2 探测:先读只读身份分片 ----
                 board_package = await read_board_identity(client)
@@ -1556,6 +1602,10 @@ def main() -> int:
                     help="只跑本地握手分片/重组自检,不连接板子")
     ap.add_argument("--test-unsupported-suite", action="store_true",
                     help="发送 cryptoSuite=3 的数据包,验证固件回 UNSUPPORTED_SUITE")
+    ap.add_argument("--all-zero-key", action="store_true",
+                    help="连上后不发 AUTH,直接发一条用全 0 密钥封装的键盘包,"
+                         "验证固件在建立会话前丢弃数据包(PH-01 开机窗口);"
+                         "判据在固件 UART 日志,且目标机不该出现 GATE-ZERO-KEY")
     ap.add_argument("--test-data-gate", action="store_true",
                     help="发送 num_frames>frames_count 的鼠标包与套件降级包,验证"
                          "固件拒绝且不产生 HID 动作;判据在固件 UART 日志")
@@ -1578,6 +1628,14 @@ def main() -> int:
     args = ap.parse_args()
     if args.v1 and args.v2:
         ap.error("--v1 and --v2 are mutually exclusive")
+    if args.all_zero_key and any((
+            args.re_pair, args.pubkey_file, args.handshake_fault,
+            args.handshake_dummy, args.handshake_partial,
+            args.test_data_gate, args.test_unsupported_suite, args.verify_only,
+            args.v1, args.v2,
+    )):
+        ap.error("--all-zero-key runs on an unauthenticated connection: it cannot be "
+                 "combined with another handshake or data-gate test")
     if args.selftest:
         return transport_selftest()
     try:
