@@ -3,7 +3,7 @@
 // only scans, connects, forwards notifications as Tauri events and writes
 // bytes without response.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
@@ -54,6 +54,13 @@ struct BleState {
     adapter: Adapter,
     peripheral: Option<Peripheral>,
     characteristics: HashMap<Uuid, Characteristic>,
+    // Characteristics with an active StartNotify on this link. btleplug's
+    // BlueZ session keeps notify handles keyed by characteristic: calling
+    // start_notify again after a reconnect registers a second handler, so
+    // every value is delivered twice and the receiver mistakes the duplicate
+    // last fragment for an out-of-order one. Keep the set so subscribe() is
+    // idempotent and close_session() can stop them explicitly.
+    subscribed: HashSet<Uuid>,
     // Notification forwarder and link watcher for this session. They are
     // aborted before a new connect() and on disconnect(); without this every
     // reconnect left one more forwarder emitting the same notification.
@@ -81,6 +88,11 @@ async fn close_session() {
         task.abort();
     }
     if let Some(peripheral) = old.peripheral.as_ref() {
+        for uuid in old.subscribed.iter() {
+            if let Some(ch) = old.characteristics.get(uuid) {
+                let _ = peripheral.unsubscribe(ch).await;
+            }
+        }
         let _ = peripheral.disconnect().await;
     }
 }
@@ -318,6 +330,7 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
         adapter,
         peripheral: Some(peripheral),
         characteristics,
+        subscribed: HashSet::new(),
         tasks,
     });
 
@@ -345,22 +358,31 @@ async fn characteristic(uuid_str: String) -> Result<Characteristic, String> {
 #[tauri::command]
 pub async fn ble_subscribe(characteristic_uuid: String) -> Result<(), String> {
     let ch = characteristic(characteristic_uuid.clone()).await?;
-    let guard = state().lock().await;
-    let peripheral = guard
-        .as_ref()
-        .and_then(|s| s.peripheral.as_ref())
-        .ok_or("not connected")?;
+    let uuid = ch.uuid;
+    let mut guard = state().lock().await;
+    let state = guard.as_mut().ok_or("not connected")?;
+    if state.subscribed.contains(&uuid) {
+        return Ok(());
+    }
+    let peripheral = state.peripheral.as_ref().ok_or("not connected")?;
     peripheral
         .subscribe(&ch)
         .await
-        .map_err(|e| format!("subscribing to {characteristic_uuid} failed: {e}"))
+        .map_err(|e| format!("subscribing to {characteristic_uuid} failed: {e}"))?;
+    state.subscribed.insert(uuid);
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn ble_unsubscribe(characteristic_uuid: String) -> Result<(), String> {
     let ch = characteristic(characteristic_uuid.clone()).await?;
-    let guard = state().lock().await;
-    let Some(peripheral) = guard.as_ref().and_then(|s| s.peripheral.as_ref()) else {
+    let uuid = ch.uuid;
+    let mut guard = state().lock().await;
+    let Some(state) = guard.as_mut() else {
+        return Ok(());
+    };
+    state.subscribed.remove(&uuid);
+    let Some(peripheral) = state.peripheral.as_ref() else {
         return Ok(());
     };
     peripheral
