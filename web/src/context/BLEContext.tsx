@@ -24,7 +24,7 @@ import {
     createFileClearRequest,
 } from "../services/packetService/packetFunctions";
 import { PacketQueue } from "../services/packetService/PacketQueue";
-import { CAPS, HandshakeReassembler, HANDSHAKE_TYPE, hasCapability } from "../services/packetService/handshake";
+import { CAPS, HandshakeReassembler, HANDSHAKE_TYPE, hasCapability, writeHandshakeFragment } from "../services/packetService/handshake";
 import {
     chooseHandshake,
     classifyPairingLabel,
@@ -847,7 +847,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             // the negotiated MTU, and the client has no MTU API on the web.
             const fragmentSize = Math.min(430, Math.max(1, v2KemPubFragmentSizeRef.current || 420));
             for await (const packet of createV2KemCtPackets(cipherText, fragmentSize)) {
-                await tp.write(PACKET_CHARACTERISTIC_UUID, toBinary(ToothPacketPB.DataPacketSchema, packet));
+                await writeHandshakeFragment(tp, PACKET_CHARACTERISTIC_UUID,
+                    toBinary(ToothPacketPB.DataPacketSchema, packet));
             }
             const transcriptHash = await finishV2Handshake(kemPub, cipherText, sharedSecret, salt);
             v2StateRef.current = "waiting-pong";
@@ -998,7 +999,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             const clientPackage = await loadPqcIdentity(deviceObj.macAddress);
             for await (const packet of createPlaintextHandshakePackets(
                 V3_HANDSHAKE_TYPE.CLIENT_IDENTITY, clientPackage, fragmentBytes)) {
-                await tp.write(PACKET_CHARACTERISTIC_UUID, toBinary(ToothPacketPB.DataPacketSchema, packet));
+                await writeHandshakeFragment(tp, PACKET_CHARACTERISTIC_UUID,
+                    toBinary(ToothPacketPB.DataPacketSchema, packet));
             }
         } catch (error) {
             if (isMtuWriteRejection(error)) {
@@ -1031,11 +1033,13 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             const fragmentSize = Math.min(clientFragment, boardFragment);
             for await (const packet of createPlaintextHandshakePackets(
                 V3_HANDSHAKE_TYPE.KEM_CT, kemCt, fragmentSize)) {
-                await tp.write(PACKET_CHARACTERISTIC_UUID, toBinary(ToothPacketPB.DataPacketSchema, packet));
+                await writeHandshakeFragment(tp, PACKET_CHARACTERISTIC_UUID,
+                    toBinary(ToothPacketPB.DataPacketSchema, packet));
             }
             for await (const packet of createPlaintextHandshakePackets(
                 V3_HANDSHAKE_TYPE.CLIENT_SIG, clientSig, fragmentSize)) {
-                await tp.write(PACKET_CHARACTERISTIC_UUID, toBinary(ToothPacketPB.DataPacketSchema, packet));
+                await writeHandshakeFragment(tp, PACKET_CHARACTERISTIC_UUID,
+                    toBinary(ToothPacketPB.DataPacketSchema, packet));
             }
             v3StateRef.current = "waiting-pong";
             clearV3Timer();

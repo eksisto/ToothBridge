@@ -265,3 +265,39 @@ export class HandshakeReassembler {
         return message;
     }
 }
+
+/** Gap inserted between handshake fragments when the transport cannot ACK. */
+export const HANDSHAKE_FRAGMENT_GAP_MS = 8;
+
+/**
+ * Write one handshake fragment and, when the host supports it, wait for the
+ * ATT acknowledgement.
+ *
+ * A handshake message is spread over up to 32 writes and the firmware drops the
+ * whole reassembly on the first gap (`handshake_reassembly.cpp`: a fragment
+ * whose index is not `nextFragIndex_` resets the message). Plain
+ * write-without-response bursts therefore lose tail fragments on a busy link —
+ * measured as `Suite-2 fragment rejected type=3 frag=16/19` on the board and a
+ * pairing that never completes on the desktop, where btleplug reports no MTU
+ * and messages fragment into 104 B pieces.
+ *
+ * Hosts without `writeWithResponse` (or on a link where the peripheral declares
+ * the characteristic without write-response support) get an inter-fragment
+ * delay instead, which is enough to keep the controller queue from overflowing.
+ */
+export async function writeHandshakeFragment(
+    transport: {
+        write(uuid: string, data: Uint8Array): Promise<void>;
+        writeWithResponse?(uuid: string, data: Uint8Array): Promise<void>;
+    },
+    characteristicUUID: string,
+    bytes: Uint8Array,
+    sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+): Promise<void> {
+    if (transport.writeWithResponse) {
+        await transport.writeWithResponse(characteristicUUID, bytes);
+        return;
+    }
+    await transport.write(characteristicUUID, bytes);
+    await sleep(HANDSHAKE_FRAGMENT_GAP_MS);
+}

@@ -330,18 +330,37 @@ pub async fn ble_read(characteristic_uuid: String) -> Result<Vec<u8>, String> {
 }
 
 #[tauri::command]
-pub async fn ble_write(characteristic_uuid: String, data: Vec<u8>) -> Result<(), String> {
+pub async fn ble_write(
+    characteristic_uuid: String,
+    data: Vec<u8>,
+    with_response: Option<bool>,
+) -> Result<(), String> {
     let ch = characteristic(characteristic_uuid.clone()).await?;
     let guard = state().lock().await;
     let peripheral = guard
         .as_ref()
         .and_then(|s| s.peripheral.as_ref())
         .ok_or("not connected")?;
-    // Write-without-response matches the firmware's packet characteristic.
+    // Data and file-transfer traffic uses write-without-response: the firmware's
+    // packet characteristic is declared that way, and one round trip per packet
+    // would cap file transfer at the connection interval.
+    //
+    // Handshake fragments ask for `with_response` instead. btleplug 0.11 does not
+    // expose the ATT MTU, so the frontend has to fragment suite-2 messages into
+    // 104 B pieces (19 per identity, 32 for the signature) and a burst of
+    // without-response writes drops tail fragments on a busy link. A gap in that
+    // message makes the firmware discard the whole reassembly, which showed up as
+    // flaky pairing that could never complete.
+    //
     // Do not print the payload here: file transfer writes hundreds of packets
     // per second and hex-dumping each one is a measurable throughput cost.
+    let write_type = if with_response.unwrap_or(false) {
+        WriteType::WithResponse
+    } else {
+        WriteType::WithoutResponse
+    };
     peripheral
-        .write(&ch, &data, WriteType::WithoutResponse)
+        .write(&ch, &data, write_type)
         .await
         .map_err(|e| format!("write to {characteristic_uuid} failed: {e}"))
 }

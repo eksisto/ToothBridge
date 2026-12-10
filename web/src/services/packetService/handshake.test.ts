@@ -3,6 +3,7 @@ import { fromBinary, toBinary } from "@bufbuild/protobuf";
 
 import {
     CAPS,
+    HANDSHAKE_FRAGMENT_GAP_MS,
     HANDSHAKE_TRANSPORT,
     HANDSHAKE_TYPE,
     HandshakeReassembler,
@@ -13,6 +14,7 @@ import {
     maxHandshakeFragmentBytes,
     supportsCryptoSuite,
     supportsHandshakeFragmentation,
+    writeHandshakeFragment,
     supportsHybridHandshake,
 } from "./handshake";
 import * as ToothPacketPB from "./toothpacket/toothpacket_pb.js";
@@ -252,5 +254,34 @@ describe("HandshakeReassembler", () => {
         expect(r.push(first[0], 0).status).toBe("need-more");
         const second = fragmentHandshakeMessage(2, pattern(100), 420);
         expect(r.push(second[0], 10).status).toBe("complete");
+    });
+});
+
+describe("writeHandshakeFragment", () => {
+    const uuid = "char-uuid";
+    const bytes = new Uint8Array([1, 2, 3]);
+
+    it("uses the ATT-acknowledged write when the transport offers it", async () => {
+        const calls: string[] = [];
+        const transport = {
+            write: async () => { calls.push("without-response"); },
+            writeWithResponse: async () => { calls.push("with-response"); },
+        };
+        const sleeps: number[] = [];
+        await writeHandshakeFragment(transport, uuid, bytes, async (ms) => { sleeps.push(ms); });
+        // No extra delay: the ACK already paces the next fragment.
+        expect(calls).toEqual(["with-response"]);
+        expect(sleeps).toEqual([]);
+    });
+
+    it("falls back to write-without-response plus a gap", async () => {
+        const calls: string[] = [];
+        const transport = {
+            write: async () => { calls.push("without-response"); },
+        };
+        const sleeps: number[] = [];
+        await writeHandshakeFragment(transport, uuid, bytes, async (ms) => { sleeps.push(ms); });
+        expect(calls).toEqual(["without-response"]);
+        expect(sleeps).toEqual([HANDSHAKE_FRAGMENT_GAP_MS]);
     });
 });

@@ -183,6 +183,15 @@ export class WebTransport implements Transport {
         await char.writeValueWithoutResponse(copy);
     }
 
+    // Handshake fragments: one message spans up to 32 writes, so each one must
+    // be acknowledged before the next. Web Bluetooth exposes this directly.
+    async writeWithResponse(characteristicUUID: string, data: Uint8Array): Promise<void> {
+        const char = await this.getChar(characteristicUUID);
+        const copy = new Uint8Array(data.byteLength);
+        copy.set(data);
+        await char.writeValueWithResponse(copy);
+    }
+
     onDisconnected(cb: () => void): void {
         this.disconnectCb = cb;
     }

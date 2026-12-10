@@ -60,6 +60,13 @@ export interface Transport {
     // several writes in flight; the promise resolves once the write completed.
     write(characteristicUUID: string, data: Uint8Array): Promise<void>;
 
+    // Write-with-response (ATT-level acknowledgement) to a characteristic.
+    // Handshake fragments use this: they are a single message spread over up to
+    // 32 writes, and a single dropped fragment makes the board discard the whole
+    // reassembly. Hosts that cannot request it may omit the method; callers then
+    // fall back to write() plus an inter-fragment delay.
+    writeWithResponse?(characteristicUUID: string, data: Uint8Array): Promise<void>;
+
     // Register a callback fired exactly once when the link drops unexpectedly.
     onDisconnected(cb: () => void): void;
 

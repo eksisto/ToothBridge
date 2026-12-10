@@ -85,6 +85,18 @@ export class TauriTransport implements Transport {
     }
 
     async write(characteristicUUID: string, data: Uint8Array): Promise<void> {
+        await this.enqueueWrite(characteristicUUID, data, false);
+    }
+
+    async writeWithResponse(characteristicUUID: string, data: Uint8Array): Promise<void> {
+        await this.enqueueWrite(characteristicUUID, data, true);
+    }
+
+    private async enqueueWrite(
+        characteristicUUID: string,
+        data: Uint8Array,
+        withResponse: boolean
+    ): Promise<void> {
         if (this.inFlight >= WRITE_WINDOW) {
             await new Promise<void>((resolve) => this.writeQueue.push(resolve));
         }
@@ -92,7 +104,11 @@ export class TauriTransport implements Transport {
         try {
             // Serialize as plain array: Tauri IPC JSON-serializes; a plain
             // number[] survives the boundary unambiguouslly
-            await invoke("ble_write", { characteristicUuid: characteristicUUID, data: Array.from(data) });
+            await invoke("ble_write", {
+                characteristicUuid: characteristicUUID,
+                data: Array.from(data),
+                withResponse,
+            });
         } finally {
             this.inFlight--;
             this.writeQueue.shift()?.();
