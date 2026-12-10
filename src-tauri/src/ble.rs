@@ -19,6 +19,7 @@ use tokio::sync::Mutex;
 use uuid::{uuid, Uuid};
 
 // GATT identifiers shared with the frontend (docs/PROTOCOL.md)
+const SERVICE_UUID: Uuid = uuid!("19b10000-e8f2-537e-4f6c-d104768a1214");
 const MAC_CHARACTERISTIC_UUID: Uuid = uuid!("19b10002-e8f2-537e-4f6c-d104768a1214");
 
 // ATT MTU we want the controller to negotiate. btleplug requests the
@@ -82,6 +83,54 @@ async fn close_session() {
     if let Some(peripheral) = old.peripheral.as_ref() {
         let _ = peripheral.disconnect().await;
     }
+}
+
+/// Drop links that a previous process left behind.
+///
+/// BlueZ keeps a connection alive as long as the process that opened it is
+/// alive; when the desktop app is killed (crash, SIGKILL, debugger stop) the
+/// board still believes it has a central and stops advertising, so the next
+/// start sees no device and `ble_connect` times out. Only peripherals that
+/// advertise this app's service are touched: disconnecting a user's headset
+/// over a stale-handle guess would be worse than the bug.
+pub async fn cleanup_stale_sessions() {
+    let Ok(adapter) = adapter().await else { return };
+    let Ok(peripherals) = adapter.peripherals().await else { return };
+
+    // "Still cannot connect" reports are only actionable if the sweep says
+    // whether it saw the device at all. BlueZ keeps ServiceUUIDs for known
+    // devices, but a wiped cache or a rotated address is a miss by design.
+    let mut known = 0usize;
+    let mut ours = 0usize;
+    let mut closed = 0usize;
+    for p in peripherals {
+        known += 1;
+        let is_ours = match p.properties().await {
+            Ok(Some(props)) => props.services.contains(&SERVICE_UUID),
+            _ => false,
+        };
+        if !is_ours {
+            continue;
+        }
+        ours += 1;
+        match p.is_connected().await {
+            Ok(true) => {
+                let id = peripheral_id_string(&p);
+                match p.disconnect().await {
+                    Ok(()) => {
+                        closed += 1;
+                        eprintln!("[ble] disconnected stale link to {id}");
+                    }
+                    Err(error) => eprintln!("[ble] stale link to {id} could not be closed: {error}"),
+                }
+            }
+            Ok(false) => {}
+            Err(error) => eprintln!("[ble] link state of {} unavailable: {error}", peripheral_id_string(&p)),
+        }
+    }
+    println!(
+        "[ble] stale-link sweep: {known} known peripherals, {ours} advertise this service, {closed} disconnected"
+    );
 }
 
 fn peripheral_id_string(p: &Peripheral) -> String {
@@ -164,12 +213,17 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
         .find(|p| peripheral_id_string(p) == device_id)
         .ok_or_else(|| format!("device {device_id} not found; scan again"))?;
 
-    if !peripheral.is_connected().await.unwrap_or(false) {
-        peripheral
-            .connect()
-            .await
-            .map_err(|e| format!("connect failed: {e}"))?;
+    if peripheral.is_connected().await.unwrap_or(false) {
+        // A link left over from a killed process is still owned by BlueZ but
+        // useless to us; connect() on it would be a no-op and the board would
+        // keep refusing to advertise.
+        println!("[ble] closing an existing link to {} before connecting", device_id);
+        let _ = peripheral.disconnect().await;
     }
+    peripheral
+        .connect()
+        .await
+        .map_err(|e| format!("connect failed: {e}"))?;
     peripheral
         .discover_services()
         .await

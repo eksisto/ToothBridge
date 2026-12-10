@@ -54,6 +54,15 @@ fn open_external(url: String) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .setup(|_app| {
+            // A killed process leaves the BLE link open at the BlueZ level and
+            // the board stops advertising. Sweep those links once per start,
+            // in the background so the window is not blocked.
+            tauri::async_runtime::spawn(async {
+                ble::cleanup_stale_sessions().await;
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             debug_log,
             open_external,
