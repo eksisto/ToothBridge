@@ -28,6 +28,9 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
         && (status === ConnectionStatus.connected || status === ConnectionStatus.legacyPairing);
 
     const [isLoading, setisLoading] = useState(false);
+    // Enter can fire twice before React re-renders the disabled button; the ref
+    // is set synchronously so the second submit is a no-op.
+    const busyRef = useRef(false);
 
     function sleep(ms: number): Promise<void> {
         return new Promise(resolve => setTimeout(resolve, ms));
@@ -50,7 +53,7 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
 
     // Handle submit when user (or ToothBridge) presses Enter in the input field
     const handleSubmit = (event: KeyboardEvent<HTMLInputElement>) => {
-        if(keyInput.trim() === "")
+        if (busyRef.current || keyInput.trim() === "")
             return;
 
         if (event.key === 'Enter'){
@@ -63,6 +66,8 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
     // is its SHA-256 commitment; pre-batch-5 firmware falls back to the old
     // P-256 public-key paste.
     const computeSecret = async () => {
+        if (busyRef.current) return;
+        busyRef.current = true;
         try {
             setError(null);
             setisLoading(true);
@@ -84,10 +89,11 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
                 await sendUnencrypted(b64SelfPublic, V2_PROTOCOL.suite);
             }
             setAuthSent(true);
-            setisLoading(false);
 
         } catch (e: unknown) {
             setError('Error: ' + getErrorMessage(e));
+        } finally {
+            busyRef.current = false;
             setisLoading(false);
         }
     };

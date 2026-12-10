@@ -103,6 +103,9 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
 
   const esploaderRef = useRef<ESPLoader | null>(null);
   const transportRef = useRef<Transport | null>(null);
+  // Both write paths and connect are re-entrant from a double click or a held
+  // Enter key; `status` only updates after a render, so the guard is a ref.
+  const busyRef = useRef(false);
 
 
   useEffect(() => {
@@ -125,6 +128,8 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
 
   // Connect to ESP32
   const connect = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     try {
       setError(null);
       setStatus(UpdateStatus.REQUESTING_PORT);
@@ -153,13 +158,17 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
       setStatus(`${UpdateStatus.CONNECTED} to ${chip}`);
       setConnected(true);
     } catch (err: unknown) {
-      console.error(err);
+      console.error(getErrorMessage(err));
       setStatus(`${UpdateStatus.ERROR}: ${getErrorMessage(err)}`);
+    } finally {
+      busyRef.current = false;
     }
   };
 
   // Flash firmware from URL
   const flashFirmware = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     try {
       if (!esploaderRef.current) throw new Error("Device not connected");
       if (!selectedBoard) throw new Error("Select a board first");
@@ -205,8 +214,10 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
       setStatus(UpdateStatus.COMPLETE);
       setProgress(100);
     } catch (err: unknown) {
-      console.log(err);
+      console.log(getErrorMessage(err));
       setStatus(`${UpdateStatus.ERROR}: ${getErrorMessage(err)}`);
+    } finally {
+      busyRef.current = false;
     }
   };
 
@@ -271,6 +282,8 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
   // Writes the picked file. There is no signature to check here: the user chose
   // this file, so the app only guards against writing the wrong thing.
   const flashLocalImage = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     try {
       const loader = esploaderRef.current;
       if (!loader) throw new Error("Device not connected");
@@ -299,8 +312,10 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
       setProgress(100);
       setLocalImage(null);
     } catch (err: unknown) {
-      console.log(err);
+      console.log(getErrorMessage(err));
       setStatus(`${UpdateStatus.ERROR}: ${getErrorMessage(err)}`);
+    } finally {
+      busyRef.current = false;
     }
   };
 
