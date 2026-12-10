@@ -73,18 +73,18 @@ int SlotManager::find_label(const char* label) const {
     return -1;
 }
 
-int SlotManager::find_free() const {
+int SlotManager::find_free(int skip) const {
     for (int i = 0; i < CAPACITY; i++)
-        if (entries_[i].label[0] == '\0')
+        if (i != skip && entries_[i].label[0] == '\0')
             return i;
     return -1;
 }
 
-int SlotManager::find_lru() const {
+int SlotManager::find_lru(int skip) const {
     int      best    = -1;
     uint32_t min_seq = UINT32_MAX;
     for (int i = 0; i < CAPACITY; i++)
-        if (entries_[i].label[0] != '\0' && entries_[i].seq < min_seq) {
+        if (i != skip && entries_[i].label[0] != '\0' && entries_[i].seq < min_seq) {
             min_seq = entries_[i].seq;
             best    = i;
         }
@@ -92,12 +92,15 @@ int SlotManager::find_lru() const {
 }
 
 // Picks an entry index to use for a new label: free slot first, then LRU.
+// skip = an index held by reserve() must not be handed out again (or a second
+// label could claim the slot before the pending pairing is committed).
 // Fills evicted_label_out / evicted_slot_out if an active entry is displaced.
-int SlotManager::pick_slot_idx(char* evicted_label_out, uint8_t* evicted_slot_out) {
-    int i = find_free();
+int SlotManager::pick_slot_idx(char* evicted_label_out, uint8_t* evicted_slot_out,
+                               int skip) {
+    int i = find_free(skip);
     if (i >= 0) return i;
 
-    i = find_lru();
+    i = find_lru(skip);
     if (i < 0) return -1;
     ESP_LOGW(TAG, "Evicting '%s' from ATECC slot %u", entries_[i].label, entries_[i].slot);
     if (evicted_label_out)
@@ -129,7 +132,7 @@ uint8_t SlotManager::assign(const char* label, bool* out_is_new,
         return entries_[i].slot;
     }
 
-    i = pick_slot_idx(evicted_label_out, evicted_slot_out);
+    i = pick_slot_idx(evicted_label_out, evicted_slot_out, pending_idx_);
     if (i < 0) return INVALID_SLOT;
 
     strncpy(entries_[i].label, label, LABEL_LEN);

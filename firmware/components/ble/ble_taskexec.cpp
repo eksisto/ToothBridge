@@ -507,8 +507,11 @@ static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* sessi
 
 // Current session as the data gate sees it. v2/v3 "active" means K_sess is
 // installed; "blocks" covers an in-progress or failed handshake.
-static toothpaste::SessionSuite currentSessionSuite()
+static toothpaste::SessionSuite currentSessionSuite(SecureSession* session)
 {
+  if (session != nullptr && session->pairingCommitDeferred()) {
+    return toothpaste::SessionSuite::kBlocked;
+  }
   if (toothpaste::v3Active()) return toothpaste::SessionSuite::kV3;
   if (toothpaste::v2Active()) return toothpaste::SessionSuite::kV2;
   // v3BlocksData/v2BlocksData already cover "in progress" and "failed".
@@ -576,7 +579,7 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
       payloadClass = toothpaste::PayloadClass::kHid;
       break;
   }
-  if (toothpaste::payloadGate(session->sessionVerified(), currentSessionSuite(),
+  if (toothpaste::payloadGate(session->sessionVerified(), currentSessionSuite(session),
                               payloadClass) != toothpaste::DataGate::kAccept) {
     ESP_LOGW(TAG, "Payload dropped: session key not verified (tag=%d)",
              (int)decrypted.which_packetData);
@@ -815,7 +818,7 @@ void packetTask(void* params)
         // sealed with the zero-filled aesKey passed GCM and drove HID.
         switch (toothpaste::dataGate(session->hasSessionKey(),
                                      toothPacket.cryptoSuite,
-                                     currentSessionSuite())) {
+                                     currentSessionSuite(session))) {
           case toothpaste::DataGate::kAccept:
             decryptSendString(&toothPacket, session);
             break;

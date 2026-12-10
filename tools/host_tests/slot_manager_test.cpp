@@ -111,6 +111,52 @@ int main()
         CHECK(m.lookup(label(9).c_str()) == 2, "label 9 persisted");
     }
 
+    // --- a pending reservation is not handed to another label (PH-04) -----
+    // computeSharedSecret() reserves a slot before the peer label is known;
+    // another AUTH arriving in that window must not take the same entry, or
+    // the deferred commit overwrites a live registration.
+    host_prefs::resetAll();
+    {
+        SlotManager m;
+        m.load();
+        const uint8_t reserved = m.reserve();
+        CHECK(reserved == SlotManager::ATECC_SLOTS[0], "first reservation takes slot 0");
+
+        bool otherIsNew = false;
+        const uint8_t other = m.assign(label(1).c_str(), &otherIsNew);
+        CHECK(otherIsNew, "second label is new");
+        CHECK(other != reserved, "assign skips the reserved entry");
+
+        char evicted[SlotManager::LABEL_LEN + 1] = {};
+        uint8_t evictedSlot = SlotManager::INVALID_SLOT;
+        const uint8_t committed = m.commit(label(0).c_str(), evicted, &evictedSlot);
+        CHECK(committed == reserved, "commit uses the reserved slot");
+        CHECK(evicted[0] == '\0', "commit did not displace the other label");
+        CHECK(m.lookup(label(0).c_str()) == reserved, "committed label resolves");
+        CHECK(m.lookup(label(1).c_str()) == other, "concurrent label survives");
+    }
+
+    // --- a full table reports the committed slot as the evicted one -------
+    // commitPeerKey() must not delete a key at that slot: it was written there
+    // just before the commit. Pinning the SlotManager side keeps the guard in
+    // SecureSession.cpp honest.
+    host_prefs::resetAll();
+    {
+        SlotManager m;
+        m.load();
+        for (int i = 0; i < SlotManager::CAPACITY; i++) {
+            m.assign(label(i).c_str());
+        }
+        const uint8_t reserved = m.reserve();
+        char evicted[SlotManager::LABEL_LEN + 1] = {};
+        uint8_t evictedSlot = SlotManager::INVALID_SLOT;
+        const uint8_t committed = m.commit(label(9).c_str(), evicted, &evictedSlot);
+        CHECK(committed == reserved, "commit keeps the reserved slot");
+        CHECK(evictedSlot == committed,
+              "full table reports the new slot as the evicted slot");
+        CHECK(std::string(evicted) == label(0), "the LRU label is reported as evicted");
+    }
+
     // --- v1 (pre-migration) table is dropped ------------------------------
     host_prefs::resetAll();
     {

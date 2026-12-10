@@ -63,7 +63,9 @@ private:
     bool migrated_;    // load() dropped a pre-v2 table
 
     int find_label(const char* label) const;
-    int find_free() const;
-    int find_lru()  const;
-    int pick_slot_idx(char* evicted_label_out, uint8_t* evicted_slot_out = nullptr);
+    // skip: index held by reserve(); it must not be handed to another label.
+    int find_free(int skip = -1) const;
+    int find_lru(int skip = -1)  const;
+    int pick_slot_idx(char* evicted_label_out, uint8_t* evicted_slot_out = nullptr,
+                      int skip = -1);
 };

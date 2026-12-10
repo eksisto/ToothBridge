@@ -333,6 +333,12 @@ int SecureSession::computeSharedSecret(const uint8_t peerPublicKey[PUBKEY_SIZE *
 
 // Store peer key mapping to NVS for persistence across reboots.
 // Software mode also persists the raw private key bytes, addressed by slot.
+//
+// Order matters: the slot's key is written first and the label is published in
+// the table second, with the key rolled back if the table write fails. The
+// reverse order (table, then key) leaves a label that points at a slot with no
+// credential behind it whenever NVS fills up mid-commit, and that transmitter
+// can never reconnect.
 int SecureSession::commitPeerKey(const char* label)
 {
     if (!sharedReady){
@@ -345,8 +351,7 @@ int SecureSession::commitPeerKey(const char* label)
     }
 
     // Re-pairing with the same transmitter key must replace the old
-    // registration instead of adding a duplicate. The reserved physical slot
-    // holds the new private key, so move the label there.
+    // registration instead of adding a duplicate.
     uint8_t previousSlot = slotManager_.lookup(label);
     if (previousSlot != SlotManager::INVALID_SLOT) {
         ESP_LOGW(TAG, "Re-pair replaces registration in slot %u", (unsigned)previousSlot);
@@ -360,38 +365,8 @@ int SecureSession::commitPeerKey(const char* label)
 #endif
     }
 
-    // Finalize the slot reserved during generateKeypair().
-    // Falls back to assign() if no reservation is pending.
-    char evicted[SlotManager::LABEL_LEN + 1];
-    uint8_t evictedSlot = SlotManager::INVALID_SLOT;
-    uint8_t slot = slotManager_.commit(label, evicted, &evictedSlot);
-    if (slot == SlotManager::INVALID_SLOT) {
-        ESP_LOGW(TAG, "No pending reservation; falling back to assign()");
-        bool is_new = false;
-        slot = slotManager_.assign(label, &is_new, evicted, &evictedSlot);
-    }
-
-    if (slot == SlotManager::INVALID_SLOT) {
-        ESP_LOGE(TAG, "SlotManager commit/assign failed");
-        return -1;
-    }
-    if (evicted[0] != '\0') {
-        ESP_LOGW(TAG, "Evicted label '%s' from slot %u", evicted, (unsigned)evictedSlot);
-    }
-
 #ifdef USE_SOFTWARE_CRYPTO
-    // Remove the evicted peer's private key before storing the new one.
-    if (evictedSlot != SlotManager::INVALID_SLOT) {
-        char evictedName[8];
-        swPrivateKeyName(evictedSlot, evictedName);
-        preferences.begin("swpkeys", false);
-        preferences.remove(evictedName);
-        preferences.end();
-    }
-
-    // Export the raw private key scalar (32 bytes) and persist it under the
-    // slot-indexed name. NVS keys max out at 15 characters, so the 32-char
-    // pairing label itself cannot be the key.
+    // Export first: the only step that can fail before NVS is touched.
     uint8_t privKeyBytes[ENC_KEYSIZE];
     size_t privKeyLen = 0;
     psa_status_t status = psa_export_key(private_key_id, privKeyBytes, sizeof(privKeyBytes), &privKeyLen);
@@ -399,13 +374,75 @@ int SecureSession::commitPeerKey(const char* label)
         ESP_LOGE(TAG, "Failed to export private key for NVS storage: %ld", (long)status);
         return -1;
     }
+#endif
+
+    // Reserve first so the key is written under the slot the table will point
+    // at. reserve() is idempotent: ECDH already reserved this slot.
+    char evicted[SlotManager::LABEL_LEN + 1];
+    evicted[0] = '\0';
+    uint8_t evictedSlot = SlotManager::INVALID_SLOT;
+    uint8_t slot = slotManager_.reserve();
+    if (slot == SlotManager::INVALID_SLOT) {
+        ESP_LOGE(TAG, "No slot available for the new registration");
+#ifdef USE_SOFTWARE_CRYPTO
+        memset(privKeyBytes, 0, sizeof(privKeyBytes));
+#endif
+        return -1;
+    }
+
+#ifdef USE_SOFTWARE_CRYPTO
     char name[8];
     swPrivateKeyName(slot, name);
+
+    // The pending slot may be the LRU victim, so capture whatever is stored
+    // there before overwriting it: a failed table commit must restore it.
+    uint8_t backup[ENC_KEYSIZE];
+    size_t backupLen = 0;
     preferences.begin("swpkeys", false);
-    preferences.putBytes(name, privKeyBytes, privKeyLen);
+    backupLen = preferences.getBytes(name, backup, sizeof(backup));
+    const bool keyStored =
+        preferences.putBytes(name, privKeyBytes, privKeyLen) == privKeyLen;
     preferences.end();
     memset(privKeyBytes, 0, sizeof(privKeyBytes));
+    if (!keyStored) {
+        ESP_LOGE(TAG, "Failed to persist the private key for slot %u", (unsigned)slot);
+        slotManager_.release();
+        return -1;
+    }
+#endif
 
+    slot = slotManager_.commit(label, evicted, &evictedSlot);
+    if (slot == SlotManager::INVALID_SLOT) {
+        ESP_LOGE(TAG, "SlotManager commit failed; rolling back the key");
+#ifdef USE_SOFTWARE_CRYPTO
+        preferences.begin("swpkeys", false);
+        if (backupLen > 0) {
+            preferences.putBytes(name, backup, backupLen);
+        } else {
+            preferences.remove(name);
+        }
+        preferences.end();
+#endif
+        slotManager_.release();
+        return -1;
+    }
+
+    if (evicted[0] != '\0') {
+        ESP_LOGW(TAG, "Evicted label '%s' from slot %u", evicted, (unsigned)evictedSlot);
+    }
+
+#ifdef USE_SOFTWARE_CRYPTO
+    // Remove the evicted peer's private key after the new registration is
+    // durable. A full table makes commit() report the slot it just moved this
+    // label into as the evicted slot; that name belongs to the key written
+    // above, so deleting it would leave a label with no credential.
+    if (evictedSlot != SlotManager::INVALID_SLOT && evictedSlot != slot) {
+        char evictedName[8];
+        swPrivateKeyName(evictedSlot, evictedName);
+        preferences.begin("swpkeys", false);
+        preferences.remove(evictedName);
+        preferences.end();
+    }
 #else
     // ATECC: the private key lives in EEPROM. A new pairing overwrites the
     // slot on atcab_genkey(); there is no NVS secret to clean up here.

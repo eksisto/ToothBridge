@@ -67,6 +67,11 @@ public:
     // ECDH key so a half-finished v2 pairing cannot be used over v1.
     void abortDeferredPairing();
 
+    // True while a new registration is withheld until the hybrid handshake
+    // completes. Data packets must be refused in this window: accepting a v1
+    // packet here is exactly the downgrade the deferral exists to prevent.
+    bool pairingCommitDeferred() const { return pairingCommitDeferred_; }
+
     // Encrypt plaintext buffer, outputs ciphertext and auth tag
     int encrypt(
         const uint8_t* plaintext, size_t plaintext_len,

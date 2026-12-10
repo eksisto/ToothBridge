@@ -20,6 +20,10 @@ static bool isLowerHex(const char* s, size_t len)
 bool beginSuite2Auth(toothpaste_DataPacket* packet, SecureSession* session)
 {
   if (packet == nullptr || session == nullptr) return false;
+  // A suite-2 AUTH supersedes any registration left behind by an interrupted
+  // v1/v2 pairing on this connection. Otherwise its ephemeral key and NVS
+  // reservation would survive into a session that never completes.
+  session->abortDeferredPairing();
   if (packet->dataLen != 32 || packet->encryptedData.size < 32) {
     ESP_LOGE(TAG, "Suite-2 AUTH payload must be a 32-byte label (dataLen=%lu size=%u)",
              (unsigned long)packet->dataLen, (unsigned)packet->encryptedData.size);
