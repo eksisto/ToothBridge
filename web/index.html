@@ -43,6 +43,78 @@
     <noscript>You need to enable JavaScript to run this app.</noscript>
     <div id="root"></div>
 
+    <!-- Startup failure notice. Two failures end here with nothing reported
+         anywhere: the entry chunk cannot be fetched (a current index.html naming
+         chunks that are not on disk, e.g. an interrupted app update), or the
+         module graph runs but nothing mounts. Both leave a blank window and an
+         empty process log.
+
+         It cannot report on a document that is itself stale: that HTML predates
+         this script. It also cannot see a failed module import inside a running
+         app - React's ErrorBoundary owns those.
+
+         Stays inline: a module or separate file has the same load problem it
+         reports. A CSP in tauri.conf.json would need 'unsafe-inline' or this
+         tag's hash. React clears the container when it mounts, so a late mount
+         removes the notice by itself. Colors are copied from
+         src/styles/colors.ts on purpose: the stylesheet ships inside the bundle
+         that may be the thing that failed. -->
+    <script>
+      (function () {
+        var DEV = location.port === '1420'; // tauri devUrl / vite dev server
+        var STARTUP_MS = DEV ? 15000 : 4000; // dev compiles the bundle on first load
+        var RENDER_MS = 4000; // entry chunk ran, mount still pending
+
+        var zh = navigator.language && navigator.language.toLowerCase().indexOf('zh') === 0;
+        var copy = zh
+          ? {
+              load: '应用资源加载失败',
+              start: '应用未能启动',
+              desktop: '请重新启动应用。若仍无法加载，请重新安装（应用包可能不完整）。',
+              browser: '请刷新页面。若仍无法加载，清除本站数据后再打开。',
+            }
+          : {
+              load: 'Failed to load the app bundle',
+              start: 'The app did not start',
+              desktop: 'Relaunch the app. If it still does not load, reinstall it (the bundle may be incomplete).',
+              browser: 'Reload the page. If it still does not load, clear this site\'s data and open it again.',
+            };
+
+        var timer = null;
+        function fail(text) {
+          if (timer) { clearTimeout(timer); timer = null; }
+          var root = document.getElementById('root');
+          if (!root || root.childElementCount > 0) return;
+          var box = document.createElement('div');
+          box.setAttribute('role', 'alert');
+          box.style.cssText = 'font:14px/1.6 system-ui,sans-serif;color:#E7EDF4;'
+            + 'background:#0B0E12;padding:24px;height:100%;box-sizing:border-box';
+          var title = document.createElement('h1');
+          title.style.cssText = 'font-size:16px;margin:0 0 8px';
+          title.textContent = text;
+          var hint = document.createElement('p');
+          hint.style.cssText = 'margin:0;color:#8B95A3';
+          hint.textContent = ('__TAURI_INTERNALS__' in window) ? copy.desktop : copy.browser;
+          box.appendChild(title);
+          box.appendChild(hint);
+          root.innerHTML = '';
+          root.appendChild(box);
+        }
+        function arm(ms) {
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(function () { fail(copy.start); }, ms);
+        }
+        window.addEventListener('error', function (e) {
+          var target = e && e.target;
+          if (target && target.tagName === 'SCRIPT') fail(copy.load);
+        }, true);
+        // main.tsx fires this as its first statement: once the entry chunk runs,
+        // a slow download is no longer what is being watched, only the mount.
+        window.addEventListener('toothbrush:app-module', function () { arm(RENDER_MS); });
+        arm(STARTUP_MS);
+      })();
+    </script>
+
     <!-- Vite entry point -->
     <script type="module" src="./src/main.tsx"></script>
   </body>

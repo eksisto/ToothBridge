@@ -6,7 +6,7 @@
 
 - React 19 + TypeScript + Vite
 - Tailwind CSS + @material-tailwind/react，基础组件在 `src/components/ui/`
-- PWA：vite-plugin-pwa（autoUpdate，Workbox 运行时缓存）
+- PWA：vite-plugin-pwa（autoUpdate，Workbox 运行时缓存；仅浏览器版注册 service worker，见下）
 - Lexical（富文本）、react-three/fiber + drei（关于页 3D 模型）、@heroicons/react
 - 协议：@bufbuild/protobuf，生成文件在 `src/services/packetService/toothpacket/`
 - Web 平台 API：Web Bluetooth（Web BLE）、Web Serial（固件更新）、WebCrypto、IndexedDB；桌面端由 Rust 侧（btleplug）提供 BLE，宿主检测见 `services/transport`
@@ -35,7 +35,7 @@
 
 UpdateOverlay 加载时用同一套逻辑再验一次签名，刷写前对下载到的字节再验一次哈希。签名验证失败时板型列表为空，选不到镜像。代码在 `src/services/firmware/manifest.ts`，测试在 `manifest.test.ts`。
 
-之所以在构建期做：Release 下载域名没有 CORS 头，浏览器拿不到文件内容。tag 在文件路径里，保证 PWA 运行时缓存不会用旧版本二进制冒充新版本。清单与二进制不预缓存（`vite.config.ts` 的 `globIgnores: ['firmware/**']`），否则应用更新后会拿到旧签名清单。
+之所以在构建期做：Release 下载域名没有 CORS 头，浏览器拿不到文件内容。tag 在文件路径里，保证 PWA 运行时缓存不会用旧版本二进制冒充新版本。清单与二进制不预缓存（`vite.config.ts` 的 `globIgnores` 含 `firmware/**`），否则应用更新后会拿到旧签名清单。`index.html` 同样不进预缓存，理由见下一节。
 
 清单与二进制在构建时打进应用包，所以**每个 app 版本只提供它构建时最新的那个 `fw-v*` Release 的固件**。要让用户通过应用内通道拿到新固件，必须重建并发布 app，只发固件不够。手动烧录不受这个限制：`idf.py flash`、esptool 和「本地固件文件」都不读这份清单。
 
@@ -76,6 +76,22 @@ python3 tools/firmware_signing_key.py init \
 ```
 
 公钥文件既是构建期脚本验证签名的依据，也是应用运行时验证签名的依据，改这一处就够。这是 fork 的正常做法；直接改官方仓库里的这个文件等于换掉信任锚，不应提交。签名与验证命令见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)。
+
+## Service worker 与离线缓存
+
+桌面窗口与浏览器页面共用 `web/` 产物，但 service worker 只属于浏览器——桌面窗口不是「不该装」，是根本装不上：Linux 上 Tauri 用 `tauri://localhost` 加载页面，WebKit 拒绝非 HTTP(S) 的 worker 脚本（`TypeError: serviceWorker.register() must be called with a script URL whose protocol is either HTTP or HTTPS`，WebKitGTK 2.54.3 / Tauri 2.12.5 实测）。注册必然抛错，`getRegistrations()` 恒为空，应用数据目录里也不会出现 `serviceworkers/`。所以 `src/lib/serviceWorker.ts` 只在浏览器宿主调用注册，免得每次启动白抛一次错。
+
+真正装到过 worker 的是 **dev 源**：`tauri dev` 把窗口指向 `http://localhost:1420`，那是合法 HTTP 源，旧配置（`devOptions.enabled: true`）会在那里注册 `dev-sw.js` 并按内容哈希缓存整个 bundle；重建替换文件后它继续供旧副本，现象就是页面起不来。现在 `devOptions.enabled` 已关闭，宿主检查在 dev 窗口里也会跳过注册。
+
+浏览器版仍注册 worker，但：
+
+- `index.html` 不进预缓存（`vite.config.ts` 的 `globIgnores`）。它按构建产物的 chunk 哈希引用资源，预缓存副本会比它引用的 chunk 活得久；旧副本一旦被拿来回导航，chunk 404，React 挂不上，窗口白屏且没有报错。
+- `navigateFallback` 显式置为 `null`。`vite-plugin-pwa` 默认会注入 `index.html`，而 Workbox 把这条 fallback 路由注册在 `runtimeCaching` 之前、先匹配先赢，NetworkFirst 会被完全绕过，stale index 又回来了。
+- 导航走 NetworkFirst，缓存副本只作离线兜底。
+
+`index.html` 里的内联横幅把「加载失败」说出来（新的 `index.html` 引用了不存在的 chunk），而不是留白屏；它覆盖不了「文档本身就是旧的」——那份 HTML 里还没有这段脚本。
+
+将来若发布 Windows 桌面版（源是 `http://tauri.localhost`，HTTP 允许注册 worker），这条结论要重新审视：宿主判断仍然正确，但「桌面端永远没有 worker」不再成立。
 
 ## 目录结构
 

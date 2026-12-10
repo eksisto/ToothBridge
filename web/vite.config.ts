@@ -12,6 +12,11 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
+      // Register from src/main.tsx instead of an injected <script>. The injected
+      // registrar runs before any app code and cannot tell a Tauri window from a
+      // browser page, and the desktop window can never own a worker: it loads
+      // tauri://localhost, where WebKit rejects a register() call outright.
+      injectRegister: false,
       includeAssets: ['favicon.ico', 'ToothPaste.png', 'ToothPaste.svg', 'ToothPaste.glb', 'ToothPaste_GLB.glb'],
       manifest: {
         // Browser install surface: this is ToothBrush (the client UI), not
@@ -54,9 +59,35 @@ export default defineConfig({
         // Firmware manifests are signature-checked on every load
         // (services/firmware/manifest.ts). Precaching would serve a stale
         // signed manifest from an older release after an app update.
-        globIgnores: ['firmware/**'],
+        //
+        // index.html stays out too: it names the hashed chunks of one build, so
+        // a precached copy outlives the files it references, and the load 404s
+        // into a blank window with no error. Navigations go network-first below;
+        // the worker's own cached copy is the offline fallback.
+        globIgnores: ['firmware/**', 'index.html'],
         globPatterns: ['**/*.{js,css,html,ico,png,svg,glb,json}'],
+        // vite-plugin-pwa defaults this to 'index.html'. Workbox then answers
+        // every navigation from the precache and registers that route ahead of
+        // the runtimeCaching below, so NetworkFirst would never run; and with
+        // index.html out of the manifest the handler throws `non-precached-url`
+        // and the worker fails to install. Navigations belong to NetworkFirst.
+        navigateFallback: null,
+        // vite-plugin-pwa already forces this on for generateSW; stated here
+        // because the behavior matters. Entries from older builds are dropped on
+        // activation, which cannot rescue a page that already loaded a stale
+        // index.html - that is why index.html is not precached at all.
+        cleanupOutdatedCaches: true,
         runtimeCaching: [
+          // Workbox matches in registration order: navigations are answered
+          // here and must not sit below a cache-first route (see above).
+          {
+            urlPattern: ({ request }) => request.mode === 'navigate',
+            handler: 'NetworkFirst',
+            options: {
+              cacheName: 'pages',
+              networkTimeoutSeconds: 3,
+            },
+          },
           {
             urlPattern: /^https:\/\/.*$/i,
             handler: 'StaleWhileRevalidate',
@@ -74,8 +105,13 @@ export default defineConfig({
         ]
       },
       devOptions: {
-        enabled: true,
-        type: 'module'
+        // The dev server serves http://localhost:1420, which WebKit does accept a
+        // worker for, and that origin is the only place a desktop window ever got
+        // one. A worker there caches the bundle by content hash and keeps serving
+        // it after a rebuild replaced the file, which looks exactly like a
+        // rendering failure. The offline behaviour being tested lives in build
+        // output anyway.
+        enabled: false,
       }
     })
   ],
