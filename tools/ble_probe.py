@@ -332,8 +332,13 @@ class HandshakeReassembler:
             if now - self._started_ms > HANDSHAKE_TIMEOUT_MS:
                 self.reset()
                 return "error", None
-            if (type_ != self._type or frag_count != self._frag_count
-                    or frag_index != self._next_index):
+            if (type_ != self._type or frag_count != self._frag_count):
+                self.reset()
+                return "error", None
+            # 重复片已收进缓冲:忽略而不是丢弃整条；断序仍是错误。
+            if frag_index < self._next_index:
+                return "need-more", None
+            if frag_index != self._next_index:
                 self.reset()
                 return "error", None
 
@@ -754,9 +759,14 @@ def handshake_vector_selftest() -> int:
             data = fragment_bytes(frag_index, data_len)
             if frag_index == 0:
                 expected.clear()
+            # fragIndex 0 重启缓冲，基线为 0。
+            before = 0 if frag_index == 0 else reassembler.buffered_bytes
             status, message = reassembler.push(
                 type_, frag_index, frag_count, data, now_ms=now_ms)
-            if status != "error":
+            # 重复片已收进缓冲：重复追加会让偏移检查错位。
+            if status == "complete" or (
+                    status == "need-more"
+                    and reassembler.buffered_bytes == before + len(data)):
                 expected.extend(data)
 
             if want == "need-more":

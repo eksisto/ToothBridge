@@ -240,7 +240,7 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 | 单消息分片数 | ≤ 32 | 8192 / 430 最坏 20 片 |
 | 重组超时 | 5000 ms | 从 fragIndex 0 起算，后续分片不续期 |
 
-分片必须按 `fragIndex` 从 0 连续到达。跳号、中途改变 type/fragCount、越界、超过总字节或分片数上限、超过超时，都会丢弃整条消息并把已收字节清零；被丢弃的消息不能续传。新消息只能从 `fragIndex = 0` 开始。
+分片必须按 `fragIndex` 从 0 连续到达。跳号、中途改变 type/fragCount、越界、超过总字节或分片数上限、超过超时，都会丢弃整条消息并把已收字节清零；被丢弃的消息不能续传。已收片的重发（`fragIndex < nextFragIndex_` 且 type/fragCount 未变）按重复片忽略并返回 need-more，不丢弃消息。新消息只能从 `fragIndex = 0` 开始。
 
 这些上限在固件（`handshake_reassembly.h`）、网页端（`handshake.ts`）和 Python 探针（`ble_probe.py`）各实现一份，三处必须同步。跨实现一致性向量在 `shared/handshake_vectors.txt`：固件主机测试、`handshake.vectors.test.ts` 和 `ble_probe.py --selftest` 都直接回放同一个文件，任何一侧单独改边界都会让 CI 失败。主机侧测试见 `tools/test_handshake_reassembly.sh`（ASan + UBSan + fuzz）。
 

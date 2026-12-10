@@ -46,7 +46,9 @@ public:
     void reset();
 
     // Feed one decrypted fragment. Caller must call reset() after kComplete
-    // before feeding the next message.
+    // before feeding the next message. A fragment whose index was already
+    // accepted is ignored (duplicates are retransmissions, not corruption); a
+    // fragment past nextFragIndex_ is a gap and drops the message.
     Result feed(uint8_t type, uint32_t fragIndex, uint32_t fragCount,
                 const uint8_t* data, size_t len, uint32_t nowMs);
 

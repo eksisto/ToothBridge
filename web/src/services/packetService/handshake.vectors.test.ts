@@ -53,12 +53,18 @@ describe("handshake reassembly conformance vectors", () => {
                 const data = fragmentBytes(fragIndex, dataLen);
                 if (fragIndex === 0) expected = [];
 
+                // fragIndex 0 restarts the buffer, so its baseline is zero.
+                const before = fragIndex === 0 ? 0 : reassembler.messageSize();
                 const result = reassembler.push(
                     { type, fragIndex, fragCount, data },
                     nowMs
                 );
 
-                if (result.status !== "error") {
+                // A duplicate repeats bytes already buffered; appending them
+                // would misalign the offset check below.
+                if (result.status === "complete"
+                    || (result.status === "need-more"
+                        && reassembler.messageSize() === before + data.length)) {
                     expected.push(...data);
                 }
 

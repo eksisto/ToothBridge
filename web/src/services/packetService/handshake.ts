@@ -188,6 +188,11 @@ export class HandshakeReassembler {
         return this.active;
     }
 
+    /** Bytes buffered for the in-progress message (test/diagnostic aid). */
+    messageSize(): number {
+        return this.size;
+    }
+
     push(fragment: HandshakeFragment, nowMs: number = Date.now()): HandshakeFeedResult {
         const { type, fragIndex, fragCount, data } = fragment;
 
@@ -217,8 +222,17 @@ export class HandshakeReassembler {
                 this.reset();
                 return { status: "error", reason: "reassembly timeout" };
             }
-            if (type !== this.messageType || fragCount !== this.fragCount
-                || fragIndex !== this.nextFragIndex) {
+            if (type !== this.messageType || fragCount !== this.fragCount) {
+                this.reset();
+                return { status: "error", reason: "fragment does not match in-progress message" };
+            }
+            // A retransmitted fragment is already buffered. Ignoring it keeps
+            // one duplicated write from discarding the whole message; a gap
+            // is still an error.
+            if (fragIndex < this.nextFragIndex) {
+                return { status: "need-more" };
+            }
+            if (fragIndex !== this.nextFragIndex) {
                 this.reset();
                 return { status: "error", reason: "fragment does not match in-progress message" };
             }
@@ -273,10 +287,10 @@ export const HANDSHAKE_FRAGMENT_GAP_MS = 8;
  * Write one handshake fragment and, when the host supports it, wait for the
  * ATT acknowledgement.
  *
- * A handshake message is spread over up to 32 writes and the firmware drops the
- * whole reassembly on the first gap (`handshake_reassembly.cpp`: a fragment
- * whose index is not `nextFragIndex_` resets the message). Plain
- * write-without-response bursts therefore lose tail fragments on a busy link —
+ * A handshake message is spread over up to 32 writes and a gap drops the whole
+ * reassembly (`handshake_reassembly.cpp`: a fragment past `nextFragIndex_`
+ * resets the message). Plain write-without-response bursts therefore lose tail
+ * fragments on a busy link —
  * measured as `Suite-2 fragment rejected type=3 frag=16/19` on the board and a
  * pairing that never completes on the desktop, where btleplug reports no MTU
  * and messages fragment into 104 B pieces.

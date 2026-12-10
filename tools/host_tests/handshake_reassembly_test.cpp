@@ -104,6 +104,22 @@ void testOutOfOrderAndMismatchDropState()
     // The dropped message cannot be resumed.
     CHECK(r.feed(1, 1, 3, payload.data() + 420, 420, 20) == HandshakeReassembler::Result::kError);
 
+    // A retransmitted fragment is ignored, not fatal: the message survives
+    // and the next fragment still completes it.
+    CHECK(r.feed(1, 0, 3, payload.data(), 100, 25) == HandshakeReassembler::Result::kNeedMore);
+    CHECK(r.feed(1, 1, 3, payload.data() + 100, 100, 26) == HandshakeReassembler::Result::kNeedMore);
+    CHECK(r.feed(1, 0, 3, payload.data(), 100, 27) == HandshakeReassembler::Result::kNeedMore);
+    CHECK(r.feed(1, 1, 3, payload.data() + 100, 100, 28) == HandshakeReassembler::Result::kNeedMore);
+    CHECK_EQ(r.messageSize(), 200);
+    CHECK(r.feed(1, 2, 3, payload.data() + 200, 100, 29) == HandshakeReassembler::Result::kComplete);
+    CHECK_EQ(r.messageSize(), 300);
+
+    // A duplicate that disagrees with the message identity is still fatal.
+    CHECK(r.feed(1, 0, 3, payload.data(), 100, 30) == HandshakeReassembler::Result::kNeedMore);
+    CHECK(r.feed(1, 1, 3, payload.data() + 100, 100, 31) == HandshakeReassembler::Result::kNeedMore);
+    CHECK(r.feed(2, 1, 3, payload.data() + 100, 100, 32) == HandshakeReassembler::Result::kError);
+    CHECK(!r.active());
+
     CHECK(r.feed(1, 0, 2, payload.data(), 100, 30) == HandshakeReassembler::Result::kNeedMore);
     CHECK(r.feed(2, 1, 2, payload.data() + 100, 100, 40) == HandshakeReassembler::Result::kError);
     CHECK(!r.active());
@@ -286,9 +302,15 @@ void runVectorFile(const char* path)
             }
             if (fragIndex == 0) expected.clear();
 
+            // fragIndex 0 restarts the buffer, so its baseline is zero.
+            const size_t before = (fragIndex == 0) ? 0 : r.messageSize();
             const auto result = r.feed((uint8_t)type, fragIndex, fragCount,
                                        data.data(), data.size(), nowMs);
-            if (result != HandshakeReassembler::Result::kError) {
+            // A duplicate repeats bytes that are already buffered; appending
+            // them would misalign the offset check below.
+            if (result == HandshakeReassembler::Result::kComplete ||
+                (result == HandshakeReassembler::Result::kNeedMore &&
+                 r.messageSize() == before + data.size())) {
                 expected.insert(expected.end(), data.begin(), data.end());
             }
 

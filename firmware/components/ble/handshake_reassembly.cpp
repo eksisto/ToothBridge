@@ -52,8 +52,18 @@ HandshakeReassembler::Result HandshakeReassembler::feed(
             reset();
             return Result::kError;
         }
-        if (type != messageType_ || fragCount != fragCount_ ||
-            fragIndex != nextFragIndex_) {
+        if (type != messageType_ || fragCount != fragCount_) {
+            reset();
+            return Result::kError;
+        }
+        // A retransmitted fragment is already in the buffer. Dropping the
+        // whole message over it would make one duplicated BLE write fatal,
+        // which is what write-with-response was supposed to prevent. Ignore
+        // duplicates of fragments we have; a gap is still fatal.
+        if (fragIndex < nextFragIndex_) {
+            return Result::kNeedMore;
+        }
+        if (fragIndex != nextFragIndex_) {
             reset();
             return Result::kError;
         }
