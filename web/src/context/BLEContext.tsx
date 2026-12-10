@@ -670,6 +670,20 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         void sendFilePayload(createFileAbortPacket(id)).catch((error) => {
             console.error("Failed to send abort packet", error);
         });
+        // Retire the id and stop the waiters here instead of waiting for the
+        // firmware. The ABORT is answered with 0x10 "aborted", but every chunk
+        // still in flight is answered with 0x03 "no matching transfer"; that
+        // one could arrive first and replace the message the user expects with
+        // "no matching transfer". Once the id is 0, both answers are stale and
+        // cannot be attributed to this transfer either.
+        const aborted = new Error("aborted");
+        fileBeginWaiter.current?.reject(aborted);
+        fileBeginWaiter.current = null;
+        fileDoneWaiter.current?.reject(aborted);
+        fileDoneWaiter.current = null;
+        for (const waiter of fileAckRef.current.waiters) waiter.reject(aborted);
+        fileAckRef.current.waiters = [];
+        fileXferIdRef.current = 0;
     }, [sendFilePayload]);
 
     // Cancel any in-flight VERIFY exchange (timer + stored nonce)
