@@ -158,5 +158,8 @@ void fileTransferReset();
 // message (or its buffer) survives a connection.
 void handshakeTransportInit();
 void handshakeTransportReset();
+// Ask packetTask to drop v2/v3 handshake state. Safe to call from the NimBLE
+// host task; the reset runs in packetTask, which owns that state.
+void requestHandshakeReset();
 
 #endif // BLE_H

@@ -98,10 +98,9 @@ void DeviceServerCallbacks::onConnect(BLEServer* bluServer)
                                             BLE_GAP_LE_PHY_2M_MASK, 0);
     ESP_LOGI(TAG, "conn=%u MTU=%u, 2M PHY request rc=%d", bleConnId,
              ble_att_mtu(bleConnId), phyRc);
-    // A fresh connection starts with no in-flight handshake and no throttles
-    handshakeTransportReset();
-    toothpaste::v2Reset();
-    toothpaste::v3Reset();
+    // A fresh connection starts with no in-flight handshake and no throttles.
+    // packetTask applies the reset before it decodes the next packet.
+    requestHandshakeReset();
     decryptFailedNotified = false;
     unsupportedSuiteNotified = false;
     stateManager->setState(UNPAIRED);
@@ -121,11 +120,9 @@ void DeviceServerCallbacks::onDisconnect(BLEServer* bluServer)
     bleConnId = 0;
     decryptFailedNotified = false; // re-arm the per-connection DECRYPT_FAILED throttle
     unsupportedSuiteNotified = false;
-    // Drop any half-reassembled handshake so its buffer is released now and
-    // the next connection cannot inherit fragments from this one.
-    handshakeTransportReset();
-    toothpaste::v2Reset();
-    toothpaste::v3Reset();
+    // Drop any half-reassembled handshake so the next connection cannot
+    // inherit fragments or a half-finished v2/suite-2 state from this one.
+    requestHandshakeReset();
     // The session key belongs to this connection. Without this the next
     // connection could decrypt with a key it never negotiated, and a session
     // already marked verified would stay verified across a reconnect.

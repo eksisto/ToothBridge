@@ -334,7 +334,7 @@ K_sess = HKDF-SHA256(salt=salt0 || transcript_hash,
 - 从未见过 v2 → 允许首次接触回退 v1（兼容旧固件）。
 - 用户主动重新配对会清除这条记录，给合法回刷旧固件的设备一条出路。
 
-固件侧在收到 AUTH `cryptoSuite=1` 后进入 v2 待完成状态：KEM_CT 完成前不接受任何数据包，完成后只接受 suite 1。这样攻击者即使剥掉 caps，也无法把已声明 v2 的连接拖回 v1。
+固件侧在收到 AUTH `cryptoSuite=1` 后进入 v2 待完成状态：KEM_CT 完成前不接受任何数据包，完成后只接受 suite 1。KEM_CT 必须在 15 秒内到达（固件 `v2Poll`）；超时进入失败状态并丢弃延迟登记，断开或新的 AUTH 才能重来。这样攻击者即使剥掉 caps，也无法把已声明 v2 的连接拖回 v1。
 
 0.14.0 起，固件在 PAIRING 状态下收到 `cryptoSuite=1` 的 AUTH 时，先算 ECDH、下发 CHALLENGE 和 KEM_PUB，但**不把新登记写入 NVS**；只有 KEM_CT 解封装成功、K_sess 派生完成后才提交登记。v2 中断、失败或超时都会丢弃这次登记与临时 ECDH 私钥。旧客户端（AUTH 不带 suite 1）和 ATECC 构建仍按原有流程立即登记，保持一个版本周期的兼容。
 

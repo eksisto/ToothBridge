@@ -52,6 +52,10 @@ bool v2DecryptFragment(SecureSession* session, toothpaste_DataPacket* packet,
 bool v2HandleMessage(SecureSession* session, uint8_t type,
                      const uint8_t* data, size_t len);
 
+// Release an offer that never received KEM_CT within the deadline (15 s).
+// Returns true when the state was moved to kFailed.
+bool v2Poll(SecureSession* session, uint32_t nowMs);
+
 // True when the v2 VERIFY packet carried the transcript hash we expect.
 bool v2VerifyTranscript(const uint8_t* hash, size_t len);
 

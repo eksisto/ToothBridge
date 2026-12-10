@@ -38,6 +38,11 @@ constexpr size_t kPreferredFragmentPayload = 420;  // MTU 517
 constexpr size_t kMinFragmentPayload = 50;
 
 V2State s_state = V2State::kIdle;
+// Start of the current offer. The handshake is dead after this window: a peer
+// that asks for v2 and never sends KEM_CT would otherwise keep the connection
+// in kOffered (data refused) until it disconnects.
+uint32_t s_offeredAtMs = 0;
+constexpr uint32_t kHandshakeTimeoutMs = 15000;
 uint8_t s_kemPk[kKemPkLen];
 uint8_t s_kemSk[kKemSkLen];
 uint8_t s_k0[kSsLen];
@@ -133,6 +138,7 @@ void v2Reset()
     secureZero(s_transcript, sizeof(s_transcript));
     secureZero(s_kemPk, sizeof(s_kemPk));  // public, but keeps state deterministic
     s_state = V2State::kIdle;
+    s_offeredAtMs = 0;
 }
 
 bool v2Offer(SecureSession* session)
@@ -225,6 +231,7 @@ bool v2Offer(SecureSession* session)
     int64_t sendUs = esp_timer_get_time() - t0;
 
     s_state = V2State::kOffered;
+    s_offeredAtMs = static_cast<uint32_t>(esp_timer_get_time() / 1000);
     ESP_LOGI(TAG,
              "v2 offered: keygen=%lldus send=%lldus frag=%uB x %lu (MTU=%u), waiting KEM_CT",
              keygenUs, sendUs, static_cast<unsigned>(payload),
@@ -317,6 +324,17 @@ bool v2HandleMessage(SecureSession* session, uint8_t type,
              "v2 active: decaps=%lldus total=%lldus, K_sess installed (stack headroom %u B)",
              decapsUs, esp_timer_get_time() - t0,
              static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+    return true;
+}
+
+bool v2Poll(SecureSession* session, uint32_t nowMs)
+{
+    if (s_state != V2State::kOffered) return false;
+    if (nowMs - s_offeredAtMs <= kHandshakeTimeoutMs) return false;
+
+    ESP_LOGW(TAG, "v2 handshake timeout (%u ms), aborting",
+             static_cast<unsigned>(kHandshakeTimeoutMs));
+    failV2(session);
     return true;
 }
 

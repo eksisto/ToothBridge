@@ -7,6 +7,7 @@
 #include "handshake_reassembly.h"
 #include "esp_system.h"
 
+#include <atomic>
 #include <cstring>
 
 #include "host/ble_att.h"
@@ -60,6 +61,24 @@ void handshakeTransportInit()
     s_handshake.reset();
     unlockHandshake();
   }
+}
+
+// Connect/disconnect run on the NimBLE host task while v2/v3 state is owned by
+// packetTask. They request a reset instead of clearing the state under the
+// packet task's feet; packetTask applies it before decoding the next packet.
+static std::atomic<bool> s_resetRequested{false};
+
+void requestHandshakeReset()
+{
+  s_resetRequested.store(true, std::memory_order_release);
+}
+
+static void applyPendingHandshakeReset()
+{
+  if (!s_resetRequested.exchange(false, std::memory_order_acq_rel)) return;
+  toothpaste::v2Reset();
+  toothpaste::v3Reset();
+  handshakeTransportReset();
 }
 
 void handshakeTransportReset()
@@ -796,10 +815,16 @@ void packetTask(void* params)
   RawPacket pkt;
 
   while (true) {
+    // Apply a reset requested by onConnect/onDisconnect before touching any
+    // packet, including one that arrived while the task was blocked here.
+    applyPendingHandshakeReset();
+
     // Bounded wait instead of portMAX_DELAY so a half-reassembled handshake
     // message is released once its deadline passes even if no more fragments
     // arrive. Waking 10x/s costs nothing measurable.
     if (xQueueReceive(packetQueue, &pkt, pdMS_TO_TICKS(100)) == pdTRUE) {
+      // A reset can land between the check above and this receive.
+      applyPendingHandshakeReset();
       int64_t t0 = esp_timer_get_time();
 
       toothpaste_DataPacket toothPacket = toothpaste_DataPacket_init_default;
@@ -924,5 +949,8 @@ void packetTask(void* params)
     // reassembly timeout above; this stops a peer from holding the connection
     // in a half-finished handshake indefinitely.
     toothpaste::v3Poll(handshakeNowMs());
+
+    // Same overall guard for the v2 hybrid: KEM_CT must arrive within 15 s.
+    toothpaste::v2Poll(session, handshakeNowMs());
   }
 }
