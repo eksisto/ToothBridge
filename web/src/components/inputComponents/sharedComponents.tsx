@@ -337,6 +337,42 @@ interface ArrowKeyPadProps {
     sendEncrypted: SendEncrypted;
 }
 
+interface PresetButtonProps {
+    title: string;
+    enabled: boolean;
+    onPress: () => void;
+    Icon: ComponentType<{ className?: string }>;
+    className: string;
+}
+
+/**
+ * Button shared by the direction and media presets.
+ *
+ * `onMouseDown` cancels the default so the browser keeps focus in the hidden
+ * capture input. Chromium and Firefox move focus to a clicked <button>, the
+ * input then blurs, `isFocused` turns false and the whole capture surface stops
+ * forwarding until the user clicks it again. Same pattern as IconToggleButton in
+ * shared/buttons.tsx; the click still fires, so the action stays on onClick and
+ * keyboard activation keeps working.
+ */
+function PresetButton({ title, enabled, onPress, Icon, className }: PresetButtonProps) {
+    return (
+        <button
+            type="button"
+            title={title}
+            aria-label={title}
+            aria-disabled={!enabled}
+            onMouseDown={(event) => {
+                if (enabled) event.preventDefault();
+            }}
+            onClick={enabled ? onPress : undefined}
+            className={className}
+        >
+            <Icon className="h-5 w-5" />
+        </button>
+    );
+}
+
 interface ArrowKeyButtonProps {
     title: string;
     enabled: boolean;
@@ -346,20 +382,17 @@ interface ArrowKeyButtonProps {
 
 function ArrowKeyButton({ title, enabled, onPress, Icon }: ArrowKeyButtonProps) {
     return (
-        <button
-            type="button"
+        <PresetButton
             title={title}
-            aria-label={title}
-            aria-disabled={!enabled}
-            onClick={enabled ? onPress : undefined}
+            enabled={enabled}
+            onPress={onPress}
+            Icon={Icon}
             className={`w-10 h-10 flex items-center justify-center rounded-lg border border-ash bg-ink text-text select-none transition-colors ${
                 enabled
                     ? "cursor-pointer hover:border-graphite hover:bg-ash/40 active:bg-primary active:text-white active:border-transparent"
                     : "cursor-not-allowed opacity-50"
             }`}
-        >
-            <Icon className="h-5 w-5" />
-        </button>
+        />
     );
 }
 
@@ -416,18 +449,15 @@ function MediaPresetButton({ title, enabled, onPress, Icon, className = "w-10" }
     };
 
     return (
-        <button
-            type="button"
+        <PresetButton
             title={title}
-            aria-label={title}
-            aria-disabled={!enabled}
-            onClick={enabled ? handleClick : undefined}
+            enabled={enabled}
+            onPress={handleClick}
+            Icon={Icon}
             className={`h-10 flex items-center justify-center rounded-lg border border-ash select-none transition-colors ${
                 pressed ? "bg-primary text-white border-transparent" : "bg-ink text-text hover:border-graphite hover:bg-ash/40"
             } ${enabled ? "cursor-pointer" : "cursor-not-allowed opacity-50"} ${className}`}
-        >
-            <Icon className="h-5 w-5" />
-        </button>
+        />
     );
 }
 

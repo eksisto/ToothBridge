@@ -175,6 +175,7 @@ export default function KeyboardMouse({
 
     return (
         <div
+            data-capture-console=""
             className={`group hidden xl:flex flex-col flex-1 ${minHeightClassName} rounded-xl border bg-ink overflow-hidden transition-colors duration-300 ${
                 isFocused ? "border-primary/40" : "border-ash"
             }`}
@@ -241,6 +242,10 @@ export default function KeyboardMouse({
                             <>
                                 <button
                                     type="button"
+                                    // Keep the hidden input focused: clicking this
+                                    // CTA while capture was already live used to
+                                    // hand the surface back to "click to start".
+                                    onMouseDown={(event) => event.preventDefault()}
                                     onClick={requestConnect}
                                     className="pointer-events-auto inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary/85 cursor-pointer"
                                 >
@@ -303,7 +308,22 @@ export default function KeyboardMouse({
                     data-lpignore="true"
                     // Focus handlers
                     onFocus={() => setIsFocused(true)}
-                    onBlur={() => setIsFocused(false)}
+                    onBlur={(event) => {
+                        // Capture is live only while this input holds focus.
+                        // Buttons in the console (tool toggles, presets, the
+                        // shortcut menu, the connect CTA) move focus to
+                        // themselves, and giving it back here keeps `isFocused`
+                        // honest. The old `setIsFocused(false)` also stopped
+                        // capture, but the UI kept showing "click to start"
+                        // even when the input was still the focused element.
+                        const next = event.relatedTarget as HTMLElement | null;
+                        const consoleEl = event.currentTarget.closest('[data-capture-console]');
+                        if (next && consoleEl?.contains(next)) {
+                            event.currentTarget.focus();
+                            return;
+                        }
+                        setIsFocused(false);
+                    }}
                     // Keyboard event handlers
                     onKeyDown={handleKeyDown}
                     onKeyUp={handleKeyUp}

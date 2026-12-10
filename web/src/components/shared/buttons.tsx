@@ -57,7 +57,13 @@ export function KeyboardShortcutButton({ label, keySequence, wasSwipe, onSendKey
             onTouchStart={handleTouchStart}
             onTouchMove={handleTouchMove}
             onTouchEnd={handlePress}
-            onMouseDown={handlePress}
+            // Drive the press from mousedown, not click: canceling the default
+            // keeps focus in the hidden capture input, so choosing a shortcut
+            // no longer stops capture while the UI still says it is running.
+            onMouseDown={(e) => {
+                e.preventDefault();
+                handlePress();
+            }}
         >
             <span className="text-sm font-medium text-center px-2 line-clamp-2 break-words">{label}</span>
         </button>
