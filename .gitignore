@@ -18,6 +18,9 @@ firmware/sdkconfig.old
 # Temporary handoff document (see .agents/skills/handoff-docs)
 HANDOFF.md
 
+# Machine-specific toolchain paths
+.agents/environment.local.md
+
 # Python tools
 __pycache__/
 *.py[cod]
