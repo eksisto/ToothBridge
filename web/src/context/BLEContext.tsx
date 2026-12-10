@@ -31,8 +31,10 @@ import {
     clearKnownCaps,
     encapsulate,
     loadKnownCaps,
+    PairingCodeMismatchError,
     saveKnownCaps,
     PAIRING_LABEL_LEGACY,
+    PAIRING_LABEL_PENDING,
     PAIRING_LABEL_SCHEME,
 } from "../services/packetService/v2";
 import type { HandshakeIntent } from "../services/packetService/v2";
@@ -995,11 +997,16 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         if (!boardPackage) return false;
 
         if (!(await commitmentMatches(boardPackage, commitment))) {
-            throw new Error("Pairing code does not match the device identity");
+            throw new PairingCodeMismatchError();
         }
 
         await createPqcIdentity(dev.macAddress, boardPackage);
         await saveBase64(dev.macAddress, "IdentityScheme", "pending");
+        // An attempt that never completes must not look like a pairing from
+        // before the SHA-256 label migration: classifyPairingLabel() treats
+        // "pending" as "not confirmed yet", while a missing record turns into
+        // "legacy" and shows the misleading "device identity changed" banner.
+        await saveBase64(dev.macAddress, "LabelScheme", PAIRING_LABEL_PENDING);
         forgetKnownCaps(dev.macAddress);
 
         const label = await pqcIdentityLabel();

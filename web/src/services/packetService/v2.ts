@@ -141,6 +141,20 @@ export const PAIRING_LABEL_LEGACY = "legacy";
 export type PairingLabelState = "current" | "pending" | "legacy" | "unknown";
 
 /**
+ * The typed pairing code is not the SHA-256 commitment of the identity package
+ * the device published.
+ *
+ * A dedicated type rather than a message match: the pairing overlay shows the
+ * translated `ecdh.mismatch` guidance instead of the English Error text.
+ */
+export class PairingCodeMismatchError extends Error {
+    constructor() {
+        super("Pairing code does not match the device identity");
+        this.name = "PairingCodeMismatchError";
+    }
+}
+
+/**
  * Compare the label scheme recorded locally with the device capability.
  *
  * - current: local pairing already uses the SHA-256 label scheme.
