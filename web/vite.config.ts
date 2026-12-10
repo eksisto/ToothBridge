@@ -89,6 +89,16 @@ export default defineConfig({
             },
           },
           {
+            // Same-origin firmware manifests and images are signature-checked
+            // on every load (services/firmware/manifest*.ts), so they must never
+            // be replayed from a cache. The blanket https rule below matches
+            // same-origin absolute URLs too, and `cache: "no-store"` only
+            // affects the HTTP cache, not CacheStorage. Workbox matches in
+            // registration order, so this route comes first.
+            urlPattern: ({ url }) => url.pathname.startsWith('/firmware/'),
+            handler: 'NetworkOnly',
+          },
+          {
             urlPattern: /^https:\/\/.*$/i,
             handler: 'StaleWhileRevalidate',
             options: {
