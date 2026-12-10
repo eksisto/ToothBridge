@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
     keychain: new Map<string, string>(),
     idb: new Map<string, string>(),
+    // Commands that should fail, e.g. a locked or crashed keyring daemon.
+    failing: new Set<string>(),
 }));
 
 vi.mock("argon2-wasm-esm", () => ({
@@ -20,9 +22,15 @@ vi.mock("@tauri-apps/api/core", () => ({
             case "secret_available":
                 return true;
             case "secret_set":
+                if (h.failing.has("secret_set")) {
+                    throw "keychain write failed: DBus error: Message recipient disconnected";
+                }
                 h.keychain.set(key!, args!.value as string);
                 return undefined;
             case "secret_get":
+                if (h.failing.has("secret_get")) {
+                    throw "keychain read failed: Secrets.Unavailable";
+                }
                 return h.keychain.get(key!) ?? null;
             case "secret_delete":
                 return h.keychain.delete(key!);
@@ -73,6 +81,7 @@ beforeEach(() => {
     });
     h.keychain.clear();
     h.idb.clear();
+    h.failing.clear();
 });
 
 describe("keychain-backed storage", () => {
@@ -125,6 +134,34 @@ describe("keychain-backed storage", () => {
         // The index survives a second read -> filter -> write cycle.
         await ducky.deleteScript(second.id);
         await expect(ducky.listScripts()).resolves.toHaveLength(1);
+    });
+});
+
+describe("keychain failure fallback", () => {
+    it("degrades a failed keychain write to encrypted storage", async () => {
+        const storage = await freshStorage();
+        h.failing.add("secret_set");
+
+        await expect(storage.saveBase64("aa:bb", "SelfPublicKey", "BAAA...")).resolves.toBe(true);
+        expect(h.keychain.size).toBe(0);
+        expect(h.idb.get("aa:bb/SelfPublicKey")).toBeTruthy();
+
+        // Even after the keychain recovers, the value written during the
+        // outage must still be readable (keychain miss -> encrypted copy).
+        h.failing.delete("secret_set");
+        await expect(storage.loadBase64("aa:bb", "SelfPublicKey")).resolves.toBe("BAAA...");
+    });
+
+    it("falls back to the encrypted copy when the keychain read fails", async () => {
+        const storage = await freshStorage();
+        h.failing.add("secret_set");
+        await storage.saveBase64("aa:bb", "sharedSecret", "secret-value");
+        h.failing.clear();
+        h.failing.add("secret_get");
+
+        // The pairing must not be judged "unpaired" just because the keyring
+        // is locked at startup.
+        await expect(storage.loadBase64("aa:bb", "sharedSecret")).resolves.toBe("secret-value");
     });
 });
 

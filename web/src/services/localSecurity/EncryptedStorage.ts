@@ -561,16 +561,32 @@ export function getSessionSalt(): Uint8Array | null {
 }
 
 /**
+ * A failing OS keychain must not abort pairing or lose the value. The desktop
+ * keychain can be locked, mid-unlock, or (gnome-keyring) crash while the
+ * prompt is open; every operation degrades to the encrypted IndexedDB store.
+ */
+function warnKeychainFallback(operation: string, error: unknown): void {
+    console.warn(
+        `[EncryptedStorage] OS keychain ${operation} failed; using encrypted storage instead: `
+        + getErrorMessage(error)
+    );
+}
+
+/**
  * Save encrypted base64 data to IndexedDB (or the OS keychain on desktop)
  */
 export async function saveBase64(clientID: string, key: string, value: unknown): Promise<boolean> {
     if ((await resolveKeyStoreMode()) === "keychain" && isKeychainKey(key)) {
-        const { invoke } = await import("@tauri-apps/api/core");
-        // JSON, not String(): an object used to be stored as
-        // "[object Object]" and the original value was unrecoverable.
-        const encoded = JSON.stringify(value) ?? "null";
-        await invoke("secret_set", { key: `${clientID}/${key}`, value: encoded });
-        return true;
+        try {
+            const { invoke } = await import("@tauri-apps/api/core");
+            // JSON, not String(): an object used to be stored as
+            // "[object Object]" and the original value was unrecoverable.
+            const encoded = JSON.stringify(value) ?? "null";
+            await invoke("secret_set", { key: `${clientID}/${key}`, value: encoded });
+            return true;
+        } catch (error) {
+            warnKeychainFallback("write", error);
+        }
     }
     const encryptedValue = await encryptValue(value);
     return Storage.saveBase64(clientID, key, encryptedValue);
@@ -582,8 +598,19 @@ export async function saveBase64(clientID: string, key: string, value: unknown):
  */
 export async function loadBase64(clientID: string, key: string): Promise<unknown | null> {
     if ((await resolveKeyStoreMode()) === "keychain" && isKeychainKey(key)) {
-        const { invoke } = await import("@tauri-apps/api/core");
-        return decodeKeychainValue(await invoke<string | null>("secret_get", { key: `${clientID}/${key}` }));
+        try {
+            const { invoke } = await import("@tauri-apps/api/core");
+            const value = decodeKeychainValue(
+                await invoke<string | null>("secret_get", { key: `${clientID}/${key}` })
+            );
+            // A miss is not final: the value may have been written while the
+            // keychain was locked and therefore landed in encrypted storage.
+            if (value !== null) return value;
+        } catch (error) {
+            // A read that fails while the keychain is locked looks exactly
+            // like "never paired"; try the encrypted copy before saying that.
+            warnKeychainFallback("read", error);
+        }
     }
     try {
         const storedValue = await Storage.loadBase64(clientID, key);
@@ -608,8 +635,14 @@ export async function loadBase64(clientID: string, key: string): Promise<unknown
  */
 export async function deleteBase64(clientID: string, key: string): Promise<boolean> {
     if ((await resolveKeyStoreMode()) === "keychain" && isKeychainKey(key)) {
-        const { invoke } = await import("@tauri-apps/api/core");
-        return await invoke<boolean>("secret_delete", { key: `${clientID}/${key}` });
+        try {
+            const { invoke } = await import("@tauri-apps/api/core");
+            if (await invoke<boolean>("secret_delete", { key: `${clientID}/${key}` })) {
+                return true;
+            }
+        } catch (error) {
+            warnKeychainFallback("delete", error);
+        }
     }
     return Storage.deleteBase64(clientID, key);
 }
