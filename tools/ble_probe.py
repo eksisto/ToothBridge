@@ -1264,6 +1264,17 @@ async def run(args) -> int:
                                     "请用 --re-pair 重新配对")
                             if peer_unknown % 10 == 1:
                                 log(f"<== PEER_UNKNOWN × {peer_unknown}(等待配对模式:长按 BOOT 10 秒)")
+                        elif name == "HANDSHAKE_MTU_TOO_SMALL":
+                            # 链路装不下这条握手:固件不再静默,直接回报实际 MTU。
+                            board_mtu = (_hd[0] | (_hd[1] << 8)) if len(_hd) >= 2 else 0
+                            max_frags = _hd[2] if len(_hd) >= 3 else 0
+                            if args.expect_mtu_too_small:
+                                log(f"=== PASS: 固件回报链路装不下握手 "
+                                    f"(MTU {board_mtu}, max {max_frags} 片) ===")
+                                return 0
+                            log(f"!! 固件回报链路装不下握手 (MTU {board_mtu}, max {max_frags} 片);"
+                                "低 MTU 链路用 --expect-mtu-too-small 作为判据")
+                            return 6
                         else:
                             log(f"<== {name}")
                     if salt:
@@ -1602,6 +1613,9 @@ def main() -> int:
                     help="只跑本地握手分片/重组自检,不连接板子")
     ap.add_argument("--test-unsupported-suite", action="store_true",
                     help="发送 cryptoSuite=3 的数据包,验证固件回 UNSUPPORTED_SUITE")
+    ap.add_argument("--expect-mtu-too-small", action="store_true",
+                    help="要求固件在 AUTH 后回 HANDSHAKE_MTU_TOO_SMALL(13),用于验证"
+                         "低 MTU 链路的提前拒绝;收到 13 即 PASS")
     ap.add_argument("--all-zero-key", action="store_true",
                     help="连上后不发 AUTH,直接发一条用全 0 密钥封装的键盘包,"
                          "验证固件在建立会话前丢弃数据包(PH-01 开机窗口);"
@@ -1632,7 +1646,7 @@ def main() -> int:
             args.re_pair, args.pubkey_file, args.handshake_fault,
             args.handshake_dummy, args.handshake_partial,
             args.test_data_gate, args.test_unsupported_suite, args.verify_only,
-            args.v1, args.v2,
+            args.expect_mtu_too_small, args.v1, args.v2,
     )):
         ap.error("--all-zero-key runs on an unauthenticated connection: it cannot be "
                  "combined with another handshake or data-gate test")
