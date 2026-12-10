@@ -28,11 +28,17 @@ rdev = { version = "0.5", features = ["unstable_grab"], optional = true }
 # silently uses its in-memory mock store (set succeeds, get returns NoEntry)
 keyring = { version = "3", features = ["sync-secret-service"] }
 
+# X11 grab backend: no /dev/input permission needed. dlopen'd at runtime.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11-dl = { version = "2.21", optional = true }
+libc = { version = "0.2", optional = true }
+
 [features]
-# Global keyboard/mouse capture (phase 3). Requires libevdev-dev (Linux).
+# Global keyboard/mouse capture (phase 3). The evdev fallback needs
+# libevdev-dev (Linux); the X11 backend needs nothing beyond libX11 at runtime.
 # Build with: cargo build --features global-input / npm run build -- --features global-input
 default = []
-global-input = ["dep:rdev"]
+global-input = ["dep:rdev", "dep:x11-dl", "dep:libc"]
 
 [profile.release]
 panic = "abort"

@@ -65,7 +65,7 @@ ESP32-S3 固件（接收端）：解密，按包类型分发
 | `npm install` | 安装 Tauri CLI（根目录 `devDependencies`，首次需要） |
 | `npm run dev` | `tauri dev`：构建 UI（vite 1420）并打开桌面窗口 |
 | `npm run build` | `tauri build`：产出 deb / rpm（`src-tauri/target/release/bundle/`） |
-| `npm run build:full` | 同上，带 `global-input` feature（rdev 全局键鼠捕获，Linux 需 libevdev） |
+| `npm run build:full` | 同上，带 `global-input` feature（X11 全局键鼠捕获；其他会话回退 rdev，需 libevdev） |
 
 首次使用先在 `web/` 里 `npm ci` 安装 UI 依赖；Rust 工具链与 Tauri 系统依赖（Linux 需要 WebKitGTK 等）按 Tauri 2 官方文档安装。固件拉取失败时：本地已有 `public/firmware/manifest.json` 则保留并继续构建，否则失败。机制见 [docs/WEBAPP.md](docs/WEBAPP.md)。
 

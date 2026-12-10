@@ -63,6 +63,27 @@ describe("global capture event contract", () => {
         expect(sent).toHaveLength(0);
     });
 
+    it("maps protocol button ids to the click fields", () => {
+        // 1 = left, 2 = right, 3 = middle (src-tauri/src/input_event.rs).
+        const expected: Array<[number, "lClick" | "rClick" | "mClick"]> = [
+            [1, "lClick"],
+            [2, "rClick"],
+            [3, "mClick"],
+        ];
+        for (const [button, field] of expected) {
+            const { sent, send } = collect();
+            dispatchInputEvent(
+                { ...fixture, kind: "mouse_down", button, frames: null, deltaY: null },
+                send,
+            );
+            expect(sent).toHaveLength(1);
+            const packet = mousePacket(sent[0]);
+            for (const other of ["lClick", "rClick", "mClick"] as const) {
+                expect(packet[other]).toBe(other === field ? 1 : 0);
+            }
+        }
+    });
+
     it("splits oversized frame batches instead of dropping the packet", () => {
         const { sent, send } = collect();
         const frames = Array.from({ length: 45 }, (_, i) => ({ x: i, y: i }));

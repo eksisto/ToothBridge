@@ -17,6 +17,7 @@ import { mouseHandler } from "./mouseHandler";
 import { HIDMap } from "./HIDMap";
 import type { SendEncrypted } from "./mouseHandler";
 import { isTauriHost } from "../transport";
+import { getErrorMessage } from "../../lib/utils";
 
 interface InputEventPayload {
     kind: "key_down" | "mouse_frames" | "mouse_down" | "mouse_up" | "wheel";
@@ -105,15 +106,26 @@ export function useGlobalCapture(sendEncrypted: SendEncrypted, enabled = true): 
     const enabledRef = useRef(enabled);
     enabledRef.current = enabled;
 
-    // Probe the capture capability once on the desktop host
+    // Probe the capture capability once on the desktop host. The grab thread
+    // outlives the page, so a reloaded webview can inherit an active grab that
+    // has no listener left: every key is then swallowed with nowhere to go.
+    // Releasing it here is the only safe recovery.
     useEffect(() => {
         if (!isTauriHost()) return;
         let cancelled = false;
         void (async () => {
             try {
                 const { invoke } = await import("@tauri-apps/api/core");
-                const m = (await invoke<CaptureMode>("input_capture_mode")) ?? "none";
-                if (!cancelled) setMode(m);
+                const [captureMode, backendActive] = await Promise.all([
+                    invoke<CaptureMode>("input_capture_mode"),
+                    invoke<boolean>("input_grab_active").catch(() => false),
+                ]);
+                if (cancelled) return;
+                setMode(captureMode ?? "none");
+                if (backendActive) {
+                    console.warn("[capture] releasing a grab left running by a previous page");
+                    await invoke("input_stop_grab");
+                }
             } catch {
                 if (!cancelled) setMode("none");
             }
@@ -132,6 +144,33 @@ export function useGlobalCapture(sendEncrypted: SendEncrypted, enabled = true): 
         unlistenStoppedRef.current?.();
         unlistenStoppedRef.current = null;
     }, []);
+
+    // The backend flag is the authority on whether capture is running. It used
+    // to live only in this component, so a backend-side stop (grab thread
+    // exit, hotkey, link loss) left the toggle showing "capturing" while
+    // Ctrl+F12 had already stopped working. Poll while active and follow it.
+    useEffect(() => {
+        if (!isTauriHost() || !active) return;
+        let cancelled = false;
+        const id = setInterval(() => {
+            void (async () => {
+                try {
+                    const { invoke } = await import("@tauri-apps/api/core");
+                    const running = await invoke<boolean>("input_grab_active");
+                    if (cancelled || running) return;
+                    setActive(false);
+                    setError("Global input capture stopped; using window-focused capture.");
+                    teardown();
+                } catch {
+                    // A failed probe is not evidence of a stop; retry next tick.
+                }
+            })();
+        }, 1000);
+        return () => {
+            cancelled = true;
+            clearInterval(id);
+        };
+    }, [active, teardown]);
 
     const start = useCallback(() => {
         setError(null);
@@ -159,7 +198,7 @@ export function useGlobalCapture(sendEncrypted: SendEncrypted, enabled = true): 
                 }
                 setActive(true);
             } catch (e) {
-                setError(String(e));
+                setError(getErrorMessage(e));
             }
         })();
     }, [dispatch, mode]);
