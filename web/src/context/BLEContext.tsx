@@ -1565,7 +1565,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             }
 
         } catch (error) {
-            console.error("Connection failed", error);
+            console.error("Connection failed:", getErrorMessage(error));
         } finally {
             clearTimeout(scanTimeout);
             if (!parked && !connected) {
@@ -1586,7 +1586,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         setScanChoices(null);
         if (!tp) return;
         void connectWithTransport(tp, id).catch((error) => {
-            console.error("Connection failed", error);
+            console.error("Connection failed:", getErrorMessage(error));
             void tp.disconnect().catch(() => {});
             if (transportRef.current === tp) transportRef.current = null;
             setStatus(ConnectionStatus.disconnected);
