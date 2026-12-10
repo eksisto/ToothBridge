@@ -48,6 +48,17 @@ describe("unpackResponsePacket with unknown responseType values", () => {
             .toBe(ToothPacketPB.ResponsePacket_ResponseType.PONG);
     });
 
+    it("decodes HANDSHAKE_MTU_TOO_SMALL (13) so the UI can name the real cause", () => {
+        // A link that needs more than 32 fragments per message cannot carry a
+        // suite-2 signature; the firmware reports 13 instead of staying silent.
+        expect(ToothPacketPB.ResponsePacket_ResponseType.HANDSHAKE_MTU_TOO_SMALL).toBe(13);
+        expect(unpackResponsePacket(responseTypeBytes(13)).responseType)
+            .toBe(ToothPacketPB.ResponsePacket_ResponseType.HANDSHAKE_MTU_TOO_SMALL);
+        // The two handshake-only values stay distinct: 12 is a fragment, not an error.
+        expect(unpackResponsePacket(responseTypeBytes(12)).responseType)
+            .toBe(ToothPacketPB.ResponsePacket_ResponseType.HANDSHAKE_FRAGMENT);
+    });
+
     it("still decodes the pre-existing values", () => {
         for (const [wire, named] of [
             [0, ToothPacketPB.ResponsePacket_ResponseType.KEEPALIVE],

@@ -379,6 +379,27 @@ void runVectorFile(const char* path)
 
 }  // namespace
 
+// The board uses these numbers to refuse a handshake before sending anything
+// (HANDSHAKE_MTU_TOO_SMALL). MTU 200 is the documented lower bound: 104 B
+// fragments put the 3309 B signature in exactly 32.
+void testFragmentBudget()
+{
+    using toothpaste::handshakeFragmentCount;
+    constexpr uint32_t kSig = 3309;          // ML-DSA-65 signature
+    constexpr uint32_t kSuiteMax = 3328;     // kV3MaxMessageBytes
+
+    CHECK_EQ(handshakeFragmentCount(kSig, 104), 32);
+    CHECK_EQ(handshakeFragmentCount(kSig, 103), 33);
+    CHECK_EQ(handshakeFragmentCount(kSig, 89), 38);
+    CHECK_EQ(handshakeFragmentCount(kSig, 50), 67);
+    CHECK_EQ(handshakeFragmentCount(kSuiteMax, 104), 32);
+    CHECK_EQ(handshakeFragmentCount(kSuiteMax, 103), 33);
+    CHECK_EQ(handshakeFragmentCount(1, 104), 1);
+    CHECK_EQ(handshakeFragmentCount(0, 104), 1);
+    CHECK_EQ(handshakeFragmentCount(kSig, 0), 0);
+    CHECK(toothpaste::kMaxHandshakeFragments == 32);
+}
+
 int main(int argc, char** argv)
 {
     testSingleFragment();
@@ -386,6 +407,7 @@ int main(int argc, char** argv)
     testOutOfOrderAndMismatchDropState();
     testInvalidBounds();
     testMessageByteLimit();
+    testFragmentBudget();
     testTimeout();
     testFuzz();
 

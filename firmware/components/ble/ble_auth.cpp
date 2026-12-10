@@ -48,6 +48,17 @@ bool beginSuite2Auth(toothpaste_DataPacket* packet, SecureSession* session)
     return false;
   }
 
+  // Refuse a link that cannot carry the largest handshake message the suite-2
+  // transport defines (the ML-DSA-65 signature is the biggest real one, and
+  // kV3MaxMessageBytes is the ceiling every message is checked against).
+  // Without this the board sends nothing and the client waits out its 20 s
+  // timeout with a generic "handshake failed".
+  if (!toothpaste::v3FragmentsFitLink(toothpaste::kV3MaxMessageBytes)) {
+    ESP_LOGE(TAG, "Suite-2 signature does not fit the link; refusing AUTH");
+    toothpaste::v3ReportMtuTooSmall();
+    return false;
+  }
+
   if (!toothpaste::v3Begin(session, label, pairing)) {
     ESP_LOGE(TAG, "Suite-2 handshake start failed");
     notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_PEER_UNKNOWN, nullptr, 0);

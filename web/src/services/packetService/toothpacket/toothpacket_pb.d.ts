@@ -415,6 +415,14 @@ export enum ResponsePacket_ResponseType {
    * @generated from enum value: HANDSHAKE_FRAGMENT = 12;
    */
   HANDSHAKE_FRAGMENT = 12,
+
+  /**
+   * The requested handshake cannot be carried on this link: the negotiated
+   * ATT MTU would need more fragments than the transport allows (32).
+   *
+   * @generated from enum value: HANDSHAKE_MTU_TOO_SMALL = 13;
+   */
+  HANDSHAKE_MTU_TOO_SMALL = 13,
 }
 
 /**

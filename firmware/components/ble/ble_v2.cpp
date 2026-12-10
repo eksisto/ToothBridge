@@ -3,6 +3,8 @@
 #include <cstring>
 
 #include "ble.h"
+#include "StateManager.h"
+#include "handshake_reassembly.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "mbedtls/sha256.h"
@@ -176,13 +178,17 @@ bool v2Offer(SecureSession* session)
     const size_t payload = fragmentPayloadForMtu(mtu);
     if (payload < kMinFragmentPayload) {
         ESP_LOGE(TAG, "ATT MTU %u too small for KEM_PUB fragments", mtu);
+        // Nothing is sent below, so the transmitter would wait for KEM_PUB
+        // until its own timeout. Report the real cause instead.
+        reportMtuTooSmall(mtu);
         return failV2(session);
     }
-    const uint32_t fragCount =
-        static_cast<uint32_t>((kKemPkLen + payload - 1) / payload);
-    if (fragCount > 32) {
-        ESP_LOGE(TAG, "KEM_PUB needs %lu fragments (max 32)",
-                 static_cast<unsigned long>(fragCount));
+    const uint32_t fragCount = handshakeFragmentCount(kKemPkLen, payload);
+    if (fragCount > kMaxHandshakeFragments) {
+        ESP_LOGE(TAG, "KEM_PUB needs %lu fragments (max %u)",
+                 static_cast<unsigned long>(fragCount),
+                 static_cast<unsigned>(kMaxHandshakeFragments));
+        reportMtuTooSmall(mtu);
         return failV2(session);
     }
 

@@ -715,10 +715,13 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
     // The host, not the device, is the limiting side here: the board also
     // cannot carry a suite-2 signature on such a link, so "re-pair" would be
-    // wrong advice. Keep this distinct from the key-mismatch state.
-    const failV3Mtu = (message: string) => {
+    // wrong advice. One helper for both directions: the host rejecting a write
+    // (local MTU) and the board reporting HANDSHAKE_MTU_TOO_SMALL. Reset both
+    // runtimes because either suite may have been in flight.
+    const failMtuTooSmall = (message: string) => {
         if (!transportRef.current) return;
-        console.error("[v3]", message);
+        console.error("[mtu]", message);
+        resetV2Runtime();
         resetV3Runtime();
         resetSession();
         setStatus(ConnectionStatus.hostMtuTooSmall);
@@ -1033,7 +1036,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         const mtu = tp.mtu();
         const fragmentBytes = v3HandshakeFragmentBytes(mtu);
         if (fragmentBytes < V3_MIN_FRAGMENT_BYTES) {
-            failV3Mtu(
+            failMtuTooSmall(
                 `host ATT MTU ${mtu ?? "unknown"} allows ${fragmentBytes} B per fragment; `
                 + `suite 2 needs at least ${V3_MIN_FRAGMENT_BYTES} B`
             );
@@ -1050,7 +1053,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             }
         } catch (error) {
             if (isMtuWriteRejection(error)) {
-                failV3Mtu(`CLIENT_IDENTITY write rejected by the host's ATT MTU: ${getErrorMessage(error)}`);
+                failMtuTooSmall(`CLIENT_IDENTITY write rejected by the host's ATT MTU: ${getErrorMessage(error)}`);
             } else {
                 failV3(`CLIENT_IDENTITY failed: ${getErrorMessage(error)}`);
             }
@@ -1097,7 +1100,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         } catch (error) {
             if (generation !== connectionGenerationRef.current) return;
             if (isMtuWriteRejection(error)) {
-                failV3Mtu(`KEM_CT/CLIENT_SIG write rejected by the host's ATT MTU: ${getErrorMessage(error)}`);
+                failMtuTooSmall(`KEM_CT/CLIENT_SIG write rejected by the host's ATT MTU: ${getErrorMessage(error)}`);
             } else {
                 failV3(`KEM_CT/CLIENT_SIG failed: ${getErrorMessage(error)}`);
             }
@@ -1116,7 +1119,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                 // the 32-fragment cap, so waiting for the 20 s timeout would
                 // only turn a host limitation into a bogus key mismatch.
                 if (v3KemPubFragmentSizeRef.current < V3_MIN_FRAGMENT_BYTES) {
-                    failV3Mtu(
+                    failMtuTooSmall(
                         `device can only send ${v3KemPubFragmentSizeRef.current} B fragments; `
                         + `suite 2 needs at least ${V3_MIN_FRAGMENT_BYTES} B`
                     );
@@ -1321,6 +1324,19 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     } else {
                         setStatus(ConnectionStatus.unsupported);
                     }
+                }
+
+                else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.HANDSHAKE_MTU_TOO_SMALL) {
+                    // The board refused the handshake because the link cannot
+                    // carry it: fragmenting a signature into 32+ pieces is not
+                    // possible, so no amount of retrying or re-pairing helps.
+                    // detail = u16le ATT MTU + u8 max fragments.
+                    const detail = responsePacket.handshakeData;
+                    const boardMtu = detail.length >= 2 ? detail[0] | (detail[1] << 8) : 0;
+                    failMtuTooSmall(
+                        "device cannot carry the handshake on this link"
+                        + (boardMtu ? ` (board reports ATT MTU ${boardMtu})` : "")
+                    );
                 }
 
                 else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.DECRYPT_FAILED) {

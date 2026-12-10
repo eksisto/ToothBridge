@@ -1,14 +1,15 @@
 #include "ble_v3.h"
 
-#include <algorithm>
 #include <cstring>
 
 #include "ble.h"
 #include "SecureSession.h"
+#include "StateManager.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "host/ble_att.h"
+#include "handshake_reassembly.h"
 #include "identity_package.h"
 #include "mbedtls/sha256.h"
 #include "pb_encode.h"
@@ -124,15 +125,20 @@ bool sendBoardMessage(uint8_t type, const uint8_t* payload, size_t len)
         ESP_LOGE(TAG, "ATT MTU %u too small for suite-2 fragments (need >= %u)",
                  static_cast<unsigned>(mtu),
                  static_cast<unsigned>(kFragmentOverhead + kMinFragmentPayload));
+        v3ReportMtuTooSmall();
         return false;
     }
-    const uint32_t fragCount = static_cast<uint32_t>(
-        std::max<size_t>(1, (len + fragmentSize - 1) / fragmentSize));
-    if (fragCount > 32) {
-        ESP_LOGE(TAG, "Message needs %lu fragments at %u B (MTU %u, max 32)",
+    const uint32_t fragCount = handshakeFragmentCount(len, fragmentSize);
+    if (fragCount > kMaxHandshakeFragments) {
+        ESP_LOGE(TAG, "Message needs %lu fragments at %u B (MTU %u, max %u)",
                  static_cast<unsigned long>(fragCount),
                  static_cast<unsigned>(fragmentSize),
-                 static_cast<unsigned>(mtu));
+                 static_cast<unsigned>(mtu),
+                 static_cast<unsigned>(kMaxHandshakeFragments));
+        // The peer is waiting for this message and will not get it. Tell it
+        // why instead of letting the 20 s handshake timeout report a generic
+        // failure (the MTU is a host-side setting the user can act on).
+        v3ReportMtuTooSmall();
         return false;
     }
 
@@ -354,6 +360,21 @@ bool completeHandshake(SecureSession* session, const uint8_t* sig, size_t sigLen
 }
 
 }  // namespace
+
+// Report a link that cannot carry a suite-2 message at all. Without this the
+// board sends nothing and the transmitter waits for a message that was never
+// sent, then reports a generic handshake timeout.
+void v3ReportMtuTooSmall()
+{
+    reportMtuTooSmall((bleConnId != 0) ? ble_att_mtu(bleConnId) : 0);
+}
+
+bool v3FragmentsFitLink(size_t messageBytes)
+{
+    const size_t fragmentSize = fragmentPayloadForMtu();
+    if (fragmentSize < kMinFragmentPayload) return false;
+    return handshakeFragmentCount(messageBytes, fragmentSize) <= kMaxHandshakeFragments;
+}
 
 void enterPqcPairingMode(SecureSession* session)
 {

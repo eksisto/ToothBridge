@@ -149,6 +149,13 @@ void notifyFileResponse(toothpaste_ResponsePacket_ResponseType responseType, con
 // notification did not reach a subscriber; the caller must fail the handshake
 // instead of waiting for a reply to a message the peer never saw.
 bool notifyHandshakeFragment(const uint8_t* iv, const uint8_t* ciphertext, size_t ciphertextLen, const uint8_t* tag);
+
+// Report that the negotiated ATT MTU cannot carry the handshake: sends
+// HANDSHAKE_MTU_TOO_SMALL (detail = u16le MTU + u8 fragment budget), logs the
+// MTU, and moves the board to DROP. The response is small enough to fit any
+// link. Every caller that gives up because of the link budget uses this.
+void reportMtuTooSmall(uint16_t mtu);
+
 // One plaintext HandshakePacket fragment (suite 2, PQC_PLAN.md batch 5).
 bool notifyHandshakePlain(const uint8_t* fragment, size_t fragmentLen);
 void fileTransferReset();

@@ -199,6 +199,27 @@ void notifyFileResponse(toothpaste_ResponsePacket_ResponseType responseType,
   (void)sendResponse(responseType, nullptr, 0, fileData, fileDataLen, nullptr, 0);
 }
 
+static bool notifyMtuTooSmall(uint16_t mtu)
+{
+  // The error itself is tiny, so it still fits a link that cannot carry a
+  // handshake: u16le ATT MTU + u8 fragment budget.
+  uint8_t detail[3] = {
+    static_cast<uint8_t>(mtu & 0xff),
+    static_cast<uint8_t>((mtu >> 8) & 0xff),
+    static_cast<uint8_t>(toothpaste::kMaxHandshakeFragments),
+  };
+  return sendResponse(toothpaste_ResponsePacket_ResponseType_HANDSHAKE_MTU_TOO_SMALL,
+                      nullptr, 0, nullptr, 0, detail, sizeof(detail));
+}
+
+void reportMtuTooSmall(uint16_t mtu)
+{
+  ESP_LOGE(TAG, "Handshake cannot fit the link (MTU %u, max %u fragments)",
+           (unsigned)mtu, (unsigned)toothpaste::kMaxHandshakeFragments);
+  notifyMtuTooSmall(mtu);
+  stateManager->setState(DROP);
+}
+
 bool notifyHandshakeFragment(const uint8_t* iv, const uint8_t* ciphertext,
                              size_t ciphertextLen, const uint8_t* tag)
 {

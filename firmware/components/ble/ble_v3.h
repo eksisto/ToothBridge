@@ -65,6 +65,15 @@ bool v3HandleMessage(SecureSession* session, uint8_t type,
 // True when a VERIFY packet carried the transcript hash we expect.
 bool v3VerifyTranscript(const uint8_t* hash, size_t len);
 
+// True when a message of this size fits the link's fragment budget (32
+// fragments at the negotiated MTU). AUTH uses it to refuse early instead of
+// letting the client time out waiting for KEM_PUB.
+bool v3FragmentsFitLink(size_t messageBytes);
+
+// Send HANDSHAKE_MTU_TOO_SMALL (detail: u16le ATT MTU, u8 max fragments) and
+// move to DROP. Called when a board message cannot be fragmented to fit.
+void v3ReportMtuTooSmall();
+
 // Release a suite-2 handshake that has not completed within the deadline.
 // Returns true when the state was moved to kFailed.
 bool v3Poll(uint32_t nowMs);

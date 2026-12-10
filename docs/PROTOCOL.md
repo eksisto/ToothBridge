@@ -165,6 +165,7 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 | FILE_CLEARED (10) | 清空结果，`fileData[0]` = 0 成功 / 1 失败 |
 | UNSUPPORTED_SUITE (11) | 收到本固件不支持的 `DataPacket.cryptoSuite`。每次连接只发第一条 |
 | HANDSHAKE_FRAGMENT (12) | 板子 → 发射端的握手指令分片，载荷在 `handshakeData`，见「握手分片传输」 |
+| HANDSHAKE_MTU_TOO_SMALL (13) | 当前链路的 ATT MTU 装不下这次握手：单条消息会超过 32 片。`handshakeData` = `mtu u16` + `maxFragments u8`（当前恒 32）。发射端应提示「本机蓝牙链路太小」，而不是重试或重新配对 |
 
 `fileData` 上限 64 B；`challengeData` 仍只用于认证。文件响应的二进制布局：
 
@@ -263,6 +264,8 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 | 16–31 | — | 未来扩展 |
 
 套件支持位与 `cryptoSuite` 数值的对应关系：`caps & (1 << (7 + suite))`，suite 取 1–8。
+
+`HANDSHAKE_MTU_TOO_SMALL (13)` 是能力位的运行时补充：位 3 只说明「固件支持 suite 2」，不说明「这条链路能跑完」。固件在真正发送握手消息之前按当前 MTU 算分片数，超过 32 片就回 13 而不是静默（具体检查点见「Suite 2」一节的链路阈值段）。发射端收到 13 必须按「链路太小」处理，不停在 `connected`，也不落到 `mismatch`。
 
 发射端只在对应位存在时才启用新流程；未知位必须忽略。旧发射端忽略未知 protobuf 字段，行为不变。
 
@@ -387,7 +390,14 @@ Suite 2 不再使用 ECDH：身份是 ML-DSA-65（FIPS 204）签名，密钥交�
 
 整套 suite 2 握手有 15 秒总时限（固件 `v3Poll`），单条消息仍受 5000 ms 重组超时限制；超时后固件进入失败状态并拒绝数据，断开或新的 AUTH 才能重来。
 
-Suite 2 的端到端下限是 **ATT MTU 200**。ML-DSA-65 签名 3309 B，在 32 片上限下每片至少要 `ceil(3309 / 32) = 104 B`；固件按 `min(420, mtu - 96)` 分片，MTU 200 正好给出 104 B，MTU 185 只有 89 B（需要 38 片，超过上限）。低于 146 时固件直接报错而不是发出超长通知；146–199 在分片数检查处失败并记录实际 MTU，握手不会进入等待。
+Suite 2 的端到端下限是 **ATT MTU 200**。ML-DSA-65 签名 3309 B，在 32 片上限下每片至少要 `ceil(3309 / 32) = 104 B`；固件按 `min(420, mtu - 96)` 分片，MTU 200 正好给出 104 B，MTU 185 只有 89 B（需要 38 片，超过上限）。
+
+链路装不下时固件**主动回报**而不是静默超时，两个套件的检查点不同：
+
+- **suite 2**：AUTH 之后、CHALLENGE 之前，用 `kV3MaxMessageBytes`（3328 B，最大消息即 ML-DSA-65 签名 3309 B）预检。超 32 片就回 `HANDSHAKE_MTU_TOO_SMALL (13)` 并丢弃这次 AUTH，握手保持 `kIdle`，发射端收到后直接提示链路太小。发送途中（`sendBoardMessage()`）如果才发现同一问题，也回 13，此时状态机转 `kFailed`。
+- **v2**：AUTH 已被接受，ECDH 与 K0 已经完成，检查在 `v2Offer()` 里做（KEM_PUB 是第一条要发的大消息）。`mtu - 96` 小于 50 B 或 KEM_PUB 超过 32 片，都回 13 再 `failV2()`；**一个 KEM_PUB 分片都不会发**。
+
+`handshakeData` 是 `mtu u16 LE + maxFragments u8`（当前恒 32，与接收端重组上限同源）。
 
 客户端在拿不到 MTU 时使用保守的 **104 B** 分片：104 B 明文分片序列化后约 154 B，ATT MTU 157 即可写入。旧实现固定 160 B（约 213 B 线长），要求 MTU ≥ 216，0.15.x 起不再使用。拿得到 MTU 时（未来的 Tauri 后端）按同一 `mtu - 96` 公式计算，结果低于 104 B 就报“本机 MTU 过小”，不进入握手。
 

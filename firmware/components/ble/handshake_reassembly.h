@@ -72,6 +72,20 @@ private:
     bool active_ = false;
 };
 
+// Sender-side budget. feed() enforces the same ceiling on the receiving side,
+// so a sender that stays within it cannot produce a message the peer drops.
+constexpr uint32_t kMaxHandshakeFragments = HandshakeReassembler::kMaxFragments;
+
+// Fragments needed for `bytes` at `fragmentBytes` each. An empty message still
+// travels as one (empty) fragment. A zero fragment size returns 0, which every
+// caller treats as "this link cannot carry a handshake".
+constexpr uint32_t handshakeFragmentCount(size_t bytes, size_t fragmentBytes)
+{
+    if (fragmentBytes == 0) return 0;
+    const size_t count = (bytes + fragmentBytes - 1) / fragmentBytes;
+    return static_cast<uint32_t>(count == 0 ? 1 : count);
+}
+
 }  // namespace toothpaste
 
 #endif  // HANDSHAKE_REASSEMBLY_H

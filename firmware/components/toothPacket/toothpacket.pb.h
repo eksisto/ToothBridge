@@ -43,7 +43,13 @@ typedef enum _toothpaste_ResponsePacket_ResponseType {
     toothpaste_ResponsePacket_ResponseType_FILE_ERROR = 9, /* file transfer failed (fileData: id, code, message) */
     toothpaste_ResponsePacket_ResponseType_FILE_CLEARED = 10, /* uploaded files cleared (fileData: status) */
     toothpaste_ResponsePacket_ResponseType_UNSUPPORTED_SUITE = 11, /* incoming DataPacket.cryptoSuite is not implemented */
-    toothpaste_ResponsePacket_ResponseType_HANDSHAKE_FRAGMENT = 12 /* receiver -> transmitter handshake fragment (handshakeData) */
+    toothpaste_ResponsePacket_ResponseType_HANDSHAKE_FRAGMENT = 12, /* receiver -> transmitter handshake fragment (handshakeData) */
+    /* The requested handshake cannot be carried on this link. Sent right after
+ AUTH when the negotiated ATT MTU would need more fragments than the transport
+ allows (max 32), because truncating the messages to fit leaves the
+ transmitter waiting for a signature that was never sent. Transmitter answers
+ by telling the user, not by retrying. */
+    toothpaste_ResponsePacket_ResponseType_HANDSHAKE_MTU_TOO_SMALL = 13
 } toothpaste_ResponsePacket_ResponseType;
 
 /* Struct definitions */

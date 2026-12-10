@@ -204,6 +204,7 @@ KEM_PUB 用 K0 加密，目的是让主动攻击者无法替换它。没有这�
 | `ResponsePacket.caps` | 同上 | 2–4 字节 | 随 CHALLENGE 下发，旧发射端忽略未知字段 |
 | `ResponsePacket.handshakeData` | 同上 | ≤ 480 字节 | 新增，板子 → 发射端的握手指令分片，含 iv/tag（批次 1 补充） |
 | `ResponseType.UNSUPPORTED_SUITE / HANDSHAKE_FRAGMENT` | 同上 | 0 | 新增枚举值，旧发射端忽略未知通知 |
+| `ResponseType.HANDSHAKE_MTU_TOO_SMALL (13)` | 同上 | 0 | 新增枚举值；链路装不下握手时提前回报，`handshakeData = mtu u16 + maxFragments u8` |
 | 分片字段真正启用 | `DataPacket.packetNumber/totalPackets` | 0 | 字段已存在，`ECDHContext.tsx:339-340` 目前固定填 1 |
 | 配对身份标签 | `SecureSession::hashKey` | 0 | 换算法后旧登记失效，需重新配对 |
 
