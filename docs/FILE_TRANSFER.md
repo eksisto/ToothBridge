@@ -108,6 +108,8 @@ ACK 往返限制，后续调优方向是加大在途窗口（`WRITE_WINDOW`）�
   - MTU <240：name ≤32 B、mime 为空；
   - 更低 MTU 自动降到 ≥64 B；低于 160 不启用文件传输。
 - name 与 mime 的上限都是 **UTF-8 字节数**，不是字符数，截断必须落在码点边界上。
+  截断只保留前 N 个字节，后缀不特殊保留：40 个汉字正好占满 120 B 时，文件名会丢掉
+  `.xlsx` 这类扩展名。
   固件侧数组是 `char name[121]` / `char mime[41]`：nanopb 的 `max_size` 含结尾 NUL，
   所以 `shared/toothpacket.options` 写 121/41，实际容纳 120/40 字节。写小了会让
   `pb_dec_string` 报 `string overflow`、整个 EncryptedData 解码失败，而固件只打一行日志、

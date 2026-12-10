@@ -43,6 +43,10 @@ UpdateOverlay 加载时用同一套逻辑再验一次签名，刷写前对下载
 
 失败行为：签名或哈希不通过时整轮失败，不回退到旧清单。`GITHUB_TOKEN` 可避免匿名限流（60 次/小时）。其他错误（断网、限流、API 变更）在 CI（设置了 `CI` 环境变量）中直接导致构建失败；本地运行时若已有 `public/firmware/manifest.json` 则保留并警告，否则失败——离线开发要求至少成功拉取过一次。找不到任何 `fw-v*` Release 属于校验类错误，一律退出码 1，不会退到 `app-v*` 或 `v*` Release 上。`public/firmware/` 已 gitignore。
 
+本地复用旧清单时注意 tag 格式：`UpdateOverlay` 按 `^fw-v…` 校验清单的 `tag`，不符合的
+（例如手写的 `v-local-test` 占位文件）会被判成“签名校验失败”而不是“暂时不可用”。
+验收离线分支前，先删掉 `public/firmware/` 或把占位清单改成合法 tag。
+
 发布侧用 `tools/sign_firmware.py` 签名与验证，密钥用 `tools/firmware_signing_key.py` 生成。公钥固定在 `src/services/firmware/firmwarePublicKey.json`，指纹随发布说明公布。
 
 该脚本直接导入 `src/services/firmware/manifest.ts`（签名验证逻辑只有一份），因此 Node 需 22.18+（内置类型剥离）。`npm run dev` 与 `npm run build` 同样受此限制。
