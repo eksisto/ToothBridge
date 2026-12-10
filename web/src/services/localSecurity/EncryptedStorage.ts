@@ -38,6 +38,19 @@ function isKeychainKey(key: string): boolean {
     return KEYCHAIN_KEYS.has(key);
 }
 
+/**
+ * The password does not decrypt the stored validation token.
+ *
+ * A dedicated type so the unlock dialog can show its translated message: the
+ * raw English text used to reach the zh-CN UI as-is.
+ */
+export class IncorrectPasswordError extends Error {
+    constructor() {
+        super("Incorrect password");
+        this.name = "IncorrectPasswordError";
+    }
+}
+
 // Values written through the keychain are JSON so objects and arrays survive
 // the round trip. Strings written by older builds are read back as-is.
 function decodeKeychainValue(raw: string | null): unknown | null {
@@ -249,7 +262,7 @@ export async function unlockWithPassword(password: string): Promise<{ success: t
 
         // If token exists and verification failed, password is wrong
         if (validationResult === false) {
-            throw new Error("Incorrect password");
+            throw new IncorrectPasswordError();
         }
 
         // If no token exists yet, create one (first unlock)

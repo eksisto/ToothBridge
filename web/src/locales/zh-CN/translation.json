@@ -118,7 +118,8 @@
         "errorUnlock": "解锁失败",
         "errorSetup": "设置失败",
         "errorRecovery": "恢复失败：{{message}}",
-        "errorReset": "重置失败：{{message}}"
+        "errorReset": "重置失败：{{message}}",
+        "errorWrongPassword": "密码不正确，请重新输入。"
     },
     "devicePicker": {
         "title": "选择设备",

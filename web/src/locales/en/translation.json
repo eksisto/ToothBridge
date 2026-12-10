@@ -118,7 +118,8 @@
         "errorUnlock": "Unlock failed",
         "errorSetup": "Setup failed",
         "errorRecovery": "Recovery failed: {{message}}",
-        "errorReset": "Reset failed: {{message}}"
+        "errorReset": "Reset failed: {{message}}",
+        "errorWrongPassword": "Incorrect password — check it and try again."
     },
     "devicePicker": {
         "title": "Select a device",

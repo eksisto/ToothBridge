@@ -6,7 +6,7 @@ import { Button, Typography, Input } from "@material-tailwind/react";
 // pre-existing usages preserved as-is with `@ts-expect-error` rather than guessing a
 // redesign of the loading/label UX — see TYPESCRIPT_MIGRATION.md's material-tailwind note.
 import { ShieldCheckIcon } from '@heroicons/react/24/outline';
-import { unlockWithPassword, unlockPasswordless } from '../../services/localSecurity/EncryptedStorage';
+import { unlockWithPassword, unlockPasswordless, IncorrectPasswordError } from '../../services/localSecurity/EncryptedStorage';
 import { authStateManager, AuthState } from '../../services/localSecurity/AuthStateManager';
 import { getErrorMessage } from '../../lib/utils';
 
@@ -59,7 +59,7 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
             onAuthSuccess();
         } catch (e: unknown) {
             console.error("[AuthenticationOverlay] Password unlock error:", e);
-            setError(t('auth.errorUnlock'));
+            setError(e instanceof IncorrectPasswordError ? t('auth.errorWrongPassword') : t('auth.errorUnlock'));
             setIsLoading(false);
         }
     };
