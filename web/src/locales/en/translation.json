@@ -16,6 +16,7 @@
         "repairDevice": "Re-pair Device",
         "disconnect": "Disconnect",
         "disconnectTooltip": "Close the Bluetooth link to this device.",
+        "disconnectDuringTransfer": "Transfer in progress: cancel it on the Files page before disconnecting.",
         "disconnectToUpdate": "Disconnect first: updating re-enumerates USB and would drop the session.",
         "updateNeedsIdleLink": "Connect a device first.",
         "toggleMenu": "Toggle menu",

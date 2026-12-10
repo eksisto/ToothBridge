@@ -675,14 +675,24 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                     )}
 
                     {status !== ConnectionStatus.disconnected && (
-                        <ActionItem
-                            active={false}
-                            disabled={fileTransferActive}
-                            onClick={() => void disconnect()}
-                            Icon={SignalSlashIcon}
-                            label={t('navbar.disconnect')}
-                            title={t('navbar.disconnectTooltip')}
-                        />
+                        // A disabled button swallows hover events in some
+                        // webviews, so the reason lives on a wrapper: the
+                        // pointer still gets a tooltip while the item is greyed
+                        // out during a transfer.
+                        <div
+                            className="block"
+                            title={fileTransferActive
+                                ? t('navbar.disconnectDuringTransfer')
+                                : t('navbar.disconnectTooltip')}
+                        >
+                            <ActionItem
+                                active={false}
+                                disabled={fileTransferActive}
+                                onClick={() => void disconnect()}
+                                Icon={SignalSlashIcon}
+                                label={t('navbar.disconnect')}
+                            />
+                        </div>
                     )}
                 </div>
 
@@ -809,17 +819,24 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                         )}
 
                         {status !== ConnectionStatus.disconnected && (
-                            <button
-                                disabled={fileTransferActive}
-                                className={mobileItemClass(false)}
-                                onClick={() => {
-                                    void disconnect();
-                                    setIsOpen(false);
-                                }}
+                            <div
+                                className="block"
+                                title={fileTransferActive
+                                    ? t('navbar.disconnectDuringTransfer')
+                                    : t('navbar.disconnectTooltip')}
                             >
-                                <SignalSlashIcon className="h-5 w-5" />
-                                <span>{t('navbar.disconnect')}</span>
-                            </button>
+                                <button
+                                    disabled={fileTransferActive}
+                                    className={mobileItemClass(false)}
+                                    onClick={() => {
+                                        void disconnect();
+                                        setIsOpen(false);
+                                    }}
+                                >
+                                    <SignalSlashIcon className="h-5 w-5" />
+                                    <span>{t('navbar.disconnect')}</span>
+                                </button>
+                            </div>
                         )}
                     </div>
 

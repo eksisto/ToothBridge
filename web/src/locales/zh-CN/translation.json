@@ -16,6 +16,7 @@
         "repairDevice": "重新配对设备",
         "disconnect": "断开",
         "disconnectTooltip": "断开与该设备的蓝牙连接。",
+        "disconnectDuringTransfer": "传输进行中：先在文件页取消传输，再断开连接。",
         "disconnectToUpdate": "请先断开连接：刷写会让 USB 重新枚举，正在使用的会话会被打断。",
         "updateNeedsIdleLink": "请先连接设备。",
         "toggleMenu": "切换菜单",
