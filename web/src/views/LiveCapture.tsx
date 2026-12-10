@@ -291,6 +291,19 @@ export default function LiveCapture() {
     // reports window-focused capture as the fallback mode.
     const globalCapture = useGlobalCapture(sendEncrypted, status === ConnectionStatus.ready);
 
+    // Ending a global capture leaves focus on the toggle button (or on the
+    // window, for the Ctrl+F12 hotkey). The hidden input is where the
+    // window-focused keyboard path listens, so hand it back: otherwise the
+    // board's own output has nowhere to land and the UI looks dead.
+    const wasGlobalCapturing = useRef(false);
+    useEffect(() => {
+        if (wasGlobalCapturing.current && !globalCapture.active
+            && status === ConnectionStatus.ready) {
+            inputRef.current?.focus();
+        }
+        wasGlobalCapturing.current = globalCapture.active;
+    }, [globalCapture.active, status, inputRef]);
+
     return (
         <div className="flex flex-col flex-1 w-full gap-3 p-3 md:p-4 bg-transparent text-text z-10 min-h-0 overflow-y-auto">
             {globalCapture.mode !== null && (
