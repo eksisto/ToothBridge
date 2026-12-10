@@ -111,12 +111,16 @@ export default function Files() {
                 const refreshed = await requestFileCaps();
                 if (refreshed) caps = refreshed;
             }
-            setCurrent(null);
             setFiles([]);
             setMessage(t("files.done"));
         } catch (err) {
             setError(t("files.error", { message: getErrorMessage(err) }));
         } finally {
+            // The row's progress bar and phase label describe a transfer that is
+            // over on both paths. Leaving them up on failure froze the bar at the
+            // last reported byte and kept saying "sending" for a transfer that had
+            // already stopped.
+            setCurrent(null);
             setBusy(false);
         }
     };
@@ -191,7 +195,19 @@ export default function Files() {
                 )}
 
                 {linkTooSmall && (
-                    <div className="rounded-lg border border-orange/40 bg-orange/10 px-4 py-3 text-sm text-orange">{t("files.linkTooSmall")}</div>
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-orange/40 bg-orange/10 px-4 py-3 text-sm text-orange">
+                        <span>{t("files.linkTooSmall")}</span>
+                        {/* FILE_CAPS read before the MTU exchange reports maxChunk 0 and
+                            never refreshes itself, so without this the only way out was
+                            to disconnect and reconnect. */}
+                        <button
+                            type="button"
+                            className="rounded-md border border-orange/40 px-3 py-1.5 text-xs hover:bg-orange/10 transition-colors cursor-pointer"
+                            onClick={() => void requestFileCaps()}
+                        >
+                            {t("files.refresh")}
+                        </button>
+                    </div>
                 )}
 
                 {fileCaps && (
