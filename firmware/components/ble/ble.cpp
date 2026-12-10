@@ -96,8 +96,12 @@ void DeviceServerCallbacks::onConnect(BLEServer* bluServer)
     bleConnId = bluServer->getConnId();
     int phyRc = ble_gap_set_prefered_le_phy(bleConnId, BLE_GAP_LE_PHY_2M_MASK,
                                             BLE_GAP_LE_PHY_2M_MASK, 0);
-    ESP_LOGI(TAG, "conn=%u MTU=%u, 2M PHY request rc=%d", bleConnId,
-             ble_att_mtu(bleConnId), phyRc);
+    // ble_att_mtu() is the local maximum until the peer completes the MTU
+    // exchange, so this line is the preference, not the negotiated value. The
+    // figures that matter (fragment size, fragment count) are logged by the
+    // handshake itself once the exchange has finished.
+    ESP_LOGI(TAG, "conn=%u local MTU max=%u (exchange pending), 2M PHY request rc=%d",
+             bleConnId, ble_att_mtu(bleConnId), phyRc);
     // A fresh connection starts with no in-flight handshake and no throttles.
     // packetTask applies the reset before it decodes the next packet.
     requestHandshakeReset();
