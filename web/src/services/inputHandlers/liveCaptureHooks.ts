@@ -4,6 +4,7 @@ import { BLEContext, ConnectionStatus } from "../../context/BLEContext";
 
 import { createKeyboardStream } from '../packetService/packetFunctions';
 import { keyboardHandler } from './keyboardHandler';
+import { toHidAscii } from '../../lib/hidText';
 
 
 export function useInputController() {
@@ -26,6 +27,11 @@ export function useInputController() {
     // lifetime: a second "IME" flag set and cleared inside beforeinput never
     // affected the keydown guard it was meant for.
     const isComposingRef = useRef(false); // compositionStart -> compositionEnd
+
+    // Set when the user typed something the HID text path cannot send (CJK,
+    // accents, emoji). The view names the limitation instead of dropping the
+    // characters silently.
+    const [nonAsciiDropped, setNonAsciiDropped] = useState(false);
   
 
     // None of the send paths may advance the buffer while the link is down or
@@ -149,9 +155,14 @@ export function useInputController() {
         }, DEBOUNCE_INTERVAL_MS);
     }, [sendDiff]);
 
-    // Update the current debounce session's buffer and reset debounce timer
+    // Update the current debounce session's buffer and reset debounce timer.
+    // The buffer only ever holds text the device can type, otherwise a dropped
+    // character would still occupy a slot and the next Backspace would delete
+    // the wrong thing on the target host.
     function updateBufferAndSend(newBuffer: string) {
-        bufferRef.current = newBuffer;
+        const hid = toHidAscii(newBuffer);
+        if (hid.dropped > 0) setNonAsciiDropped(true);
+        bufferRef.current = hid.text;
         scheduleSend();
     }
 
@@ -273,13 +284,14 @@ export function useInputController() {
     };
 
 
-    // Handle paste events (append pasted text to buffer)
+    // Handle paste events (append pasted text to buffer). Routed through
+    // updateBufferAndSend like every other text path: writing bufferRef
+    // directly let non-ASCII text into the buffer, so the next keystroke was
+    // computed as a shrink and sent a Backspace that deleted host text the user
+    // never typed here.
     function handlePaste(e: ClipboardEvent<HTMLInputElement>) {
         e.preventDefault();
-        const newBuffer = bufferRef.current + e.clipboardData.getData("text");
-        bufferRef.current = newBuffer;
-        scheduleSend();
-        return;
+        updateBufferAndSend(bufferRef.current + e.clipboardData.getData("text"));
     }
 
     // When the input is a result of an IME non-composition event, it contains NEW data
@@ -364,5 +376,6 @@ export function useInputController() {
         handleCompositionStart,
         handleCompositionEnd,
         handleOnChange,
+        nonAsciiDropped,
     };
 }

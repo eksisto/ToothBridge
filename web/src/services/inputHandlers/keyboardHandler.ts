@@ -40,6 +40,15 @@ export const keyboardHandler = {
         const isAsciiCharacter =
             typeof key === 'string' && key.length === 1 && key.charCodeAt(0) <= 0x7f;
 
+        // A single non-ASCII character has no encoding: its UTF-16 value is not
+        // a HID usage, so the firmware would send an unrelated key. Modifiers
+        // used to bypass the ASCII check and leak such values (Shift + "é").
+        const isNonAsciiCharacter =
+            typeof key === 'string' && key.length === 1 && key.charCodeAt(0) > 0x7f;
+        if (isNonAsciiCharacter) {
+            return false;
+        }
+
         // Only send if we have valid data
         const hasModifier = Array.isArray(modifiers) && modifiers.length > 0;
         if (hasModifier || HIDMap[key] !== undefined || isAsciiCharacter) {

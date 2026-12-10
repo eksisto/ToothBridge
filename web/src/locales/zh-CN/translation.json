@@ -241,7 +241,9 @@
         "mouseLeft": "左键",
         "mouseMid": "中键",
         "mouseRight": "右键",
-        "enablePassthroughHint": "开启“捕获快捷键”后才能使用快捷键组合"
+        "enablePassthroughHint": "开启“捕获快捷键”后才能使用快捷键组合",
+        "asciiOnly": "目标设备只能输入 US ASCII。以外的字符（重音字母、中文、emoji）会被丢弃，主机收不到任何内容。",
+        "asciiOnlyDropped": "有 {{count}} 个字符会被丢弃：目标设备只能输入 US ASCII。"
     },
     "quickStart": {
         "welcomeTitle": "欢迎使用 ToothBrush",

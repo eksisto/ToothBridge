@@ -2,8 +2,9 @@ import { useState, useContext, useRef, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Tabs } from "@material-tailwind/react";
 import { BLEContext } from '../context/BLEContext';
-import { ClipboardIcon, InformationCircleIcon, SparklesIcon, LockClosedIcon, LinkIcon, XMarkIcon } from "@heroicons/react/24/outline";
+import { ClipboardIcon, ExclamationTriangleIcon, InformationCircleIcon, SparklesIcon, LockClosedIcon, LinkIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import { keyboardHandler } from '../services/inputHandlers/keyboardHandler';
+import { toHidAscii } from '../lib/hidText';
 import DuckyscriptEditor from '../components/duckyscript/DuckyscriptEditor';
 import { parseDuckyscript, executeDuckyscript } from '../services/duckyscript/DuckyscriptParser';
 import { DuckyscriptContext } from '../context/DuckyscriptContext';
@@ -35,6 +36,9 @@ export default function BulkSend() {
 
     const charCount = input.length;
     const lineCount = input ? input.split('\n').length : 0;
+    // Characters the device cannot type. Sending is not disabled (the ASCII
+    // part still goes out), but the user must know how much will be missing.
+    const nonAsciiCount = toHidAscii(input).dropped;
 
     const sendString = useCallback(async () => {
         if (!input) return;
@@ -195,6 +199,15 @@ export default function BulkSend() {
                                     <InformationCircleIcon className="mt-0.5 h-4 w-4 shrink-0" />
                                     <span>{t('bulkSend.shortcutHint')}</span>
                                 </div>
+                                {nonAsciiCount > 0 && (
+                                    <div
+                                        role="status"
+                                        className="flex min-w-0 items-start gap-2 font-header text-[11px] leading-relaxed text-orange"
+                                    >
+                                        <ExclamationTriangleIcon className="mt-0.5 h-4 w-4 shrink-0" />
+                                        <span>{t('inputs.asciiOnlyDropped', { count: nonAsciiCount })}</span>
+                                    </div>
+                                )}
                                 <div className="ml-auto flex shrink-0 items-center gap-2">
                                     <button
                                         type="button"

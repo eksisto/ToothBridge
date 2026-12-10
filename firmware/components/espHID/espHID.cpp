@@ -67,6 +67,12 @@ size_t sendStringSlow(const char *str, int delayms) {
   for (size_t i = 0; str[i] != '\0'; i++) {
     char ch = str[i];
 
+    // The firmware layout maps one ASCII byte to one HID usage. A byte >= 0x80
+    // lands outside that table and used to type an unrelated key (0xE4 became
+    // 0x5C, UTF-8 continuation bytes became modifier bits). Clients filter
+    // non-ASCII already; this is the last gate so no client can type garbage.
+    if ((uint8_t)ch >= 0x80) continue;
+
     keyboard0.print(ch);  // Send single character
     //keyboard1.print(ch);  // Send single character
 

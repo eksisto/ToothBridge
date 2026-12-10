@@ -149,4 +149,15 @@ describe("keyboardHandler.sendKeyCode", () => {
         expect(keyboardHandler.sendKeyCode("NotAKey", [], send)).toBe(false);
         expect(sent).toHaveLength(0);
     });
+
+    it("rejects a single non-ASCII character even with modifiers", () => {
+        // Its UTF-16 value is not a HID usage; the firmware would type whatever
+        // key that number maps to. Modifiers must not bypass the ASCII check.
+        const { sent, send } = captureSent();
+
+        expect(keyboardHandler.sendKeyCode("é", [], send)).toBe(false);
+        expect(keyboardHandler.sendKeyCode("é", ["Shift"], send)).toBe(false);
+        expect(keyboardHandler.sendKeyCode("你", [], send)).toBe(false);
+        expect(sent).toHaveLength(0);
+    });
 });

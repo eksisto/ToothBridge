@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useContext } from "react";
 import type { MouseEvent, PointerEvent, WheelEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-import { CommandLineIcon } from "@heroicons/react/24/outline";
+import { CommandLineIcon, ExclamationTriangleIcon } from "@heroicons/react/24/outline";
 import { BLEContext, ConnectionStatus } from "../context/BLEContext";
 import Keyboard from "../components/Keyboard/Keyboard";
 import Touchpad from "../components/inputComponents/touchpad";
@@ -34,6 +34,7 @@ export default function LiveCapture() {
         handleCompositionStart,
         handleCompositionEnd,
         handleOnChange,
+        nonAsciiDropped,
     } = useInputController();
 
     const [macMode, setMacMode] = useState(false); // Does WIN key send WIN or COMMAND key
@@ -330,6 +331,18 @@ export default function LiveCapture() {
                             : t('liveCapture.globalUnsupported')}
                     </span>
                     {globalCapture.error && <span className="text-secondary">{globalCapture.error}</span>}
+                </div>
+            )}
+
+            {/* The HID text path is US ASCII only; say so instead of letting
+                typed CJK/accented text disappear without feedback. */}
+            {nonAsciiDropped && (
+                <div
+                    role="status"
+                    className="flex shrink-0 items-start gap-2 rounded-lg border border-orange/50 bg-orange/10 px-3 py-2 text-xs text-text"
+                >
+                    <ExclamationTriangleIcon className="mt-px h-4 w-4 shrink-0 text-orange" />
+                    <span>{t('inputs.asciiOnly')}</span>
                 </div>
             )}
 

@@ -5,6 +5,7 @@ import {
     unpackResponsePacket,
     supportsVerify,
     createVerifyPacket,
+    createKeyboardStream,
     createMouseStream,
     isVersionCompatible,
     VERIFY_MIN_FIRMWARE_VERSION,
@@ -128,6 +129,33 @@ describe("isVersionCompatible (moved from BLEContext)", () => {
         expect(isVersionCompatible("0.12.0", ["0.9.0^"])).toBe(true);
         expect(isVersionCompatible("0.8.0", ["0.9.0^"])).toBe(false);
         expect(isVersionCompatible("0.9.0", ["0.9.0"])).toBe(true);
+    });
+});
+
+describe("createKeyboardStream chunking", () => {
+    function messages(text: string): string[] {
+        return createKeyboardStream(text).map((packet) => {
+            const decoded = fromBinary(
+                ToothPacketPB.EncryptedDataSchema,
+                toBinary(ToothPacketPB.EncryptedDataSchema, packet)
+            );
+            if (decoded.packetData.case !== "keyboardPacket") {
+                throw new Error(`expected keyboardPacket, got ${decoded.packetData.case}`);
+            }
+            // The firmware copies `length` bytes; it must match the payload
+            expect(decoded.packetData.value.length).toBe(decoded.packetData.value.message.length);
+            return decoded.packetData.value.message;
+        });
+    }
+
+    it("chunks long text by bytes so the 190-byte field never overflows", () => {
+        const chunks = messages("a".repeat(200));
+        expect(chunks.map((chunk) => chunk.length)).toEqual([180, 20]);
+    });
+
+    it("drops non-ASCII instead of sending bytes the firmware would mistype", () => {
+        expect(messages("你".repeat(95))).toEqual([]);
+        expect(messages("ab你cd")).toEqual(["abcd"]);
     });
 });
 

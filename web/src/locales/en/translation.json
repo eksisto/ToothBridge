@@ -242,7 +242,9 @@
         "mouseLeft": "Left",
         "mouseMid": "Mid",
         "mouseRight": "Right",
-        "enablePassthroughHint": "Enable Command Passthrough to use shortcuts"
+        "enablePassthroughHint": "Enable Command Passthrough to use shortcuts",
+        "asciiOnly": "The target device types US ASCII only. Characters outside it (accented letters, CJK, emoji) are dropped, so nothing reaches the host for them.",
+        "asciiOnlyDropped": "{{count}} characters will be dropped: the target device types US ASCII only."
     },
     "quickStart": {
         "welcomeTitle": "Welcome To ToothBrush",

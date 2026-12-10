@@ -148,6 +148,13 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 发射端构造这两类包时 `packetType` 填 COMPOSITE（5）。文件类包填 FILE_TRANSFER（6），
 固件只按 oneof 分支分发。
 
+文本输入（`keyboardPacket`）只承载 US ASCII。固件把每个字节当作 US 布局的字符码查表
+（`IDFHIDKeyboard::press` 与 `keyboardLayout/KeyboardLayout_en_US.cpp`）：`0x80`–`0x87` 被当成单独的
+修饰位，`0x88` 及以上减去 `0x88` 后当作 HID usage 直接按下（`0xE4` → `0x5C`、`0xB0` → Enter），
+所以打出来的是无关按键。可打的字节是可打印 ASCII（`0x20`–`0x7E`）加上 `\b`、`\t`、`\n`
+三个编辑控制符。发射端先剔除其余码点并提示用户，再按 UTF-8 字节切块，每包不超过 180 B
+（字段容量 190 B 含结尾 NUL）。`length` 是实际字节数。
+
 ### ResponsePacket（响应通知，另一条特征）
 
 | responseType | 含义 |

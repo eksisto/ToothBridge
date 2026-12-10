@@ -1,4 +1,5 @@
 import { create, toBinary, fromBinary } from "@bufbuild/protobuf";
+import { hidChunks } from "../../lib/hidText";
 import * as ToothPacketPB from './toothpacket/toothpacket_pb.js';
 import type { EncryptedData, ResponsePacket } from './toothpacket/toothpacket_pb.js';
 
@@ -128,12 +129,12 @@ export function createKeyboardStream(keyStrings: string | string[]): EncryptedDa
     const fullString = Array.isArray(keyStrings) ? keyStrings.join('') : keyStrings;
 
     const packets: EncryptedData[] = [];
-    const chunkSize = 100; // Max characters per packet
 
-    // Split string into chunks and create a packet for each
-    for (let i = 0; i < fullString.length; i += chunkSize) {
-        const chunk = fullString.substring(i, i + chunkSize);
-
+    // Chunk by bytes, not UTF-16 units, and drop what the HID path cannot
+    // type (see lib/hidText): the protobuf field is sized in bytes, so 100 CJK
+    // characters used to overflow it and the firmware rejected the whole
+    // packet instead of typing anything.
+    for (const chunk of hidChunks(fullString)) {
         const keyboardPacket = create(ToothPacketPB.KeyboardPacketSchema, {});
         keyboardPacket.message = chunk;
         keyboardPacket.length = chunk.length;
