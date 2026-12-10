@@ -1,7 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './styles/index.css';
-import './i18n';
+import i18n from "./i18n";
 import App from './App';
 import { ErrorBoundary } from "react-error-boundary";
 import type { FallbackProps } from "react-error-boundary";
@@ -9,8 +9,10 @@ import { installExternalLinkHandler } from "./lib/externalLinks";
 import { registerServiceWorker } from "./lib/serviceWorker";
 import { isTauriHost } from "./services/transport";
 
+// The boundary sits above every provider, so it cannot use useTranslation();
+// t() against the same instance keeps the crash screen in the user's language.
 function ErrorFallback({ error }: FallbackProps) {
-  return <div>Oops: {error.message}</div>;
+  return <div>{i18n.t("common.appError", { message: error.message })}</div>;
 }
 
 // The startup notice in index.html waits for this: the entry chunk arrived, so

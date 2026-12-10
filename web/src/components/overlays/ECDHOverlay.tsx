@@ -6,7 +6,7 @@ import { Button, Typography, Spinner } from "@material-tailwind/react";
 import { KeyIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import { BLEContext, ConnectionStatus } from '../../context/BLEContext';
 import { getErrorMessage } from '../../lib/utils';
-import { V2_PROTOCOL } from '../../services/packetService/v2';
+import { V2_PROTOCOL, PairingCodeMismatchError } from '../../services/packetService/v2';
 
 interface ECDHOverlayProps {
     onChangeOverlay: (overlay: string | null) => void;
@@ -91,7 +91,11 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
             setAuthSent(true);
 
         } catch (e: unknown) {
-            setError('Error: ' + getErrorMessage(e));
+            // A wrong commitment gets the localized "long-press and try again"
+            // guidance, not an English Error string inside a zh-CN dialog.
+            setError(e instanceof PairingCodeMismatchError
+                ? t('ecdh.mismatch')
+                : t('ecdh.error', { message: getErrorMessage(e) }));
         } finally {
             busyRef.current = false;
             setisLoading(false);

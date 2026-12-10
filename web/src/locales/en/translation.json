@@ -113,7 +113,12 @@
         "corruptedBody": "Your device data appears to be corrupted. This is likely due to browser storage being partially cleared. You'll need to set up ToothBrush again.",
         "corruptedNote": "This will forget all paired devices and saved data.",
         "noteLabel": "Note:",
-        "resetFresh": "Reset and Start Fresh"
+        "resetFresh": "Reset and Start Fresh",
+        "errorPasswordRequired": "Please enter a password",
+        "errorUnlock": "Unlock failed",
+        "errorSetup": "Setup failed",
+        "errorRecovery": "Recovery failed: {{message}}",
+        "errorReset": "Reset failed: {{message}}"
     },
     "devicePicker": {
         "title": "Select a device",
@@ -131,7 +136,8 @@
         "howToTitle": "How to Pair your ToothBridge Device:",
         "step1": "1. Click the Pairing Code input above to highlight it.",
         "step2": "2. Hold the Button on your ToothBridge for 10 seconds until the LED starts blinking.",
-        "step3": "The device will type the pairing code into the box; wait for it to finish and pairing completes."
+        "step3": "The device will type the pairing code into the box; wait for it to finish and pairing completes.",
+        "error": "Pairing failed: {{message}}"
     },
     "update": {
         "title": "Update firmware",
@@ -363,6 +369,7 @@
         "sendFailed": "Send failed: {{message}}"
     },
     "common": {
-        "close": "Close"
+        "close": "Close",
+        "appError": "Something went wrong: {{message}}"
     }
 }

@@ -41,7 +41,7 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
 
     const handlePasswordUnlock = async () => {
         if (!password.trim()) {
-            setError('Please enter a password');
+            setError(t('auth.errorPasswordRequired'));
             return;
         }
 
@@ -59,7 +59,7 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
             onAuthSuccess();
         } catch (e: unknown) {
             console.error("[AuthenticationOverlay] Password unlock error:", e);
-            setError(getErrorMessage(e) || 'Unlock failed');
+            setError(t('auth.errorUnlock'));
             setIsLoading(false);
         }
     };
@@ -78,14 +78,14 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
             onAuthSuccess();
         } catch (e: unknown) {
             console.error("[AuthenticationOverlay] Passwordless unlock error:", e);
-            setError(getErrorMessage(e) || 'Unlock failed');
+            setError(t('auth.errorUnlock'));
             setIsLoading(false);
         }
     };
 
     const handleSetPasswordFirstTime = async () => {
         if (!password.trim()) {
-            setError('Please enter a password');
+            setError(t('auth.errorPasswordRequired'));
             return;
         }
 
@@ -103,7 +103,7 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
             onAuthSuccess();
         } catch (e: unknown) {
             console.error("[AuthenticationOverlay] First-time setup error:", e);
-            setError(getErrorMessage(e) || 'Setup failed');
+            setError(t('auth.errorSetup'));
             setIsLoading(false);
         }
     };
@@ -119,7 +119,7 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
             setIsLoading(false);
         } catch (e: unknown) {
             console.error("[AuthenticationOverlay] Recovery error:", e);
-            setError('Recovery failed: ' + getErrorMessage(e));
+            setError(t('auth.errorRecovery', { message: getErrorMessage(e) }));
             setIsLoading(false);
         }
     };
@@ -135,7 +135,7 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
             setIsLoading(false);
         } catch (e: unknown) {
             console.error("[AuthenticationOverlay] Reset error:", e);
-            setError('Reset failed: ' + getErrorMessage(e));
+            setError(t('auth.errorReset', { message: getErrorMessage(e) }));
             setIsLoading(false);
         }
     };

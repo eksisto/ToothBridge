@@ -113,7 +113,12 @@
         "corruptedBody": "设备数据似乎已损坏，可能是浏览器的存储被部分清空导致的。你需要重新设置 ToothBrush。",
         "corruptedNote": "重置将清除所有已配对的设备和已保存的数据。",
         "noteLabel": "注意：",
-        "resetFresh": "重置并重新开始"
+        "resetFresh": "重置并重新开始",
+        "errorPasswordRequired": "请输入密码",
+        "errorUnlock": "解锁失败",
+        "errorSetup": "设置失败",
+        "errorRecovery": "恢复失败：{{message}}",
+        "errorReset": "重置失败：{{message}}"
     },
     "devicePicker": {
         "title": "选择设备",
@@ -131,7 +136,8 @@
         "howToTitle": "如何配对你的 ToothBridge 设备：",
         "step1": "1. 点击上方的“配对码”输入框。",
         "step2": "2. 长按 ToothBridge 上的按钮 10 秒，直到 LED 开始闪烁。",
-        "step3": "设备会把配对码自动输入到文本框里，等它输完，配对就完成了。"
+        "step3": "设备会把配对码自动输入到文本框里，等它输完，配对就完成了。",
+        "error": "配对失败：{{message}}"
     },
     "update": {
         "title": "更新固件",
@@ -362,6 +368,7 @@
         "sendFailed": "发送失败：{{message}}"
     },
     "common": {
-        "close": "关闭"
+        "close": "关闭",
+        "appError": "应用出错：{{message}}"
     }
 }
