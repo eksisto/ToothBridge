@@ -166,6 +166,23 @@ export function useInputController() {
         scheduleSend();
     }
 
+    // Text from the on-screen keyboard joins the same buffer as physical typing
+    // so diffs and Backspaces keep referring to the same string.
+    function appendText(text: string) {
+        updateBufferAndSend(bufferRef.current + text);
+    }
+
+    // Delete one character, or fall back to an explicit Backspace once the
+    // buffer is empty (it then only knows about what it sent).
+    function deleteBackward() {
+        if (bufferRef.current.length === 0) {
+            specialEvents.current.push("Backspace");
+            scheduleSend();
+            return;
+        }
+        updateBufferAndSend(bufferRef.current.slice(0, -1));
+    }
+
     // Replay the buffered payload once the link is ready again. Characters
     // typed while the connection was down used to be marked as sent and never
     // reached the device.
@@ -242,16 +259,7 @@ export function useInputController() {
         switch (e.key) {
             case "Backspace":
                 // If the buffer is empty, backspace must be sent by itself
-                if (buffer.length === 0) {
-                    specialEvents.current.push("Backspace");
-                    scheduleSend();
-                } 
-                
-                // Otherwise the buffer must be edited before backspace is sent to keep track of changes
-                else {
-                    updateBufferAndSend(buffer.slice(0, -1));
-                }
-
+                deleteBackward();
                 return true;
                 
             case "Enter":
@@ -320,12 +328,9 @@ export function useInputController() {
         // instead of letting it edit the hidden control.
         if (native.inputType === "deleteContentBackward") {
             event.preventDefault();
-            if (bufferRef.current.length > 0) {
-                updateBufferAndSend(bufferRef.current.slice(0, -1));
-            } else {
-                specialEvents.current.push("Backspace");
-                scheduleSend();
-            }
+            // Empty buffer + explicit Backspace also covers the on-screen path,
+            // which shares this buffer through deleteBackward().
+            deleteBackward();
             return;
         }
 
@@ -376,6 +381,8 @@ export function useInputController() {
         handleCompositionStart,
         handleCompositionEnd,
         handleOnChange,
+        appendText,
+        deleteBackward,
         nonAsciiDropped,
     };
 }

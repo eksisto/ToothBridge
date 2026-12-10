@@ -34,6 +34,8 @@ export default function LiveCapture() {
         handleCompositionStart,
         handleCompositionEnd,
         handleOnChange,
+        appendText,
+        deleteBackward,
         nonAsciiDropped,
     } = useInputController();
 
@@ -461,7 +463,13 @@ export default function LiveCapture() {
 
             {/* On-screen keyboard dock, below the capture console */}
             <div className="hidden xl:block shrink-0">
-                <Keyboard listenerRef={inputRef} deviceStatus={status} sendEncrypted={sendEncrypted}></Keyboard>
+                <Keyboard
+                    listenerRef={inputRef}
+                    deviceStatus={status}
+                    sendEncrypted={sendEncrypted}
+                    onTextInput={appendText}
+                    onBackspace={deleteBackward}
+                ></Keyboard>
             </div>
 
             {/* Mobile Touchpad Layout - Visible only on small screens */}

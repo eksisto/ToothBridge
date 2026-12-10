@@ -227,9 +227,21 @@ interface KeyboardProps {
     showKeyboardToggle?: boolean;
     // Optional so the About demo can render the keyboard without a transport
     sendEncrypted?: SendEncrypted;
+    // Printable keys join the same text buffer as the physical path, so a later
+    // physical Backspace deletes what the user actually typed on the target.
+    onTextInput?: (text: string) => void;
+    // Backspace has no text representation; the buffer has to drop a character.
+    onBackspace?: () => void;
 }
 
-const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true, sendEncrypted }: KeyboardProps) => {
+const Keyboard = ({
+    listenerRef,
+    deviceStatus,
+    showKeyboardToggle = true,
+    sendEncrypted,
+    onTextInput,
+    onBackspace,
+}: KeyboardProps) => {
     const { t } = useTranslation();
     const [activeKeys, setActiveKeys] = useState<Set<string>>(new Set());
     const [history, setHistory] = useState<HistoryEntry[]>([]);
@@ -287,7 +299,28 @@ const Keyboard = ({ listenerRef, deviceStatus, showKeyboardToggle = true, sendEn
         const keyPress = screenKeyToKeyPress(eventCode, modifiers);
         if (!keyPress) return;
 
-        keyboardHandler.sendKeyCode(keyPress.key, keyPress.modifiers, sendEncrypted);
+        // Printable keys, Enter, Tab and Backspace go through the text buffer,
+        // which the physical path also edits. Sending them as bare keycodes
+        // left the buffer describing text the host no longer had, so mixing
+        // both paths made physical Backspace delete the wrong characters.
+        // Modified keys (Ctrl+A, Alt+Tab) stay on the keycode path.
+        const plainKey = keyPress.modifiers.length === 0;
+        const isPrintable = keyPress.key.length === 1 && keyPress.key.charCodeAt(0) < 0x7f;
+        const bufferText = (): string | null => {
+            if (!plainKey) return null;
+            if (isPrintable) return keyPress.key;
+            if (eventCode === "Enter") return "\n";
+            if (eventCode === "Tab") return "\t";
+            return null;
+        };
+        const text = bufferText();
+        if (text !== null && onTextInput) {
+            onTextInput(text);
+        } else if (plainKey && eventCode === "Backspace" && onBackspace) {
+            onBackspace();
+        } else {
+            keyboardHandler.sendKeyCode(keyPress.key, keyPress.modifiers, sendEncrypted);
+        }
 
         const combo = [
             ...[...modifiers].map((m) => MODIFIER_LABELS[m]),

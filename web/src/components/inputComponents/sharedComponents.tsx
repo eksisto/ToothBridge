@@ -628,6 +628,11 @@ export function RightButtonColumn({
                             {SHORTCUTS_MENU.map((shortcut, idx) => (
                                 <button
                                     key={idx}
+                                    // Same reason as PresetButton: the click
+                                    // must not pull focus out of the hidden
+                                    // capture input, or capture stops silently
+                                    // and the bed shows "click to start".
+                                    onMouseDown={(event) => event.preventDefault()}
                                     onClick={() => {
                                         sendKeyboardShortcut(shortcut.keys);
                                         setIsMenuOpen(false);
