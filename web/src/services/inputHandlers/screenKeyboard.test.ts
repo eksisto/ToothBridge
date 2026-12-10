@@ -150,6 +150,18 @@ describe("keyboardHandler.sendKeyCode", () => {
         expect(sent).toHaveLength(0);
     });
 
+    it("rejects an unmapped multi-character key name even with modifiers", () => {
+        // Unmodified it was already rejected by the HIDMap lookup; with modifiers
+        // the branch skipped every check and sent the name's first character, so
+        // Ctrl+Alt+"Convert" arrived on the host as Ctrl+C.
+        const { sent, send } = captureSent();
+
+        expect(keyboardHandler.sendKeyCode("Convert", ["Control", "Alt"], send)).toBe(false);
+        expect(keyboardHandler.sendKeyCode("Unidentified", ["Control"], send)).toBe(false);
+        expect(keyboardHandler.sendKeyCode("F25", ["Shift"], send)).toBe(false);
+        expect(sent).toHaveLength(0);
+    });
+
     it("rejects a single non-ASCII character even with modifiers", () => {
         // Its UTF-16 value is not a HID usage; the firmware would type whatever
         // key that number maps to. Modifiers must not bypass the ASCII check.

@@ -35,6 +35,15 @@ export const keyboardHandler = {
         const keypressCode = typeof keypress === 'string' ? keypress.charCodeAt(0) : keypress;
         keycode[5] = keypressCode;
 
+        // An unmapped multi-character key name has no HID usage of its own. Taking
+        // its first character used to turn Ctrl+Alt+"Convert" into Ctrl+C: the
+        // modifier branch below skips the ASCII checks, so the usage went out as a
+        // completely different shortcut. Japanese keyboards hit this with
+        // Ctrl+Alt on Convert/NonConvert, and "Unidentified"/"F25" do it anywhere.
+        if (typeof keypress === 'string' && keypress.length !== 1) {
+            return false;
+        }
+
         // A bare printable character is valid even without a HIDMap entry:
         // the firmware maps the ASCII byte through its keyboard layout
         const isAsciiCharacter =
