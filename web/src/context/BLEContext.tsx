@@ -219,6 +219,13 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // VERIFY/PONG state: nonce of the in-flight VERIFY packet and its timeout timer
     const verifyNonceRef = useRef<Uint8Array | null>(null);
     const verifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    // Transcript hash the current VERIFY must echo (v2/suite-2 only). A retry
+    // without it cannot be checked by the board.
+    const verifyTranscriptRef = useRef<Uint8Array | null>(null);
+    const verifyNeedsTranscriptRef = useRef(false);
+    // Bumped on every connect and every teardown. Timers and async key setup
+    // that were armed for an older link must not touch the current session.
+    const connectionGenerationRef = useRef(0);
     // Send-failure toast is shown at most once per connection
     const sendErrorShownRef = useRef(false);
     const [lastSendError, setLastSendError] = useState<string | null>(null);
@@ -710,6 +717,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // cannot carry a suite-2 signature on such a link, so "re-pair" would be
     // wrong advice. Keep this distinct from the key-mismatch state.
     const failV3Mtu = (message: string) => {
+        if (!transportRef.current) return;
         console.error("[v3]", message);
         resetV3Runtime();
         resetSession();
@@ -720,6 +728,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // is the only authentication on this path, so there is nothing to fall
     // back to.
     const failV3 = (message: string) => {
+        if (!transportRef.current) return;
         console.error("[v3]", message);
         resetV3Runtime();
         resetSession();
@@ -729,6 +738,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // A v2 failure is fatal for this connection: do not fall back to v1,
     // otherwise an active attacker could strip the handshake.
     const failV2 = (message: string) => {
+        if (!transportRef.current) return;
         console.error("[v2]", message);
         resetV2Runtime();
         resetSession();
@@ -742,11 +752,20 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         clearVerifyTimer();
         const nonce = crypto.getRandomValues(new Uint8Array(16));
         verifyNonceRef.current = nonce;
+        verifyNeedsTranscriptRef.current = transcriptHash !== undefined;
+        verifyTranscriptRef.current = transcriptHash ?? null;
+        const generation = connectionGenerationRef.current;
         setStatus(ConnectionStatus.verifying);
         void sendEncrypted(createVerifyPacket(nonce, transcriptHash));
         verifyTimerRef.current = setTimeout(() => {
+            if (generation !== connectionGenerationRef.current) return;
             verifyNonceRef.current = null;
-            if (v2StateRef.current !== "idle") resetV2Runtime();
+            // A v2/suite-2 timeout has to drop that runtime too: leaving
+            // v3StateRef on "waiting-pong" made retryVerify send a bare VERIFY
+            // against a handshake the board had already discarded.
+            resetV2Runtime();
+            resetV3Runtime();
+            verifyTranscriptRef.current = null;
             setStatus(ConnectionStatus.mismatch);
         }, VERIFY_TIMEOUT_MS);
     };
@@ -755,18 +774,35 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // both sides derived the same session key
     const startVerification = async (deviceObj: ClipboardDevice, salt?: Uint8Array<ArrayBuffer>): Promise<void> => {
         clearVerifyTimer();
+        const generation = connectionGenerationRef.current;
         try {
             await loadKeys(deviceObj.macAddress, salt);
         } catch (error) {
-            console.error("Failed to load keys for verification", error);
+            if (generation !== connectionGenerationRef.current) return;
+            console.error("Failed to load keys for verification", getErrorMessage(error));
             setStatus(ConnectionStatus.mismatch);
             return;
         }
+        if (generation !== connectionGenerationRef.current) return;
         sendVerifyPacket();
     };
 
-    // Re-run the VERIFY/PONG exchange after a mismatch (keys stay loaded)
+    // Re-run the VERIFY/PONG exchange after a mismatch (keys stay loaded).
+    // A v2/suite-2 retry must replay the transcript hash; when the timeout
+    // already cleared that state, start over from AUTH instead of sending a
+    // VERIFY the board cannot check.
     const retryVerify = () => {
+        if (!transportRef.current) return;
+        if (verifyNeedsTranscriptRef.current) {
+            if (verifyTranscriptRef.current) {
+                sendVerifyPacket(verifyTranscriptRef.current);
+                return;
+            }
+            if (device) {
+                void sendAuth(device);
+                return;
+            }
+        }
         sendVerifyPacket();
     };
 
@@ -815,6 +851,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         v2StateRef.current = "waiting-pub";
         v2SaltRef.current = salt;
         setStatus(ConnectionStatus.verifying);
+        const generation = connectionGenerationRef.current;
 
         const ready = (async () => {
             await loadKeys(deviceObj.macAddress, salt);
@@ -826,10 +863,15 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         try {
             await ready;
         } catch (error) {
+            if (generation !== connectionGenerationRef.current) return;
             failV2(`prepare failed: ${getErrorMessage(error)}`);
             return;
         }
-        v2TimerRef.current = setTimeout(() => failV2("KEM_PUB timeout"), 5000);
+        if (generation !== connectionGenerationRef.current) return;
+        v2TimerRef.current = setTimeout(() => {
+            if (generation !== connectionGenerationRef.current) return;
+            failV2("KEM_PUB timeout");
+        }, 5000);
     };
 
     // KEM_PUB received: encapsulate, send KEM_CT with K0, install K_sess,
@@ -841,6 +883,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             failV2("missing salt or transport");
             return;
         }
+        const generation = connectionGenerationRef.current;
         try {
             const { cipherText, sharedSecret } = encapsulate(kemPub);
             // Reuse the board's own KEM_PUB fragment size: it already reflects
@@ -851,10 +894,12 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     toBinary(ToothPacketPB.DataPacketSchema, packet));
             }
             const transcriptHash = await finishV2Handshake(kemPub, cipherText, sharedSecret, salt);
+            if (generation !== connectionGenerationRef.current) return;
             v2StateRef.current = "waiting-pong";
             clearV2Timer();
             sendVerifyPacket(transcriptHash);
         } catch (error) {
+            if (generation !== connectionGenerationRef.current) return;
             failV2(`KEM_CT/VERIFY failed: ${getErrorMessage(error)}`);
         }
     };
@@ -983,6 +1028,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         v3StateRef.current = "waiting-board";
         v3SaltRef.current = salt;
         setStatus(ConnectionStatus.verifying);
+        const generation = connectionGenerationRef.current;
 
         const mtu = tp.mtu();
         const fragmentBytes = v3HandshakeFragmentBytes(mtu);
@@ -1010,8 +1056,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             }
             return;
         }
-        v3TimerRef.current = setTimeout(
-            () => failV3("KEM_PUB/BOARD_SIG timeout"), boardMessageTimeoutMs);
+        v3TimerRef.current = setTimeout(() => {
+            if (generation !== connectionGenerationRef.current) return;
+            failV3("KEM_PUB/BOARD_SIG timeout");
+        }, boardMessageTimeoutMs);
     };
 
     const completeV3 = async (): Promise<void> => {
@@ -1023,8 +1071,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             failV3("missing suite-2 handshake state");
             return;
         }
+        const generation = connectionGenerationRef.current;
         try {
             const { kemCt, clientSig, transcriptHash } = await finishV3Handshake(kemPub, boardSig, salt);
+            if (generation !== connectionGenerationRef.current) return;
             // Keep both our own size and the board's notified fragment size:
             // the smaller one fits both directions even when the host hides
             // its MTU and we started from the 104 B fallback.
@@ -1045,6 +1095,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             clearV3Timer();
             sendVerifyPacket(transcriptHash);
         } catch (error) {
+            if (generation !== connectionGenerationRef.current) return;
             if (isMtuWriteRejection(error)) {
                 failV3Mtu(`KEM_CT/CLIENT_SIG write rejected by the host's ATT MTU: ${getErrorMessage(error)}`);
             } else {
@@ -1402,6 +1453,9 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // Connect to the chosen device over the given transport and run the
     // post-connection auth/key flow
     const connectWithTransport = async (tp: Transport, deviceId: string): Promise<void> => {
+        // Every link gets a generation of its own; callbacks armed by the
+        // previous one can no longer write into this session.
+        connectionGenerationRef.current++;
         transportRef.current = tp;
 
         // Shared by the transport's unexpected-disconnect event and the
@@ -1409,7 +1463,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         // event from a superseded link from wiping the current session.
         const sessionLost = () => {
             if (transportRef.current !== tp) return;
+            connectionGenerationRef.current++;
             clearVerifyTimer(); // Cancel any in-flight VERIFY exchange
+            verifyTranscriptRef.current = null;
+            verifyNeedsTranscriptRef.current = false;
             resetV2Runtime();
             resetV3Runtime();
             v3IntentRef.current = false;
@@ -1552,7 +1609,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         try {
             await tp.disconnect();
         } catch (error) {
-            console.error("Disconnect failed", error);
+            console.error("Disconnect failed:", getErrorMessage(error));
         } finally {
             sessionLostRef.current?.();
             // Also covers a transport that was only parked for device
