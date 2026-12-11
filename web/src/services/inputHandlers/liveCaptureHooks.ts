@@ -115,11 +115,15 @@ export function useInputController() {
             }
         }
 
-        // If there is nothing to be printed, return
-        if (payload.length === 0) {
-            // Empty payload to ensure no reports are stuck
-            needsReplay.current = !(await sendEncrypted(new Uint8Array(0)));
-        } else {
+        // Nothing to type: the buffer did not change, e.g. a paste or IME
+        // commit that the ASCII filter dropped entirely. An empty
+        // KeyboardPacket types nothing, and the old placeholder — a bare
+        // Uint8Array, not an EncryptedData — made the protobuf encoder throw
+        // ForeignFieldError and raised the red send-failed toast (once per
+        // connection, plus a console error each time) for input that was never
+        // meant to go out. The bookkeeping below still runs: an empty diff
+        // counts as sent.
+        if (payload.length > 0) {
             const packetStream = createKeyboardStream(payload);
             const sent = await sendEncrypted(packetStream);
             if (!sent) {
