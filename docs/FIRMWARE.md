@@ -60,6 +60,12 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 
 选项启用时，构建系统给 `SecureSession` 组件定义 `USE_SOFTWARE_CRYPTO` 宏。`rgbRMT` 组件从选项读取引脚号。两条路径的代码差异见 [ARCHITECTURE.md](ARCHITECTURE.md)「双加密路径」。
 
+## BLE 设备名
+
+广播名和 GAP 特征 0x2A00 必须来自同一个值。`bleSetup()` 先调用 `BLEDevice::init(name)`，再调用 `BLEDevice::createServer()`。后者会执行 `ble_gatts_reset()` 和 `ble_svc_gap_init()`。本仓库的 IDF 配置开了 `CONFIG_BT_NIMBLE_STATIC_TO_DYNAMIC=1`，`ble_svc_gap_init()` 会把 GAP 名重新设成 Kconfig 默认值 `CONFIG_BT_NIMBLE_SVC_GAP_DEVICE_NAME`，覆盖刚设置的名字。广播名仍取 `BLEDevice::getDeviceName()`，于是广播叫 `ToothBridge`，0x2A00 却叫 `nimble`。
+
+所以 `bleSetup()` 在 `createServer()` 之后要再调用一次 `ble_svc_gap_device_name_set(name)`。`name` 为空时用 `BLE_DEVICE_DEFAULT_NAME`。重命名（`RenamePacket` → NVS `blename` → 重启）走同一条 `bleSetup()`，不需要另写路径。只改 Kconfig 能让默认名一致，但修不了重命名后的不一致。
+
 ## 存储加密层
 
 `components/storage` 是存储加密的核心，目前包含卷密钥包装、A/B 卷头、XTS 扇区块设备和卷生命周期。设计与验收标准见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md)；上板之后怎么确认“分区里确实是密文”，由 `tools/check_ciphertext_dump.py`（闪存分区镜像的明文特征与逐扇区熵）和 `tools/compare_boot_dumps.py`（两次启动的卷头密钥材料对比）承担，判据写在脚本头部。

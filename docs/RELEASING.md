@@ -141,6 +141,8 @@ npm run build      # tauri build，安装包在 src-tauri/target/release/bundle/
 
 `fetch-firmware` 通过 GitHub API 读最新 `fw-v*` Release。没网或想用别的清单时，把 `FIRMWARE_SOURCE_DIR` 指向一个放着 `manifest.json`、`manifest.json.sig` 和各 bin 的目录。目录里的清单必须由内置公钥对应的私钥签，否则照样验不过。做法见 [WEBAPP.md](WEBAPP.md)「用自己的密钥离线联调」。
 
+不要手写 `web/public/firmware/manifest.json` 充当本地 mock。清单的 `tag` 必须匹配 `fw-v…`，否则更新界面按“未通过验签”处理，显示“签名校验失败”。要么用上面的流程生成合法清单，要么不放清单，界面会显示“固件列表暂不可用”。
+
 ## 常见失败
 
 | 现象 | 原因 | 处理 |

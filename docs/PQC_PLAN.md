@@ -355,6 +355,7 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 - `ble_v3.{h,cpp}`：suite 2 状态机。`v3_transcript.{h,cpp}` 与 `identity_package.{h,cpp}` 是纯编码模块，主机测试直接编译。
 - `SecureSession` 增加 `isLabelEnrolled` / `enrollPeerLabel`，不触碰 ECDH 材料。
 - 网页新增 `web/src/services/packetService/v3.ts`；`ECDHContext` 保存 ML-DSA seed 与钉扎的板子身份包；`BLEContext` 负责读身份分片、承诺值比对、明文握手与降级拒绝。配对弹窗先尝试 suite 2，读不到身份分片才回退旧 P-256 流程。
+- 身份写入分两阶段。`createPendingPqcIdentity()` 只写 `PqcIdentitySeedPending` / `BoardIdentityPending`，握手加载时优先用 pending。只有 suite-2 PONG 通过后，`commitPendingPqcIdentity()` 才把 pending 提升为已提交的 `PqcIdentitySeed` / `BoardIdentity` 并删掉 pending。板子回 `PEER_UNKNOWN`（不在配对模式）时删掉 pending，保留旧的已提交身份，重连仍能用原登记。`clearPqcIdentity()` 两套都删。
 - 探针新增 `identity_v3.json` / `board_identity.bin`，默认检测身份分片并走 suite 2；`--v1` / `--v2` 强制旧路径，`--re-pair` 清除全部身份。
 
 验证：

@@ -445,6 +445,7 @@ K_sess = HKDF-SHA256(salt = salt0 || transcript_hash,
 ```
 
 - BOARD_SIG 绑定板子身份、发射端身份、本次 salt 和临时 KEM 公钥。替换 KEM_PUB、重放旧 KEM_PUB 或换掉任一身份包都会让签名验证失败。
+- 发射端在每次 suite-2 连接开始时重新读取板子的 13 个身份分片。BOARD_SIG 和 transcript 都用这次读到的身份包，不用配对时固化的副本。读到的包与配对时保存的包不同，说明板子换过身份（NVS 被清或被替换）。发射端提示重新配对，不报签名失败。
 - CLIENT_SIG 绑定到 KEM_CT，板子验证通过后才把发射端标签写入配对槽。因此中途失败不会留下可用的登记。
 - 签名是 FIPS 204 的纯 ML-DSA-65（无 context 字符串），签名与 noble / cryptography 的实现互通。
 - VERIFY 的 `transcriptHash` 必须与板子算出的值一致，否则不回 PONG。
@@ -452,6 +453,7 @@ K_sess = HKDF-SHA256(salt = salt0 || transcript_hash,
 ### 降级防护与兼容
 
 - 发射端按 MAC 固化 `caps`：见过 suite 2 后本次没有 `PQC_IDENTITY` 或 suite 2 位，判定降级并拒绝连接。用户重新配对会清除固化。
+- `PEER_UNKNOWN` 只表示板子不认 AUTH 里的标签，可能来自未登记的身份，也可能来自一次没进配对模式的尝试。板子身份轮换是另一类事件，由重新读取的身份包与本机保存的包不一致判定（见「签名与 transcript」）。前者重新配对后恢复，后者说明板子侧的身份和登记一起丢了。
 - 固件在 AUTH 声明 suite 2 后，KEM_CT/CLIENT_SIG 完成前拒绝数据包；完成后只接受 `cryptoSuite=2`。suite 0/1 会被当作降级丢弃。
 - 旧登记（v1/v2）仍可重连；0.15.0 起不再生成新的 ECDH 密钥，**新配对只支持 suite 2**。旧发射端要重新配对时必须先升级。
 - ATECC 构建也支持 suite 2，但 v2 仍不可用（见上一节）。

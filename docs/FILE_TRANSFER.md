@@ -108,8 +108,10 @@ ACK 往返限制，后续调优方向是加大在途窗口（`WRITE_WINDOW`）�
   - MTU <240：name ≤32 B、mime 为空；
   - 更低 MTU 自动降到 ≥64 B；低于 160 不启用文件传输。
 - name 与 mime 的上限都是 **UTF-8 字节数**，不是字符数，截断必须落在码点边界上。
-  截断只保留前 N 个字节，后缀不特殊保留：40 个汉字正好占满 120 B 时，文件名会丢掉
-  `.xlsx` 这类扩展名。
+  name 截断时先保留最后一个 `.` 起的扩展名，再按剩余字节数截断主体：40 个汉字加
+  `.xlsx` 超过 120 B 时，卷上是截短的主体加 `.xlsx`，不是无后缀文件。没有扩展名、
+  以 `.` 结尾、或扩展名本身超过上限时，退回“只保留前 N 个字节”。实现见
+  `web/src/lib/utf8.ts` 的 `truncateFileName`（有单测）。
   固件侧数组是 `char name[121]` / `char mime[41]`：nanopb 的 `max_size` 含结尾 NUL，
   所以 `shared/toothpacket.options` 写 121/41，实际容纳 120/40 字节。写小了会让
   `pb_dec_string` 报 `string overflow`、整个 EncryptedData 解码失败，而固件只打一行日志、
@@ -120,6 +122,18 @@ ACK 往返限制，后续调优方向是加大在途窗口（`WRITE_WINDOW`）�
 - FILE_ABORT 只有在确实取消了一条活动传输时才回 `0x10`；没有活动传输时回 `0x11`
   （见 [PROTOCOL.md](PROTOCOL.md) 的 FILE_ERROR 代码表）。App 必须按 `transferId` 过滤
   FILE_ERROR，并把 `0x11` 当作"无事发生"。
+
+### 取消与错误归因
+
+- 用户点“取消传输”后，App 立即用 `FileTransferCancelledError` 结束等待，不再等固件回包，
+  同时发 FILE_ABORT。固件有活动传输时回 `0x10 aborted`；传输已结束或不存在时回 `0x11`，
+  App 当作无事发生。
+- 取消是正常结果。`Files.tsx` 用中性提示 `files.cancelled` 显示，不进入红色失败条。
+- 本地在发出 FILE_BEGIN 前就能判定的失败由 `FileTransferError` 携带 code：设备未就绪、
+  未连接、空文件、设备不支持、链路 MTU 过小、超过单文件上限。界面按
+  `files.errors.<code>` 翻译，`files.error` 模板只给没有 code 的传输或固件错误兜底。
+- 固件的 FILE_ERROR 按 `transferId` 归因。别的传输 id 和 `0x11` 不会 reject 当前传输的
+  等待者，避免取消后残留分片的 `0x03` 覆盖真正的 `0x10`。
 
 ## 超时预算
 
