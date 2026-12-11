@@ -15,8 +15,8 @@ import { isTauriHost } from '../transport';
 // Device-key storage backend. On the desktop host
 // the per-device key material goes to the OS keychain via the Rust secrets
 // commands; when no secret-service is available it falls back to the original
-// IndexedDB + Argon2id scheme and the UI can surface the security downgrade
-// via getKeyStoreMode().
+// IndexedDB + Argon2id scheme. Callers can query the active backend with
+// getKeyStoreMode().
 type KeyStoreMode = "keychain" | "encrypted-storage";
 
 // The OS keychain is not a general-purpose KV store: writes may prompt for

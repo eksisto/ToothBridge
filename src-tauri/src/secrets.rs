@@ -9,7 +9,12 @@
 //
 // If no secret-service is available (headless Linux), every call reports
 // unavailable=true via secret_available and the frontend falls back to its
-// IndexedDB + Argon2id scheme, marking the security downgrade in the UI.
+// IndexedDB + Argon2id scheme. Callers can query the active backend with
+// getKeyStoreMode() and decide what, if anything, to show for it.
+//
+// keyring's secret-service backend is synchronous DBus and can block for
+// seconds while a keyring is locked. Every command therefore runs on the
+// blocking pool instead of a tokio worker.
 
 use keyring::Entry;
 
@@ -17,40 +22,59 @@ const SERVICE: &str = "ToothBrush";
 
 #[tauri::command]
 pub async fn secret_available() -> bool {
-    // Probe with a throwaway entry; failure means no usable backend
-    match Entry::new(SERVICE, "__probe__") {
-        Ok(entry) => entry
-            .set_password("probe")
-            .and_then(|_| entry.delete_credential())
-            .is_ok(),
-        Err(_) => false,
-    }
+    tauri::async_runtime::spawn_blocking(|| {
+        // Probe with a throwaway entry; failure means no usable backend
+        match Entry::new(SERVICE, "__probe__") {
+            Ok(entry) => entry
+                .set_password("probe")
+                .and_then(|_| entry.delete_credential())
+                .is_ok(),
+            Err(_) => false,
+        }
+    })
+    .await
+    .unwrap_or(false)
 }
 
 #[tauri::command]
 pub async fn secret_set(key: String, value: String) -> Result<(), String> {
-    let entry = Entry::new(SERVICE, &key).map_err(|e| format!("keychain unavailable: {e}"))?;
-    entry
-        .set_password(&value)
-        .map_err(|e| format!("keychain write failed: {e}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry =
+            Entry::new(SERVICE, &key).map_err(|e| format!("keychain unavailable: {e}"))?;
+        entry
+            .set_password(&value)
+            .map_err(|e| format!("keychain write failed: {e}"))
+    })
+    .await
+    .map_err(|e| format!("keychain task failed: {e}"))?
 }
 
 #[tauri::command]
 pub async fn secret_get(key: String) -> Result<Option<String>, String> {
-    let entry = Entry::new(SERVICE, &key).map_err(|e| format!("keychain unavailable: {e}"))?;
-    match entry.get_password() {
-        Ok(v) => Ok(Some(v)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(format!("keychain read failed: {e}")),
-    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry =
+            Entry::new(SERVICE, &key).map_err(|e| format!("keychain unavailable: {e}"))?;
+        match entry.get_password() {
+            Ok(v) => Ok(Some(v)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(format!("keychain read failed: {e}")),
+        }
+    })
+    .await
+    .map_err(|e| format!("keychain task failed: {e}"))?
 }
 
 #[tauri::command]
 pub async fn secret_delete(key: String) -> Result<bool, String> {
-    let entry = Entry::new(SERVICE, &key).map_err(|e| format!("keychain unavailable: {e}"))?;
-    match entry.delete_credential() {
-        Ok(()) => Ok(true),
-        Err(keyring::Error::NoEntry) => Ok(false),
-        Err(e) => Err(format!("keychain delete failed: {e}")),
-    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry =
+            Entry::new(SERVICE, &key).map_err(|e| format!("keychain unavailable: {e}"))?;
+        match entry.delete_credential() {
+            Ok(()) => Ok(true),
+            Err(keyring::Error::NoEntry) => Ok(false),
+            Err(e) => Err(format!("keychain delete failed: {e}")),
+        }
+    })
+    .await
+    .map_err(|e| format!("keychain task failed: {e}"))?
 }
