@@ -1,4 +1,8 @@
 <div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/toothbridge-dark.svg">
+    <img alt="ToothBridge" src="docs/brand/toothbridge-light.svg" width="88" height="88">
+  </picture>
   <h1>ToothBridge</h1>
   <p><strong>硬件级 BLE 剪贴板、键盘与文件桥。</strong></p>
   <p>

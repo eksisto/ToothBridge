@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="512" height="512">
+  <title>ToothBridge</title>
+  <!-- ToothBridge project mark, dark theme. ToothBrush (the client) uses
+       web/src/assets/ToothBrush.svg; the two marks are not interchangeable. -->
+  <defs>
+    <linearGradient id="tbDarkPlate" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0%" stop-color="#262c34"/>
+      <stop offset="100%" stop-color="#12151a"/>
+    </linearGradient>
+    <linearGradient id="tbDarkRim" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0%" stop-color="#4d5766"/>
+      <stop offset="100%" stop-color="#272d36"/>
+    </linearGradient>
+    <linearGradient id="tbDarkMark" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0%" stop-color="#e6ecf3"/>
+      <stop offset="55%" stop-color="#d8dee9"/>
+      <stop offset="100%" stop-color="#b5c0cf"/>
+    </linearGradient>
+  </defs>
+  <rect width="952" height="952" x="24" y="24" fill="url(#tbDarkPlate)" stroke="url(#tbDarkRim)" stroke-width="24" rx="220"/>
+  <path fill="url(#tbDarkMark)" fill-rule="evenodd" d="M150 479h46l164-234 140 200 140-200 164 234h46v42h-54L663 711l37 21v23H580v-23l37-21-117-167-117 167 37 21v23H300v-23l37-21-133-190h-54Zm70 0h224L332 319Zm336 0h224L668 319Zm-280 42 105 150 105-150Zm238 0 105 150 105-150Z"/>
+</svg>
