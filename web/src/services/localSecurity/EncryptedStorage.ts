@@ -29,7 +29,9 @@ const KEYCHAIN_KEYS = new Set([
     "sharedSecret",
     "PeerPublicKey",
     "PqcIdentitySeed",
+    "PqcIdentitySeedPending",
     "BoardIdentity",
+    "BoardIdentityPending",
     "IdentityScheme",
     "LabelScheme",
 ]);

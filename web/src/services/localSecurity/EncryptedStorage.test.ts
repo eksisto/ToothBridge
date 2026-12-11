@@ -173,7 +173,9 @@ describe("keychain key list", () => {
             "sharedSecret",
             "PeerPublicKey",
             "PqcIdentitySeed",
+            "PqcIdentitySeedPending",
             "BoardIdentity",
+            "BoardIdentityPending",
             "IdentityScheme",
             "LabelScheme",
         ]) {

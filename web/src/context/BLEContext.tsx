@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { RefObject, ReactNode } from "react";
 import i18n from "../i18n";
-import { keyExists, loadBase64, saveBase64 } from "../services/localSecurity/EncryptedStorage";
+import { keyExists, loadBase64, saveBase64, deleteBase64 } from "../services/localSecurity/EncryptedStorage";
 import { ECDHContext, invertKeyCase } from "./ECDHContext";
 import {
     createUnencryptedPacket,
@@ -38,9 +38,11 @@ import {
     PAIRING_LABEL_SCHEME,
 } from "../services/packetService/v2";
 import type { HandshakeIntent } from "../services/packetService/v2";
+import { chooseAuthPayload } from "../services/packetService/auth";
 import {
     IDENTITY_CHUNK_UUIDS,
     identityCommitment,
+    BoardIdentityChangedError,
     parseIdentityPackage,
     readFirstIdentityChunk,
     supportsPqcIdentity,
@@ -245,6 +247,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         hasPqcIdentity,
         createPqcIdentity,
         loadPqcIdentity,
+        commitPqcIdentity,
+        discardPendingPqcIdentity,
         pqcIdentityLabel,
         createPlaintextHandshakePackets,
         finishV3Handshake,
@@ -286,6 +290,9 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     const v3SaltRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
     const v3KemPubRef = useRef<Uint8Array | null>(null);
     const v3BoardSigRef = useRef<Uint8Array | null>(null);
+    // Board identity package read on this connection. It is compared with the
+    // package pinned at pairing and binds the transcript to the current one.
+    const v3BoardPackageRef = useRef<Uint8Array | null>(null);
     const v3KemPubFragmentSizeRef = useRef(0);
     // Fragment size we use for our own messages. Fixed at the first send from
     // the host's MTU (or the conservative 104 B fallback) so all three client
@@ -725,6 +732,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         v3SaltRef.current = null;
         v3KemPubRef.current = null;
         v3BoardSigRef.current = null;
+        v3BoardPackageRef.current = null;
         v3KemPubFragmentSizeRef.current = 0;
         v3ClientFragmentSizeRef.current = 0;
     };
@@ -835,21 +843,29 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         if (!transportRef.current) return;
 
         try {
-            if (await hasPqcIdentity(device.macAddress)) {
-                await loadPqcIdentity(device.macAddress);
-                const label = await pqcIdentityLabel();
+            const payload = await chooseAuthPayload({
+                hasPqcIdentity: () => hasPqcIdentity(device.macAddress),
+                loadPqcIdentityLabel: async () => {
+                    await loadPqcIdentity(device.macAddress);
+                    return pqcIdentityLabel();
+                },
+                loadLegacyPublicKey: () => loadBase64(device.macAddress, "SelfPublicKey"),
+            });
+
+            if (payload.kind === "pqc") {
                 v3IntentRef.current = true;
                 v2IntentRef.current = false;
-                await sendUnencrypted(label, V3_PROTOCOL.suite);
-                return;
-            }
-            const selfPublicKey = await loadBase64(device.macAddress, "SelfPublicKey");
-            if (selfPublicKey) {
+                await sendUnencrypted(payload.label, V3_PROTOCOL.suite);
+            } else if (payload.kind === "legacy") {
                 v2IntentRef.current = true;
-                sendUnencrypted(selfPublicKey as string, 1);
+                sendUnencrypted(payload.publicKey, 1);
             }
         } catch (error) {
-            console.error(error);
+            // A stored identity that cannot be loaded used to leave the UI on
+            // "verifying" forever: the AUTH was never sent, so no CHALLENGE
+            // (and no failure reply) arrived. Fail the link with the cause.
+            console.error("Failed to load the stored identity for AUTH", error);
+            failV3(`AUTH not sent: ${getErrorMessage(error)}`);
         }
     };
 
@@ -1065,6 +1081,25 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         }
         v3ClientFragmentSizeRef.current = fragmentBytes;
 
+        // Read the identity package this connection will authenticate before
+        // sending CLIENT_IDENTITY. Doing it first means the package is in hand
+        // when KEM_PUB/BOARD_SIG arrive; doing it later raced with the
+        // notification handler. A board that lost its NVS is reported as
+        // "identity changed" instead of failing signature verification
+        // against the package pinned at pairing time.
+        let currentBoardPackage: Uint8Array | null;
+        try {
+            currentBoardPackage = await readBoardIdentityPackage(tp);
+        } catch (error) {
+            failV3(`board identity read failed: ${getErrorMessage(error)}`);
+            return;
+        }
+        if (!currentBoardPackage) {
+            failV3("device does not expose its identity package");
+            return;
+        }
+        v3BoardPackageRef.current = currentBoardPackage;
+
         try {
             const clientPackage = await loadPqcIdentity(deviceObj.macAddress);
             for await (const packet of createPlaintextHandshakePackets(
@@ -1097,7 +1132,13 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         }
         const generation = connectionGenerationRef.current;
         try {
-            const { kemCt, clientSig, transcriptHash } = await finishV3Handshake(kemPub, boardSig, salt);
+            const boardPackage = v3BoardPackageRef.current;
+            if (!boardPackage) {
+                failV3("board identity package not read");
+                return;
+            }
+            const { kemCt, clientSig, transcriptHash } = await finishV3Handshake(
+                kemPub, boardSig, salt, boardPackage);
             if (generation !== connectionGenerationRef.current) return;
             // Keep both our own size and the board's notified fragment size:
             // the smaller one fits both directions even when the host hides
@@ -1120,7 +1161,15 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             sendVerifyPacket(transcriptHash);
         } catch (error) {
             if (generation !== connectionGenerationRef.current) return;
-            if (isMtuWriteRejection(error)) {
+            if (error instanceof BoardIdentityChangedError) {
+                // The board was re-keyed (NVS cleared): the pinned identity
+                // cannot verify anything anymore. That is a re-pair, not a
+                // signature failure, and the legacyPairing banner says so.
+                console.warn("[v3] board identity changed since pairing; re-pair required");
+                resetV3Runtime();
+                resetSession();
+                setStatus(ConnectionStatus.legacyPairing);
+            } else if (isMtuWriteRejection(error)) {
                 failMtuTooSmall(`KEM_CT/CLIENT_SIG write rejected by the host's ATT MTU: ${getErrorMessage(error)}`);
             } else {
                 failV3(`KEM_CT/CLIENT_SIG failed: ${getErrorMessage(error)}`);
@@ -1279,6 +1328,18 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     } catch {
                         identityScheme = null;
                     }
+                    // A pairing attempt that the board did not accept (it was
+                    // not in pairing mode) must not keep the pending identity:
+                    // the committed pair is still registered and is what the
+                    // next connect has to present.
+                    if (identityScheme === "pending") {
+                        console.warn("[v3] pairing attempt rejected; dropping the pending identity");
+                        await discardPendingPqcIdentity(deviceObj.macAddress).catch((error) =>
+                            console.warn("[v3] failed to drop the pending identity", error));
+                        identityScheme = null;
+                        await deleteBase64(deviceObj.macAddress, "IdentityScheme").catch((error) =>
+                            console.warn("[v3] failed to clear the pending identity scheme", error));
+                    }
                     if (identityScheme === "pqc-mldsa65") {
                         console.warn("[v3] device no longer recognizes this ML-DSA identity");
                         setStatus(ConnectionStatus.legacyPairing);
@@ -1307,6 +1368,13 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                         if (v3StateRef.current === "waiting-pong") {
                             saveKnownCaps(deviceObj.macAddress, capsRef.current);
                             v3StateRef.current = "idle";
+                            // The board accepted this identity, so the pending
+                            // pair becomes the committed one. Without this a
+                            // reconnect would keep presenting a "pending"
+                            // label the board now knows but the store never
+                            // promoted.
+                            await commitPqcIdentity(deviceObj.macAddress).catch((error) =>
+                                console.warn("[v3] failed to commit the pending identity", error));
                             void saveBase64(deviceObj.macAddress, "IdentityScheme", "pqc-mldsa65")
                                 .catch((error) => console.warn("[v3] failed to record identity scheme", error));
                             console.log("[v3] suite-2 pure-PQC handshake complete");

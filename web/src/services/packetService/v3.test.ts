@@ -22,7 +22,9 @@ import {
     V3_MIN_FRAGMENT_BYTES,
     V3_PROTOCOL,
     v3HandshakeFragmentBytes,
+    verifyBoardSignature,
     verifySignature,
+    BoardIdentityChangedError,
 } from "./v3";
 
 const fill = (len: number, seed: number, step = 1) =>
@@ -158,6 +160,53 @@ describe("active quantum attacker substitution tests", () => {
         const otherCt = fill(V3_PROTOCOL.kemCiphertextBytes, 0x22);
         const data = encodeClientSigData(salt, clientIdentity.packageBytes, boardIdentity.packageBytes, kemPub, otherCt);
         expect(verifySignature(goodClientSig, data, clientIdentity.publicKey)).toBe(false);
+    });
+});
+
+describe("board identity pinning", () => {
+    const boardIdentity = generateIdentity(fill(32, 0x33));
+    const clientIdentity = generateIdentity(fill(32, 0x55));
+    const boardSig = signClientData(
+        encodeBoardSigData(salt, clientIdentity.packageBytes, boardIdentity.packageBytes, kemPub),
+        boardIdentity.secretKey
+    );
+
+    it("accepts BOARD_SIG when the package still matches the pinned one", () => {
+        expect(() => verifyBoardSignature(
+            boardIdentity.packageBytes,
+            boardIdentity.packageBytes,
+            boardSig,
+            salt,
+            clientIdentity.packageBytes,
+            kemPub
+        )).not.toThrow();
+    });
+
+    it("reports a rotated board identity as a re-pair, not a signature failure", () => {
+        // A board whose NVS was cleared has a new identity package; BOARD_SIG
+        // is made with the new key, so verification against the pinned package
+        // can only fail. The dedicated error lets the UI say "re-pair".
+        const rotated = generateIdentity(fill(32, 0x44));
+        expect(() => verifyBoardSignature(
+            boardIdentity.packageBytes,
+            rotated.packageBytes,
+            boardSig,
+            salt,
+            clientIdentity.packageBytes,
+            kemPub
+        )).toThrow(BoardIdentityChangedError);
+    });
+
+    it("still rejects a corrupted KEM_PUB with the pinned package", () => {
+        const substitute = fill(V3_PROTOCOL.kemPublicKeyBytes, 0x11);
+        expect(() => verifyBoardSignature(
+            boardIdentity.packageBytes,
+            boardIdentity.packageBytes,
+            boardSig,
+            salt,
+            clientIdentity.packageBytes,
+            substitute
+        )).toThrow(/BOARD_SIG verification failed/);
     });
 });
 

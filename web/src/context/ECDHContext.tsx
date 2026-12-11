@@ -1,6 +1,6 @@
 import { createContext, useRef, useMemo } from "react";
 import type { ReactNode, RefObject } from "react";
-import { saveBase64, loadBase64, deleteBase64 } from "../services/localSecurity/EncryptedStorage";
+import { saveBase64, loadBase64 } from "../services/localSecurity/EncryptedStorage";
 import { ec as EC } from "elliptic";
 import { create, toBinary } from "@bufbuild/protobuf";
 
@@ -9,21 +9,24 @@ import type { DataPacket, DataPacket_PacketID, EncryptedData } from '../services
 import { fragmentHandshakeMessage, HANDSHAKE_TRANSPORT, HANDSHAKE_TYPE } from '../services/packetService/handshake';
 import { deriveHandshakeKey, deriveSessionKey, encodeTranscript, sha256, PAIRING_LABEL_PENDING, V2_PROTOCOL } from '../services/packetService/v2';
 import {
-    base64ToBytes,
-    bytesToBase64,
     deriveSessionKey as deriveV3SessionKey,
-    encodeBoardSigData,
     encodeClientSigData,
     encapsulate1024,
-    generateIdentity,
     identityLabel,
-    parseIdentityPackage,
     signClientData,
     transcriptHash as v3TranscriptHash,
-    verifySignature,
+    verifyBoardSignature,
     V3_PROTOCOL,
     type IdentityKeys,
 } from '../services/packetService/v3';
+import {
+    clearStoredPqcIdentity,
+    commitPendingPqcIdentity,
+    createPendingPqcIdentity,
+    discardPendingPqcIdentity,
+    hasStoredPqcIdentity,
+    loadPqcIdentityForHandshake,
+} from '../services/packetService/pqcIdentityStore';
 
 const ec = new EC("p256"); // Define the elliptic curve (secp256r1)
 
@@ -70,6 +73,10 @@ export interface ECDHContextValue {
     loadPqcIdentity: (clientID: string) => Promise<Uint8Array>;
     /** Drop a stored suite-2 identity when the user falls back to legacy pairing. */
     clearPqcIdentity: (clientID: string) => Promise<void>;
+    /** Promote a pending pairing attempt after a verified PONG. */
+    commitPqcIdentity: (clientID: string) => Promise<boolean>;
+    /** Drop a pairing attempt the board rejected, keeping the committed one. */
+    discardPendingPqcIdentity: (clientID: string) => Promise<void>;
     /** Pairing label for the loaded client identity package. */
     pqcIdentityLabel: () => Promise<string>;
     /** Encrypt-and-fragment replacement for suite 2: plaintext HandshakePackets. */
@@ -85,7 +92,8 @@ export interface ECDHContextValue {
     finishV3Handshake: (
         kemPub: Uint8Array,
         boardSig: Uint8Array,
-        salt: Uint8Array<ArrayBuffer>
+        salt: Uint8Array<ArrayBuffer>,
+        currentBoardPackage?: Uint8Array
     ) => Promise<{ kemCt: Uint8Array; clientSig: Uint8Array; transcriptHash: Uint8Array }>;
 
     /** Derive K0 from the stored static ECDH secret and the CHALLENGE salt. */
@@ -578,18 +586,16 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
 
     const hasPqcIdentity = async (clientID: string): Promise<boolean> => {
         try {
-            return (await loadBase64(clientID, "PqcIdentitySeed")) != null;
+            return await hasStoredPqcIdentity(clientID);
         } catch {
             return false;
         }
     };
 
     const createPqcIdentity = async (clientID: string, boardPackage: Uint8Array): Promise<Uint8Array> => {
-        parseIdentityPackage(boardPackage);  // reject malformed reads before storing
-        const seed = crypto.getRandomValues(new Uint8Array(32));
-        const identity = generateIdentity(seed);
-        await saveBase64(clientID, "PqcIdentitySeed", bytesToBase64(seed));
-        await saveBase64(clientID, "BoardIdentity", bytesToBase64(boardPackage));
+        // Pending slot only: an attempt the board rejects must not clobber the
+        // registration that still works.
+        const identity = await createPendingPqcIdentity(clientID, boardPackage);
         pqcIdentityRef.current = identity;
         pqcBoardIdentityRef.current = boardPackage;
         sessionSuiteRef.current = 0;
@@ -597,19 +603,11 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
     };
 
     const loadPqcIdentity = async (clientID: string): Promise<Uint8Array> => {
-        const seedB64 = await loadBase64(clientID, "PqcIdentitySeed");
-        const boardB64 = await loadBase64(clientID, "BoardIdentity");
-        if (typeof seedB64 !== "string" || typeof boardB64 !== "string") {
-            throw new Error("Stored suite-2 identity is missing");
-        }
-        const seed = base64ToBytes(seedB64);
-        const boardPackage = base64ToBytes(boardB64);
-        parseIdentityPackage(boardPackage);
-        const identity = generateIdentity(seed);
-        pqcIdentityRef.current = identity;
-        pqcBoardIdentityRef.current = boardPackage;
+        const loaded = await loadPqcIdentityForHandshake(clientID);
+        pqcIdentityRef.current = loaded.identity;
+        pqcBoardIdentityRef.current = loaded.boardPackage;
         sessionSuiteRef.current = 0;
-        return identity.packageBytes;
+        return loaded.identity.packageBytes;
     };
 
     const pqcIdentityLabel = async (): Promise<string> => {
@@ -618,13 +616,19 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
         return identityLabel(identity.packageBytes);
     };
 
+    const commitPqcIdentity = async (clientID: string): Promise<boolean> => {
+        return commitPendingPqcIdentity(clientID);
+    };
+
+    const discardPendingPqcIdentityForDevice = async (clientID: string): Promise<void> => {
+        await discardPendingPqcIdentity(clientID);
+    };
+
     const clearPqcIdentity = async (clientID: string): Promise<void> => {
         pqcIdentityRef.current = null;
         pqcBoardIdentityRef.current = null;
         try {
-            await deleteBase64(clientID, "PqcIdentitySeed");
-            await deleteBase64(clientID, "BoardIdentity");
-            await deleteBase64(clientID, "IdentityScheme");
+            await clearStoredPqcIdentity(clientID);
         } catch (error) {
             console.warn("[v3] failed to clear suite-2 identity", error);
         }
@@ -655,28 +659,36 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
     const finishV3Handshake = async (
         kemPub: Uint8Array,
         boardSig: Uint8Array,
-        salt: Uint8Array<ArrayBuffer>
+        salt: Uint8Array<ArrayBuffer>,
+        currentBoardPackage: Uint8Array = pqcBoardIdentityRef.current ?? new Uint8Array()
     ): Promise<{ kemCt: Uint8Array; clientSig: Uint8Array; transcriptHash: Uint8Array }> => {
         const identity = pqcIdentityRef.current;
-        const boardPackage = pqcBoardIdentityRef.current;
-        if (!identity || !boardPackage) throw new Error("Suite-2 identity not loaded");
+        const pinnedBoardPackage = pqcBoardIdentityRef.current;
+        if (!identity || !pinnedBoardPackage) throw new Error("Suite-2 identity not loaded");
         if (kemPub.length !== V3_PROTOCOL.kemPublicKeyBytes) throw new Error("KEM public key length");
         if (boardSig.length !== V3_PROTOCOL.signatureBytes) throw new Error("BOARD_SIG length");
 
-        const boardIdentity = parseIdentityPackage(boardPackage);
-        const boardSigData = encodeBoardSigData(salt, identity.packageBytes, boardPackage, kemPub);
-        if (!verifySignature(boardSig, boardSigData, boardIdentity.publicKey)) {
-            throw new Error("BOARD_SIG verification failed: board identity substitution or corrupted KEM_PUB");
-        }
+        // Verify against the package this connection actually read. A changed
+        // package means the board was re-keyed (NVS cleared) and this is a
+        // re-pair, not a BOARD_SIG failure. The pinned package is only the
+        // expectation; the transcript binds the current one.
+        verifyBoardSignature(
+            pinnedBoardPackage,
+            currentBoardPackage,
+            boardSig,
+            salt,
+            identity.packageBytes,
+            kemPub
+        );
 
         const { cipherText: kemCt, sharedSecret: ssKem } = encapsulate1024(kemPub);
-        const tHash = await v3TranscriptHash(salt, identity.packageBytes, boardPackage, kemPub, kemCt);
+        const tHash = await v3TranscriptHash(salt, identity.packageBytes, currentBoardPackage, kemPub, kemCt);
         const kSess = await deriveV3SessionKey(ssKem, salt, tHash);
         aesKey.current = await importAesKeyBytes(kSess, ["encrypt", "decrypt"]);
         sessionSuiteRef.current = V3_PROTOCOL.suite;
         handshakeKeyRef.current = null;
 
-        const clientSigData = encodeClientSigData(salt, identity.packageBytes, boardPackage, kemPub, kemCt);
+        const clientSigData = encodeClientSigData(salt, identity.packageBytes, currentBoardPackage, kemPub, kemCt);
         const clientSig = signClientData(clientSigData, identity.secretKey);
         return { kemCt, clientSig, transcriptHash: tHash };
     };
@@ -807,6 +819,8 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
         hasPqcIdentity,
         createPqcIdentity,
         loadPqcIdentity,
+        commitPqcIdentity,
+        discardPendingPqcIdentity: discardPendingPqcIdentityForDevice,
         clearPqcIdentity,
         pqcIdentityLabel,
         createPlaintextHandshakePackets,

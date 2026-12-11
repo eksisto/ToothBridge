@@ -351,6 +351,55 @@ export function verifySignature(signature: Uint8Array, data: Uint8Array, publicK
     }
 }
 
+/**
+ * The board's identity package read on this connection differs from the one
+ * pinned at pairing time.
+ *
+ * A cleared board NVS produces a new identity, so BOARD_SIG can no longer be
+ * checked against the pinned key. That is a re-pair, not an attack on the
+ * KEM_PUB, and must not be reported as a signature failure.
+ */
+export class BoardIdentityChangedError extends Error {
+    constructor() {
+        super("Board identity changed since pairing");
+        this.name = "BoardIdentityChangedError";
+    }
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return false;
+    }
+    return true;
+}
+
+/**
+ * Check BOARD_SIG against the identity package the board published on this
+ * connection, after confirming it is still the package pinned at pairing.
+ *
+ * A differing package throws BoardIdentityChangedError before any signature
+ * check, so a rotated identity has its own outcome instead of surfacing as
+ * "identity substitution or corrupted KEM_PUB".
+ */
+export function verifyBoardSignature(
+    pinnedPackage: Uint8Array,
+    currentPackage: Uint8Array,
+    boardSig: Uint8Array,
+    salt: Uint8Array,
+    clientPackage: Uint8Array,
+    kemPub: Uint8Array
+): void {
+    if (!bytesEqual(pinnedPackage, currentPackage)) {
+        throw new BoardIdentityChangedError();
+    }
+    const boardIdentity = parseIdentityPackage(currentPackage);
+    const data = encodeBoardSigData(salt, clientPackage, currentPackage, kemPub);
+    if (!verifySignature(boardSig, data, boardIdentity.publicKey)) {
+        throw new Error("BOARD_SIG verification failed: corrupted KEM_PUB or invalid signature");
+    }
+}
+
 export interface KemEncapsulation1024 {
     cipherText: Uint8Array;
     sharedSecret: Uint8Array;
