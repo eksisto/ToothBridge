@@ -5,7 +5,7 @@ import {
     QuestionMarkCircleIcon,
 } from '@heroicons/react/24/outline';
 import { useTranslation } from 'react-i18next';
-import ToothPasteLogo from '../../../../assets/ToothPaste.png';
+import ToothBrushLogo from '../../../../assets/ToothBrush.svg';
 
 // A purely decorative recreation of components/Navigation/Navbar.tsx - not wired to any
 // real state and not interactive, permanently shown "connected" to a device named
@@ -15,7 +15,7 @@ export default function MockNavbar() {
     return (
         <div className="flex items-center justify-between gap-3 h-10 md:h-10 px-3 bg-ink border-b border-ash flex-shrink-0 select-none pointer-events-none">
             <div className="flex items-center gap-2 min-w-0 flex-shrink-0">
-                <img src={ToothPasteLogo} alt="" className="h-4 w-4 md:h-5 md:w-5 flex-shrink-0" />
+                <img src={ToothBrushLogo} alt="" className="brand-mark h-4 w-4 md:h-5 md:w-5 flex-shrink-0" />
                 <span className="font-header font-bold text-text text-xs md:text-sm truncate">Tooth<span className="text-primary">Brush</span></span>
             </div>
 

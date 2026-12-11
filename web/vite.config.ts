@@ -17,7 +17,7 @@ export default defineConfig({
       // browser page, and the desktop window can never own a worker: it loads
       // tauri://localhost, where WebKit rejects a register() call outright.
       injectRegister: false,
-      includeAssets: ['favicon.ico', 'ToothPaste.png', 'ToothPaste.svg', 'ToothPaste.glb', 'ToothPaste_GLB.glb'],
+      includeAssets: ['ToothBrush.png', 'ToothPaste.glb', 'ToothPaste_GLB.glb'],
       manifest: {
         // Browser install surface: this is ToothBrush (the client UI), not
         // ToothBridge (the project / the device). index.html's <title> says the
@@ -35,19 +35,19 @@ export default defineConfig({
         start_url: '/',
         icons: [
           {
-            src: 'ToothPaste.ico',
-            sizes: '64x64 32x32 24x24 16x16',
+            src: 'ToothBrush.ico',
+            sizes: '256x256 128x128 64x64 48x48 32x32 24x24 16x16',
             type: 'image/x-icon',
             purpose: 'any maskable'
           },
           {
-            src: 'ToothPaste.png',
+            src: 'ToothBrush.png',
             sizes: '192x192',
             type: 'image/png',
             purpose: 'any maskable'
           },
           {
-            src: 'ToothPaste.png',
+            src: 'ToothBrush.png',
             sizes: '512x512',
             type: 'image/png',
             purpose: 'any maskable'

@@ -23,7 +23,7 @@ import { useBLEContext, ConnectionStatus } from "../../context/BLEContext";
 import AuthenticationOverlay from "../overlays/AuthenticationOverlay";
 import { authStateManager, AuthState } from "../../services/localSecurity/AuthStateManager";
 import { persistLanguage, type SupportedLanguage } from "../../i18n";
-import ToothPaste from "../../assets/ToothPaste.png";
+import ToothBrushLogo from "../../assets/ToothBrush.svg";
 import { createRenamePacket } from "../../services/packetService/packetFunctions";
 import { StatusDot } from "../shared/console";
 import { REQUEST_CONNECT_EVENT } from "../../lib/appEvents";
@@ -601,7 +601,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
             <div className="relative flex justify-between h-14 items-stretch px-5">
                 {/* Left: Logo */}
                 <div className="flex items-center gap-2.5 cursor-pointer select-none" onClick={() => setIsOpen(false)}>
-                    <img src={ToothPaste} alt="ToothBrush" className="h-8 w-8" />
+                    <img src={ToothBrushLogo} alt="ToothBrush" className="brand-mark h-8 w-8" />
                     <span className="hidden md:block font-display font-semibold text-[17px] tracking-[0.02em] text-text">
                         ToothBrush
                     </span>

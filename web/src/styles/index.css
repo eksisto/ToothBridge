@@ -65,6 +65,13 @@ html, body {
   }
 }
 
+/* The mark's weight sits in its lower half, so a box-centred logo reads as
+   sunk against a wordmark. Lift it by 8% of its own height; the fixed
+   percentage scales with the rendered size. */
+.brand-mark {
+  transform: translateY(-8%);
+}
+
 /* Spotlight card - a mouse-following radial highlight (reactbits.dev/components/spotlight-card) */.card-spotlight {
   position: relative;
   isolation: isolate;
