@@ -25,6 +25,14 @@ export class TauriTransport implements Transport {
     private handlers = new Map<string, (data: Uint8Array) => void>();
     private unlistenNotification: UnlistenFn | null = null;
     private unlistenDisconnected: UnlistenFn | null = null;
+    // Both scan() and connect() call ensureListeners(); a concurrent pair used
+    // to register the same Tauri events twice.
+    private listenersReady: Promise<void> | null = null;
+    // Bumped by releaseListeners(). The two listen() calls are two Tauri IPC
+    // round trips; a disconnect delivered between them must not let the IIFE
+    // install a handle after the transport was released (that handle would be
+    // unreachable and could never be unlistened).
+    private listenerEpoch = 0;
     private disconnectCb: (() => void) | null = null;
 
     // Write-window state
@@ -34,16 +42,65 @@ export class TauriTransport implements Transport {
     // Keep the value here so a backend that does report it needs no frontend
     // change.
     private connectedMtu: number | null = null;
+    // True once ble_connect was invoked. A transport that only ran scan() has
+    // no Rust session; calling the global ble_disconnect there could land
+    // after the next ble_connect and close the new link.
+    private connectAttempted = false;
 
-    private async ensureListeners(): Promise<void> {
-        if (this.unlistenNotification) return;
-        this.unlistenNotification = await listen<NotificationPayload>("ble-notification", (event) => {
-            const { characteristic, data } = event.payload;
-            this.handlers.get(characteristic)?.(new Uint8Array(data));
-        });
-        this.unlistenDisconnected = await listen("ble-disconnected", () => {
-            this.disconnectCb?.();
-        });
+    private ensureListeners(): Promise<void> {
+        if (this.unlistenNotification) return Promise.resolve();
+        if (!this.listenersReady) {
+            const epoch = this.listenerEpoch;
+            this.listenersReady = (async () => {
+                const unlistenNotification = await listen<NotificationPayload>("ble-notification", (event) => {
+                    const { characteristic, data } = event.payload;
+                    this.handlers.get(characteristic)?.(new Uint8Array(data));
+                });
+                let unlistenDisconnected: UnlistenFn;
+                try {
+                    unlistenDisconnected = await listen("ble-disconnected", () => {
+                        // The backend dropped this link on its own (board
+                        // reboot, range loss). BLEContext replaces this
+                        // transport on the next connect without calling
+                        // disconnect(), so release both Tauri listeners here
+                        // or the stale instance keeps receiving events
+                        // alongside the new one. Every notification would
+                        // then be handled twice: the duplicated trailing
+                        // handshake fragment fails reassembly with "no message
+                        // in progress" and the session ends as a bogus key
+                        // mismatch.
+                        this.releaseListeners();
+                        this.disconnectCb?.();
+                    });
+                } catch (error) {
+                    // Do not leave the notification listener behind when the
+                    // second registration fails; nothing would ever release it.
+                    unlistenNotification();
+                    throw error;
+                }
+                if (epoch !== this.listenerEpoch) {
+                    // The transport was released while the two listen() calls
+                    // were in flight. Undo both and publish neither, so a
+                    // newer registration owns the fields.
+                    unlistenNotification();
+                    unlistenDisconnected();
+                    return;
+                }
+                this.unlistenNotification = unlistenNotification;
+                this.unlistenDisconnected = unlistenDisconnected;
+            })();
+        }
+        return this.listenersReady;
+    }
+
+    private releaseListeners(): void {
+        this.listenerEpoch++;
+        this.handlers.clear();
+        this.unlistenNotification?.();
+        this.unlistenNotification = null;
+        this.unlistenDisconnected?.();
+        this.unlistenDisconnected = null;
+        this.listenersReady = null;
     }
 
     async scan(serviceUUID: string, timeoutMs = 5000): Promise<DiscoveredDevice[]> {
@@ -53,6 +110,7 @@ export class TauriTransport implements Transport {
 
     async connect(id: DeviceId): Promise<ConnectedDevice> {
         await this.ensureListeners();
+        this.connectAttempted = true;
         const connected = await invoke<ConnectedDevice>("ble_connect", { deviceId: id });
         this.connectedMtu = connected.mtu;
         return connected;
@@ -64,7 +122,17 @@ export class TauriTransport implements Transport {
 
     async subscribe(characteristicUUID: string, handler: (data: Uint8Array) => void): Promise<Unsubscribe> {
         this.handlers.set(characteristicUUID, handler);
-        await invoke("ble_subscribe", { characteristicUuid: characteristicUUID });
+        try {
+            await invoke("ble_subscribe", { characteristicUuid: characteristicUUID });
+        } catch (error) {
+            // The Tauri event was not wired up Rust-side; keeping the handler
+            // would make a later subscription of the same UUID look active
+            // while its events are silently dropped.
+            if (this.handlers.get(characteristicUUID) === handler) {
+                this.handlers.delete(characteristicUUID);
+            }
+            throw error;
+        }
 
         return async () => {
             // Only the subscription that still owns the slot may clear it: a
@@ -120,12 +188,12 @@ export class TauriTransport implements Transport {
     }
 
     async disconnect(): Promise<void> {
+        const attempted = this.connectAttempted;
+        this.connectAttempted = false;
         this.connectedMtu = null;
-        this.handlers.clear();
-        this.unlistenNotification?.();
-        this.unlistenNotification = null;
-        this.unlistenDisconnected?.();
-        this.unlistenDisconnected = null;
-        await invoke("ble_disconnect");
+        this.releaseListeners();
+        // A scanner-only transport never opened a backend session; skip the
+        // global close so it cannot race a newer ble_connect.
+        if (attempted) await invoke("ble_disconnect");
     }
 }

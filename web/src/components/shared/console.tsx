@@ -19,6 +19,7 @@ export function linkTone(status: ConnectionStatus): LinkTone {
         case ConnectionStatus.mismatch:
         case ConnectionStatus.downgrade:
         case ConnectionStatus.legacyPairing:
+        case ConnectionStatus.handshakeFailed:
             return "mismatch";
         case ConnectionStatus.hostMtuTooSmall:
             return "caution";
@@ -45,6 +46,8 @@ export function useLinkLabel(status: ConnectionStatus): string {
             return t('link.downgrade');
         case ConnectionStatus.legacyPairing:
             return t('link.legacyPairing');
+        case ConnectionStatus.handshakeFailed:
+            return t('link.handshakeFailed');
         case ConnectionStatus.hostMtuTooSmall:
             return t('link.hostMtuTooSmall');
         default:

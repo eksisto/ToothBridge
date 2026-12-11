@@ -130,6 +130,7 @@ function statusBorderClass(status: ConnectionStatus): string {
             [ConnectionStatus.downgrade]: "border-secondary",
             [ConnectionStatus.legacyPairing]: "border-secondary",
             [ConnectionStatus.hostMtuTooSmall]: "border-orange",
+            [ConnectionStatus.handshakeFailed]: "border-secondary",
             [ConnectionStatus.scanning]: "border-blueish animate-pulse",
         }[status] || "border-orange"
     );
@@ -203,7 +204,30 @@ function LanguageSwitcher({ onSelected }: { onSelected?: () => void }) {
 // timeout or DECRYPT_FAILED) and unpaired device
 function ConnectionBanner({ onChangeOverlay }: ConnectionBannerProps) {
     const { t } = useTranslation();
-    const { status, retryVerify } = useBLEContext()!;
+    const { status, retryVerify, disconnect } = useBLEContext()!;
+
+    // The handshake failed after the device accepted AUTH. Not a wrong pairing
+    // code: either the link was interrupted, or the stored pairing cannot be
+    // used on this link. Both recover by disconnecting and reconnecting first
+    // — only a second failure is a re-pair.
+    if (status === ConnectionStatus.handshakeFailed) {
+        return (
+            <div className="w-full bg-secondary/20 border-b border-secondary px-5 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                    <ExclamationTriangleIcon className="h-5 w-5 text-secondary shrink-0" />
+                    <span className="text-text text-sm font-body break-words">
+                        {t('navbar.banner.handshakeFailed')}
+                    </span>
+                </div>
+                <button
+                    onClick={() => void disconnect()}
+                    className="bg-secondary text-white font-medium text-sm px-3 py-1.5 rounded-md hover:bg-secondary/85 transition-colors cursor-pointer shrink-0"
+                >
+                    {t('navbar.disconnect')}
+                </button>
+            </div>
+        );
+    }
 
     if (status === ConnectionStatus.mismatch) {
         return (
@@ -566,6 +590,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
         || status === ConnectionStatus.mismatch
         || status === ConnectionStatus.downgrade
         || status === ConnectionStatus.legacyPairing
+        || status === ConnectionStatus.handshakeFailed
         || status === ConnectionStatus.hostMtuTooSmall;
     const updateBlockedTitle = updatesBlocked
         ? t(status === ConnectionStatus.disconnected ? 'navbar.updateNeedsIdleLink' : 'navbar.disconnectToUpdate')

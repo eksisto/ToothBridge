@@ -103,9 +103,11 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
     };
 
     // A key mismatch (wrong pasted key) is reported by the connection layer;
-    // surface it inside the pairing dialog so the user can re-paste right here
+    // surface it inside the pairing dialog so the user can re-paste right here.
+    // A handshake that never completed is a different failure (interrupted
+    // link or unusable stored pairing), so keep the two messages apart.
     useEffect(() => {
-        if (status === ConnectionStatus.mismatch) {
+        if (status === ConnectionStatus.mismatch || status === ConnectionStatus.handshakeFailed) {
             setisLoading(false);
         }
     }, [status]);
@@ -158,7 +160,16 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
                     <div className="w-full bg-secondary/20 border border-secondary rounded-md p-3 mb-2 flex items-start gap-2" role="alert">
                         <ExclamationTriangleIcon className="h-6 w-6 text-secondary shrink-0" />
                         <Typography variant="h6" className="text-secondary text-sm normal-case font-medium text-left">
-                            {t('ecdh.mismatch')}
+                            {t('ecdh.keyMismatch')}
+                        </Typography>
+                    </div>
+                )}
+
+                {status === ConnectionStatus.handshakeFailed && (
+                    <div className="w-full bg-secondary/20 border border-secondary rounded-md p-3 mb-2 flex items-start gap-2" role="alert">
+                        <ExclamationTriangleIcon className="h-6 w-6 text-secondary shrink-0" />
+                        <Typography variant="h6" className="text-secondary text-sm normal-case font-medium text-left">
+                            {t('ecdh.handshakeFailed')}
                         </Typography>
                     </div>
                 )}

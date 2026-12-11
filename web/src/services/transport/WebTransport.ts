@@ -77,6 +77,15 @@ export class WebTransport implements Transport {
         }
         this.gattDevice = device;
         this.gattListener = () => {
+            // The link is gone for good: detach this instance's listeners so
+            // it cannot keep observing the next connection on the same
+            // BluetoothDevice object (BLEContext creates a new transport per
+            // connect and drops this one without calling disconnect()).
+            if (this.gattDevice && this.gattListener) {
+                this.gattDevice.removeEventListener("gattserverdisconnected", this.gattListener);
+            }
+            this.gattDevice = null;
+            this.gattListener = null;
             this.device = null;
             this.service = null;
             void this.unsubscribeAll();

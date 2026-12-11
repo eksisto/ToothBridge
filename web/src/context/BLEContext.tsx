@@ -98,6 +98,7 @@ export const ConnectionStatus = {
     downgrade: 7, // device previously advertised v2 but no longer does; refuse v1
     legacyPairing: 8, // pairing predates the device's SHA-256 label migration; re-pair
     hostMtuTooSmall: 9, // this host's ATT MTU cannot carry a suite-2 fragment
+    handshakeFailed: 10, // suite-2/v2 handshake did not complete (link drop, stale fragments); reconnect, not re-pair
 } as const;
 export type ConnectionStatus = typeof ConnectionStatus[keyof typeof ConnectionStatus];
 
@@ -241,6 +242,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     const [lastSendError, setLastSendError] = useState<string | null>(null);
 
     const transportRef = useRef<Transport | null>(null);
+    // Two connect clicks in the same tick both read `disconnected` from the
+    // render that created them; without this the second opened a second
+    // transport and stacked a second set of listeners.
+    const connectInFlightRef = useRef(false);
     // Cleanup handler installed by the current session; disconnect() invokes it
     // after closing the link so the same teardown runs for user-initiated and
     // unexpected disconnects.
@@ -765,13 +770,14 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
     // A suite-2 failure is fatal for this connection: the identity handshake
     // is the only authentication on this path, so there is nothing to fall
-    // back to.
+    // back to. It is NOT a key mismatch: the pairing may still be valid and a
+    // plain reconnect is the right recovery, so keep the two states apart.
     const failV3 = (message: string) => {
         if (!transportRef.current) return;
         console.error("[v3]", message);
         resetV3Runtime();
         resetSession();
-        setStatus(ConnectionStatus.mismatch);
+        setStatus(ConnectionStatus.handshakeFailed);
     };
 
     // A v2 failure is fatal for this connection: do not fall back to v1,
@@ -781,7 +787,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         console.error("[v2]", message);
         resetV2Runtime();
         resetSession();
-        setStatus(ConnectionStatus.mismatch);
+        setStatus(ConnectionStatus.handshakeFailed);
     };
 
     // Send an encrypted VERIFY packet with a fresh nonce and arm the timeout.
@@ -853,6 +859,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // for the v2 hybrid handshake and old firmware ignores the field.
     const sendAuth = async (device: ClipboardDevice): Promise<void> => {
         if (!transportRef.current) return;
+        const generation = connectionGenerationRef.current;
 
         try {
             const payload = await chooseAuthPayload({
@@ -863,6 +870,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                 },
                 loadLegacyPublicKey: () => loadBase64(device.macAddress, "SelfPublicKey"),
             });
+            // The link may have dropped (or been replaced) while the identity
+            // was read from storage; an AUTH for the old session must not be
+            // written onto the next transport.
+            if (generation !== connectionGenerationRef.current) return;
 
             if (payload.kind === "pqc") {
                 v3IntentRef.current = true;
@@ -877,6 +888,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             // "verifying" forever: the AUTH was never sent, so no CHALLENGE
             // (and no failure reply) arrived. Fail the link with the cause.
             console.error("Failed to load the stored identity for AUTH", error);
+            if (generation !== connectionGenerationRef.current) return;
             failV3(`AUTH not sent: ${getErrorMessage(error)}`);
         }
     };
@@ -1103,9 +1115,11 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         try {
             currentBoardPackage = await readBoardIdentityPackage(tp);
         } catch (error) {
+            if (generation !== connectionGenerationRef.current) return;
             failV3(`board identity read failed: ${getErrorMessage(error)}`);
             return;
         }
+        if (generation !== connectionGenerationRef.current) return;
         if (!currentBoardPackage) {
             failV3("device does not expose its identity package");
             return;
@@ -1114,12 +1128,14 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
         try {
             const clientPackage = await loadPqcIdentity(deviceObj.macAddress);
+            if (generation !== connectionGenerationRef.current) return;
             for await (const packet of createPlaintextHandshakePackets(
                 V3_HANDSHAKE_TYPE.CLIENT_IDENTITY, clientPackage, fragmentBytes)) {
                 await writeHandshakeFragment(tp, PACKET_CHARACTERISTIC_UUID,
                     toBinary(ToothPacketPB.DataPacketSchema, packet));
             }
         } catch (error) {
+            if (generation !== connectionGenerationRef.current) return;
             if (isMtuWriteRejection(error)) {
                 failMtuTooSmall(`CLIENT_IDENTITY write rejected by the host's ATT MTU: ${getErrorMessage(error)}`);
             } else {
@@ -1127,6 +1143,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             }
             return;
         }
+        // The link may have been replaced while the identity was being read
+        // and written. Never arm a timer that belongs to a dead connection:
+        // it would overwrite the new session's timer slot.
+        if (generation !== connectionGenerationRef.current) return;
         v3TimerRef.current = setTimeout(() => {
             if (generation !== connectionGenerationRef.current) return;
             failV3("KEM_PUB/BOARD_SIG timeout");
@@ -1242,8 +1262,18 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
         // Subscribe to the response notification and dispatch its packets
     const subscribeToResponse = async (tp: Transport, deviceObj: ClipboardDevice): Promise<void> => {
+        // The generation this subscription belongs to. A transport can outlive
+        // its session by a few events (BT stack latency, a leaked listener, a
+        // reconnect in flight); those packets must never reach the new
+        // session's handshake state.
+        const generation = connectionGenerationRef.current;
+        // One fallback per connection: after dropping a rejected pending
+        // identity, present the committed one once. If that is also rejected,
+        // end in "not paired" instead of bouncing AUTH forever.
+        let rejectedPendingRetry = false;
         try {
             await tp.subscribe(SEMAPHORE_CHARACTERISTIC_UUID, async (bytesArray) => {
+                if (generation !== connectionGenerationRef.current) return;
                 var responsePacket = unpackResponsePacket(bytesArray);
 
                 if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.CHALLENGE) {
@@ -1298,10 +1328,18 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                             setStatus(ConnectionStatus.downgrade);
                             break;
                         case "refuse":
-                            // A stored ML-DSA identity cannot be used without
-                            // suite 2, and falling back would defeat the
-                            // downgrade protection.
-                            failV3(`device does not offer suite 2 (caps=0x${deviceCaps.toString(16)})`);
+                            // A stored ML-DSA identity exists but this device
+                            // offers no suite 2. That pairing could only have
+                            // been created with suite-2 firmware, so this is a
+                            // firmware rollback or a different board — not a
+                            // link failure. Reconnecting cannot help; updating
+                            // the firmware or re-pairing can.
+                            console.error(
+                                `[v3] device does not offer suite 2 (caps=0x${deviceCaps.toString(16)})`
+                            );
+                            resetV3Runtime();
+                            resetSession();
+                            setStatus(ConnectionStatus.downgrade);
                             break;
                         default: {
                             const exhaustive: never = action;
@@ -1351,6 +1389,16 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                         identityScheme = null;
                         await deleteBase64(deviceObj.macAddress, "IdentityScheme").catch((error) =>
                             console.warn("[v3] failed to clear the pending identity scheme", error));
+                        // The committed pairing (if any) is still registered on
+                        // the board. Present it on this same link instead of
+                        // ending in "not paired" and making the user
+                        // disconnect/reconnect to fall back to it.
+                        if (!rejectedPendingRetry && await hasPqcIdentity(deviceObj.macAddress)) {
+                            rejectedPendingRetry = true;
+                            console.warn("[v3] retrying AUTH with the committed identity");
+                            await sendAuth(deviceObj);
+                            return;
+                        }
                     }
                     if (identityScheme === "pqc-mldsa65") {
                         console.warn("[v3] device no longer recognizes this ML-DSA identity");
@@ -1456,9 +1504,15 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     if (responsePacket.handshakeData && responsePacket.handshakeData.length > 0) {
                         const payload = responsePacket.handshakeData;
                         handshakeFragmentQueue.current = handshakeFragmentQueue.current
-                            .then(() => (v3StateRef.current !== "idle"
-                                ? handleV3Response(payload)
-                                : handleHandshakeResponse(payload)))
+                            .then(() => {
+                                // The queue is shared across connections, so a
+                                // fragment already queued by a superseded link
+                                // has to be dropped here as well.
+                                if (generation !== connectionGenerationRef.current) return;
+                                return v3StateRef.current !== "idle"
+                                    ? handleV3Response(payload)
+                                    : handleHandshakeResponse(payload);
+                            })
                             .catch((error) => {
                                 console.error("[handshake] fragment handler threw", error);
                             });
@@ -1570,6 +1624,13 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // Connect to the chosen device over the given transport and run the
     // post-connection auth/key flow
     const connectWithTransport = async (tp: Transport, deviceId: string): Promise<void> => {
+        // Only one transport may be live: a leftover from a superseded attempt
+        // would keep its listeners registered and dispatch every notification
+        // of the new link a second time.
+        const previous = transportRef.current;
+        if (previous && previous !== tp) {
+            await previous.disconnect().catch(() => {});
+        }
         // Every link gets a generation of its own; callbacks armed by the
         // previous one can no longer write into this session.
         connectionGenerationRef.current++;
@@ -1597,6 +1658,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             sendErrorShownRef.current = false; // Re-arm the send-failure toast
             setStatus(ConnectionStatus.disconnected);
             setDevice(null); // Clear the device object, not doing this causes inconsistent connections when trying to reconnect
+            setTransport(null);
             transportRef.current = null;
 
             console.log("Clipboard Disconnected");
@@ -1653,6 +1715,13 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             console.warn("[ble] connect ignored in status", status);
             return;
         }
+        // `status` is a render-time value: two clicks in the same tick both
+        // saw `disconnected` and each opened a transport. Serialize them.
+        if (connectInFlightRef.current) {
+            console.warn("[ble] connect already in progress");
+            return;
+        }
+        connectInFlightRef.current = true;
 
         let tp: Transport | null = null;
         let parked = false;
@@ -1684,6 +1753,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         } catch (error) {
             console.error("Connection failed:", getErrorMessage(error));
         } finally {
+            connectInFlightRef.current = false;
             clearTimeout(scanTimeout);
             if (!parked && !connected) {
                 // Cancelled picker or a failed connect: release the transport
@@ -1702,17 +1772,36 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         const tp = transportRef.current;
         setScanChoices(null);
         if (!tp) return;
-        void connectWithTransport(tp, id).catch((error) => {
-            console.error("Connection failed:", getErrorMessage(error));
-            void tp.disconnect().catch(() => {});
-            if (transportRef.current === tp) transportRef.current = null;
-            setStatus(ConnectionStatus.disconnected);
-        });
+        // The picker unmounts on setScanChoices(null), but a double click in
+        // the same tick can still reach this twice on the same parked
+        // transport. The second connectWithTransport would then bump the
+        // generation and start a second session over the first one's tail.
+        if (connectInFlightRef.current) {
+            console.warn("[ble] connect already in progress");
+            return;
+        }
+        connectInFlightRef.current = true;
+        void connectWithTransport(tp, id)
+            .catch((error) => {
+                console.error("Connection failed:", getErrorMessage(error));
+                void tp.disconnect().catch(() => {});
+                if (transportRef.current === tp) transportRef.current = null;
+                setStatus(ConnectionStatus.disconnected);
+            })
+            .finally(() => {
+                connectInFlightRef.current = false;
+            });
     };
 
     const cancelDeviceSelection = () => {
+        const tp = transportRef.current;
         setScanChoices(null);
         transportRef.current = null;
+        // A parked transport already registered its Tauri listeners during
+        // scan(). Dropping the reference without releasing them leaked one
+        // listener per cancelled picker, and a later connection then handled
+        // every notification twice.
+        if (tp) void tp.disconnect().catch(() => {});
         // Leaving status on `scanning` disabled every input view with no way
         // back except another successful connect.
         setStatus((prev) => prev === ConnectionStatus.scanning ? ConnectionStatus.disconnected : prev);
@@ -1722,7 +1811,15 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // link, and a stale handshake needs an escape hatch).
     const disconnect = useCallback(async (): Promise<void> => {
         const tp = transportRef.current;
-        if (!tp) return;
+        if (!tp) {
+            // No live transport, but leave no terminal status behind: the
+            // handshakeFailed banner offers this button, and connectToDevice()
+            // refuses to start from anything but `disconnected`.
+            setStatus(ConnectionStatus.disconnected);
+            setDevice(null);
+            setScanChoices(null);
+            return;
+        }
         try {
             await tp.disconnect();
         } catch (error) {
