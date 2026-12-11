@@ -14,6 +14,8 @@
 //
 // Kept out of BLEContext so the rules are testable without a provider.
 
+import type { TFunction } from "i18next";
+
 /** FILE_ERROR code for a transfer the firmware really cancelled. */
 export const FILE_ERROR_ABORTED = 0x10;
 
@@ -69,4 +71,62 @@ export function fileErrorToError(error: FileErrorInfo): Error {
   const wrapped = new Error(`${error.message} (code ${error.code})`);
   (wrapped as Error & { code?: number }).code = error.code;
   return wrapped;
+}
+
+/**
+ * Local reason a transfer never started or could not continue.
+ *
+ * The message stays English for logs and non-UI callers; the UI translates by
+ * code so a zh-CN session does not mix "文件传输" with a raw English sentence.
+ */
+export type FileTransferErrorCode =
+  | "deviceNotReady"
+  | "notConnected"
+  | "emptyFile"
+  | "unavailable"
+  | "linkTooSmall"
+  | "fileTooLarge";
+
+export class FileTransferError extends Error {
+  readonly code: FileTransferErrorCode;
+  readonly params: Record<string, string | number>;
+
+  constructor(
+    code: FileTransferErrorCode,
+    message: string,
+    params: Record<string, string | number> = {},
+  ) {
+    super(message);
+    this.name = "FileTransferError";
+    this.code = code;
+    this.params = params;
+  }
+}
+
+/** i18n key for a transfer error code (`files.errors.<code>`). */
+export function fileTransferErrorKey(code: FileTransferErrorCode): string {
+  return `files.errors.${code}`;
+}
+
+/** The user pressed Cancel; this is an outcome, not a failure. */
+export class FileTransferCancelledError extends Error {
+  constructor() {
+    super("Transfer cancelled");
+    this.name = "FileTransferCancelledError";
+  }
+}
+
+export function isFileTransferCancelled(
+  error: unknown,
+): error is FileTransferCancelledError {
+  return error instanceof FileTransferCancelledError;
+}
+
+/** Resolve a FileTransferError through the supplied translator; null otherwise. */
+export function localizeFileTransferError(
+  t: TFunction,
+  error: unknown,
+): string | null {
+  if (!(error instanceof FileTransferError)) return null;
+  return t(fileTransferErrorKey(error.code), error.params);
 }

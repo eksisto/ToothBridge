@@ -1,11 +1,21 @@
 import { describe, expect, it } from "vitest";
 
+import type { TFunction } from "i18next";
+
+import en from "../../locales/en/translation.json";
+import zhCN from "../../locales/zh-CN/translation.json";
 import {
     FILE_ERROR_ABORTED,
     FILE_ERROR_NO_ACTIVE_TRANSFER,
+    FileTransferCancelledError,
+    FileTransferError,
     fileErrorToError,
+    fileTransferErrorKey,
+    isFileTransferCancelled,
     isStaleFileError,
+    localizeFileTransferError,
     parseFileError,
+    type FileTransferErrorCode,
 } from "./errors";
 
 /** FILE_ERROR fileData: id u32 LE + code u8 + len u8 + message. */
@@ -94,5 +104,63 @@ describe("fileErrorToError", () => {
     const error = fileErrorToError(parsed) as Error & { code?: number };
     expect(error.message).toBe("sha256 required (code 1)");
     expect(error.code).toBe(1);
+  });
+});
+
+describe("local file transfer errors", () => {
+  const codes: FileTransferErrorCode[] = [
+    "deviceNotReady",
+    "notConnected",
+    "emptyFile",
+    "unavailable",
+    "linkTooSmall",
+    "fileTooLarge",
+  ];
+
+  it("maps every code to a files.errors key with text in both locales", () => {
+    for (const code of codes) {
+      const key = fileTransferErrorKey(code);
+      expect(key).toBe(`files.errors.${code}`);
+      const enText = (en.files.errors as Record<string, string>)[code];
+      const zhText = (zhCN.files.errors as Record<string, string>)[code];
+      expect(enText, `en ${key}`).toBeTruthy();
+      expect(zhText, `zh ${key}`).toBeTruthy();
+    }
+  });
+
+  it("translates the too-large message with the limit", () => {
+    const calls: { key: string; options?: Record<string, unknown> }[] = [];
+    const t = ((key: string, options?: Record<string, unknown>) => {
+      calls.push({ key, options });
+      return `translated:${key}`;
+    }) as unknown as TFunction;
+    const error = new FileTransferError(
+      "fileTooLarge",
+      "File is too large for the device (max 1097216 bytes)",
+      { max: 1097216 },
+    );
+
+    expect(localizeFileTransferError(t, error)).toBe("translated:files.errors.fileTooLarge");
+    expect(calls).toEqual([
+      { key: "files.errors.fileTooLarge", options: { max: 1097216 } },
+    ]);
+
+    // The zh-CN template renders the limit and does not fall back to English.
+    const template = (zhCN.files.errors as Record<string, string>).fileTooLarge;
+    expect(template.replace("{{max}}", "1097216")).toContain("1097216");
+    expect(template).toContain("超过设备上限");
+  });
+
+  it("returns null for errors that are not FileTransferError", () => {
+    expect(localizeFileTransferError(((k: string) => k) as unknown as TFunction, new Error("Chunk ACK timeout"))).toBeNull();
+    expect(localizeFileTransferError(((k: string) => k) as unknown as TFunction, "not an error")).toBeNull();
+  });
+});
+
+describe("file transfer cancellation", () => {
+  it("classifies a cancelled transfer separately from a failure", () => {
+    expect(isFileTransferCancelled(new FileTransferCancelledError())).toBe(true);
+    // Message equality is not enough: a genuine failure may mention the word.
+    expect(isFileTransferCancelled(new Error("Transfer cancelled"))).toBe(false);
   });
 });

@@ -31,3 +31,29 @@ export function truncateUtf8(value: string, maxBytes: number): string {
     if (bytes.length <= maxBytes) return value;
     return utf8Prefix(bytes, maxBytes);
 }
+
+/**
+ * Truncate a file name to `maxBytes` of UTF-8 while keeping its extension.
+ *
+ * The firmware field holds 120 bytes. A name of 40 CJK characters is exactly
+ * 120 bytes, so a plain prefix cut dropped `.xlsx` and the target machine got
+ * an extension-less file. The extension is reserved first and the stem is cut
+ * to the remaining budget; a missing extension, a trailing dot, or an
+ * extension that does not fit on its own falls back to the plain prefix cut.
+ */
+export function truncateFileName(name: string, maxBytes: number): string {
+    if (maxBytes <= 0) return "";
+    const bytes = encoder.encode(name);
+    if (bytes.length <= maxBytes) return name;
+
+    const dot = name.lastIndexOf(".");
+    if (dot <= 0 || dot === name.length - 1) return utf8Prefix(bytes, maxBytes);
+
+    const extension = name.slice(dot);
+    const extensionBytes = encoder.encode(extension).length;
+    if (extensionBytes >= maxBytes) return utf8Prefix(bytes, maxBytes);
+
+    const stem = truncateUtf8(name.slice(0, dot), maxBytes - extensionBytes);
+    if (stem.length === 0) return utf8Prefix(bytes, maxBytes);
+    return stem + extension;
+}

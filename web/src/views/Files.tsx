@@ -13,6 +13,7 @@ import {
 import { useBLEContext, ConnectionStatus } from "../context/BLEContext";
 import type { FileCaps, FilePhase } from "../context/BLEContext";
 import { getErrorMessage } from "../lib/utils";
+import { isFileTransferCancelled, localizeFileTransferError } from "../services/fileTransfer/errors";
 import PageHeader from "../components/shared/PageHeader";
 import { StatusDot, useLinkLabel } from "../components/shared/console";
 import { requestConnect } from "../lib/appEvents";
@@ -114,7 +115,14 @@ export default function Files() {
             setFiles([]);
             setMessage(t("files.done"));
         } catch (err) {
-            setError(t("files.error", { message: getErrorMessage(err) }));
+            if (isFileTransferCancelled(err)) {
+                // The user cancelled: an outcome, not a failure. Keep it in the
+                // neutral line so it is not rendered with the red error style.
+                setMessage(t("files.cancelled"));
+            } else {
+                const localized = localizeFileTransferError(t, err);
+                setError(t("files.error", { message: localized ?? getErrorMessage(err) }));
+            }
         } finally {
             // The row's progress bar and phase label describe a transfer that is
             // over on both paths. Leaving them up on failure froze the bar at the
@@ -135,7 +143,8 @@ export default function Files() {
             if (!ok) throw new Error(t("files.clearFailed"));
             setMessage(t("files.cleared"));
         } catch (err) {
-            setError(t("files.error", { message: getErrorMessage(err) }));
+            const localized = localizeFileTransferError(t, err);
+            setError(t("files.error", { message: localized ?? getErrorMessage(err) }));
         } finally {
             setBusy(false);
         }

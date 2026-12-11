@@ -363,6 +363,15 @@
         "storing": "Writing to the target disk…",
         "done": "Transfer complete. Open the ToothBridge disk on the target machine; files are under UPLOADS.",
         "error": "Transfer failed: {{message}}",
+        "cancelled": "Transfer cancelled.",
+        "errors": {
+            "deviceNotReady": "Device is not ready.",
+            "notConnected": "Not connected.",
+            "emptyFile": "The file is empty.",
+            "unavailable": "File transfer is not available on this device.",
+            "linkTooSmall": "The Bluetooth link is too small for file transfer.",
+            "fileTooLarge": "The file is too large for the device (max {{max}} bytes)."
+        },
         "cleared": "Uploaded files cleared.",
         "clearFailed": "The device did not confirm the clear request.",
         "note": "The USB disk re-enumerates after each transfer; the keyboard may briefly disconnect."

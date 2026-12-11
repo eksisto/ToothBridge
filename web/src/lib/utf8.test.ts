@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { truncateUtf8, utf8Prefix } from "./utf8";
+import { truncateFileName, truncateUtf8, utf8Prefix } from "./utf8";
 
 const byteLength = (value: string) => new TextEncoder().encode(value).length;
 
@@ -27,6 +27,47 @@ describe("utf8Prefix", () => {
         const bytes = new TextEncoder().encode("季度报表");
         expect(utf8Prefix(bytes, 3)).toBe("季");
         expect(utf8Prefix(bytes, 9)).toBe("季度报");
+    });
+});
+
+describe("truncateFileName", () => {
+    it("keeps the extension when a 120-byte name is exactly full", () => {
+        // 40 CJK characters occupy the whole firmware field; the old prefix cut
+        // lost `.xlsx` and stored an extension-less file.
+        const name = "季".repeat(40) + ".xlsx";
+        const out = truncateFileName(name, 120);
+        expect(out.endsWith(".xlsx")).toBe(true);
+        expect(byteLength(out)).toBeLessThanOrEqual(120);
+        expect(out).not.toContain("\uFFFD");
+        expect(new TextDecoder().decode(new TextEncoder().encode(out))).toBe(out);
+    });
+
+    it("falls back to a prefix cut when there is no extension", () => {
+        const name = "报".repeat(50);
+        const out = truncateFileName(name, 120);
+        expect(out).toBe(utf8Prefix(new TextEncoder().encode(name), 120));
+        expect(byteLength(out)).toBe(120);
+    });
+
+    it("stops on a code-point boundary while reserving the extension", () => {
+        const name = "文档" + "a".repeat(200) + ".bin";
+        const out = truncateFileName(name, 32);
+        expect(byteLength(out)).toBe(32);
+        expect(out.endsWith(".bin")).toBe(true);
+        expect(out).not.toContain("\uFFFD");
+    });
+
+    it("falls back when the extension itself does not fit", () => {
+        const name = "a." + "x".repeat(200);
+        const out = truncateFileName(name, 32);
+        expect(out).toBe(utf8Prefix(new TextEncoder().encode(name), 32));
+        expect(byteLength(out)).toBe(32);
+    });
+
+    it("leaves a name that already fits untouched", () => {
+        expect(truncateFileName("report.xlsx", 120)).toBe("report.xlsx");
+        expect(truncateFileName("report.", 120)).toBe("report.");
+        expect(truncateFileName(".hidden", 120)).toBe(".hidden");
     });
 });
 

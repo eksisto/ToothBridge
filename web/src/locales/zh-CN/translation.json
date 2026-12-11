@@ -362,6 +362,15 @@
         "storing": "正在写入目标机磁盘…",
         "done": "传输完成。在目标机打开 ToothBridge 磁盘，文件在 UPLOADS 目录。",
         "error": "传输失败：{{message}}",
+        "cancelled": "已取消传输。",
+        "errors": {
+            "deviceNotReady": "设备尚未就绪。",
+            "notConnected": "未连接。",
+            "emptyFile": "文件为空。",
+            "unavailable": "该设备不支持文件传输。",
+            "linkTooSmall": "蓝牙链路过小，无法进行文件传输。",
+            "fileTooLarge": "文件超过设备上限（最多 {{max}} 字节）。"
+        },
         "cleared": "已清空上传文件。",
         "clearFailed": "设备没有确认清空请求。",
         "note": "每次传输完成后 USB 磁盘会重新枚举，键盘可能短暂断开。"

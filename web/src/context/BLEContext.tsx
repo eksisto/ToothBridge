@@ -61,13 +61,19 @@ import {
 import type { Transport, DiscoveredDevice } from "../services/transport";
 import { toBinary, fromBinary } from "@bufbuild/protobuf";
 import { getErrorMessage } from "../lib/utils";
-import { truncateUtf8, utf8Prefix } from "../lib/utf8";
+import { truncateUtf8, truncateFileName } from "../lib/utf8";
 import {
     ACK_TIMEOUT_MS,
     BEGIN_TIMEOUT_MS,
     storeTimeoutMs,
 } from "../services/fileTransfer/timeouts";
-import { fileErrorToError, isStaleFileError, parseFileError } from "../services/fileTransfer/errors";
+import {
+    FileTransferCancelledError,
+    FileTransferError,
+    fileErrorToError,
+    isStaleFileError,
+    parseFileError,
+} from "../services/fileTransfer/errors";
 
 import * as ToothPacketPB from '../services/packetService/toothpacket/toothpacket_pb.js';
 import type { DataPacket, EncryptedData } from '../services/packetService/toothpacket/toothpacket_pb.js';
@@ -487,21 +493,29 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         caps: FileCaps,
         onProgress?: (p: FileProgress) => void
     ): Promise<void> => {
-        if (status !== ConnectionStatus.ready) throw new Error("Device not ready");
+        if (status !== ConnectionStatus.ready) {
+            throw new FileTransferError("deviceNotReady", "Device not ready");
+        }
         const tp = transportRef.current;
-        if (!tp) throw new Error("Not connected");
-        if (file.size <= 0) throw new Error("File is empty");
-        if (caps.maxFile <= 0) throw new Error("Device file transfer is not available");
-        if (caps.maxChunk <= 0) throw new Error("BLE link MTU is too small for file transfer");
+        if (!tp) throw new FileTransferError("notConnected", "Not connected");
+        if (file.size <= 0) throw new FileTransferError("emptyFile", "File is empty");
+        if (caps.maxFile <= 0) {
+            throw new FileTransferError("unavailable", "Device file transfer is not available");
+        }
+        if (caps.maxChunk <= 0) {
+            throw new FileTransferError("linkTooSmall", "BLE link MTU is too small for file transfer");
+        }
 
         const buffer = new Uint8Array(await file.arrayBuffer());
         if (buffer.length > caps.maxFile) {
-            throw new Error(`File is too large for the device (max ${caps.maxFile} bytes)`);
+            throw new FileTransferError(
+                "fileTooLarge",
+                `File is too large for the device (max ${caps.maxFile} bytes)`,
+                { max: caps.maxFile },
+            );
         }
 
         const sha = new Uint8Array(await crypto.subtle.digest("SHA-256", buffer));
-        const encoder = new TextEncoder();
-        const nameBytes = encoder.encode(file.name || "file.bin");
         // FileBeginPacket must fit in a single ATT write. Measured serialized
         // sizes: 120 B name + 40 B mime = 271 B (MTU 517), 64 + 24 = 199 B
         // (MTU 256), 32 + 0 = 138 B (MTU 160). Keep low-MTU links usable
@@ -510,9 +524,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         // so they hold 120/40 bytes plus the NUL (shared/toothpacket.options).
         const maxNameBytes = caps.mtu >= 400 ? 120 : caps.mtu >= 240 ? 64 : 32;
         const maxMimeBytes = caps.mtu >= 400 ? 40 : caps.mtu >= 240 ? 24 : 0;
-        const safeName = nameBytes.length <= maxNameBytes
-            ? (file.name || "file.bin")
-            : utf8Prefix(nameBytes, maxNameBytes);
+        const safeName = truncateFileName(file.name || "file.bin", maxNameBytes);
         const mime = truncateUtf8(file.type || "", maxMimeBytes);
         const random = crypto.getRandomValues(new Uint32Array(1))[0] >>> 0;
         const transferId = random === 0 ? 1 : random;
@@ -683,7 +695,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         // one could arrive first and replace the message the user expects with
         // "no matching transfer". Once the id is 0, both answers are stale and
         // cannot be attributed to this transfer either.
-        const aborted = new Error("aborted");
+        const aborted = new FileTransferCancelledError();
         fileBeginWaiter.current?.reject(aborted);
         fileBeginWaiter.current = null;
         fileDoneWaiter.current?.reject(aborted);
