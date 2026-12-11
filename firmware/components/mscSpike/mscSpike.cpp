@@ -665,24 +665,56 @@ uint8_t mscSpikeClearUploads(char* err, size_t errlen)
 
   bool ok = false;
   if (mountFatForWrite(err, errlen)) {
+    // FR_NO_FILE is not a failure here: a concurrent delete (the host, or a
+    // previous clear that stopped halfway) may have removed the entry between
+    // readdir and unlink. Everything else means the volume still holds files
+    // the caller believes are gone, so report the first failure and its op.
+    FRESULT firstErr = FR_OK;
+    const char* firstOp = "unlink";
+    bool failed = false;
+    auto record = [&](const char* op, FRESULT fr, bool ignoreNoFile) {
+      if (fr == FR_OK || (ignoreNoFile && fr == FR_NO_FILE)) return;
+      if (!failed) {
+        failed = true;
+        firstErr = fr;
+        firstOp = op;
+      }
+    };
+
     FF_DIR dir;
     FILINFO info;
     FRESULT fr = f_opendir(&dir, mscdisk::Path("UPLOADS"));
     if (fr == FR_OK) {
-      while (f_readdir(&dir, &info) == FR_OK && info.fname[0] != '\0') {
-        if (!(info.fattrib & AM_DIR)) {
-          char path[320];
-          snprintf(path, sizeof(path), "%s/UPLOADS/%.200s", mscdisk::drive(),
-                   info.fname);
-          f_unlink(path);
-        }
+      FRESULT rr = FR_OK;
+      while ((rr = f_readdir(&dir, &info)) == FR_OK && info.fname[0] != '\0') {
+        if (info.fattrib & AM_DIR) continue;
+        char path[320];
+        snprintf(path, sizeof(path), "%s/UPLOADS/%.200s", mscdisk::drive(),
+                 info.fname);
+        record("unlink", f_unlink(path), true);
       }
+      record("readdir", rr, false);
       f_closedir(&dir);
+    } else {
+      record("opendir", fr, true);
     }
-    f_unlink(mscdisk::Path("UPLOADS"));
-    f_mkdir(mscdisk::Path("UPLOADS"));
-    updateFreeBytes();
-    ok = true;
+
+    record("unlink", f_unlink(mscdisk::Path("UPLOADS")), true);
+    FRESULT mkdirFr = f_mkdir(mscdisk::Path("UPLOADS"));
+    if (mkdirFr != FR_EXIST) {
+      record("mkdir", mkdirFr, false);
+    }
+
+    if (failed) {
+      char msg[72];
+      snprintf(msg, sizeof(msg), "clear uploads: %s failed (FRESULT %d)",
+               firstOp, (int)firstErr);
+      ESP_LOGW(TAG, "%s", msg);
+      setErr(err, errlen, msg);
+    } else {
+      updateFreeBytes();
+      ok = true;
+    }
   }
 
   if (s_fat_mounted) {

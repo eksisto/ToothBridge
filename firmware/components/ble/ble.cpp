@@ -11,6 +11,7 @@
 
 #include "host/ble_att.h"
 #include "host/ble_gap.h"
+#include "services/gap/ble_svc_gap.h"
 
 // Global definitions — declared extern in ble.h for use by ble_auth.cpp and ble_dispatch.cpp
 BLEServer*         bluServer              = NULL;
@@ -230,12 +231,25 @@ void bleSetup(SecureSession* session)
   session->getDeviceName(deviceName);
   ESP_LOGI(TAG, "Device name: %s", deviceName.c_str());
 
-  BLEDevice::init(deviceName.length() > 0 ? deviceName.c_str() : BLE_DEVICE_DEFAULT_NAME);
+  const char* gapName = deviceName.length() > 0 ? deviceName.c_str()
+                                                : BLE_DEVICE_DEFAULT_NAME;
+  BLEDevice::init(gapName);
   // Ask for MTU 517 so the app can send ~420 B file chunks in one write.
   esp_err_t mtuErr = BLEDevice::setMTU(517);
   ESP_LOGI(TAG, "preferred ATT MTU 517 (setMTU rc=%d)", mtuErr);
 
   bluServer = BLEDevice::createServer();
+  // createServer() runs ble_gatts_reset() and ble_svc_gap_init(), and this IDF
+  // is built with CONFIG_BT_NIMBLE_STATIC_TO_DYNAMIC=1, so ble_svc_gap_init()
+  // re-applies CONFIG_BT_NIMBLE_SVC_GAP_DEVICE_NAME ("nimble") and discards
+  // the name BLEDevice::init() just set. Advertising still uses m_deviceName,
+  // so without this the broadcast says ToothBridge and GAP 0x2A00 says nimble;
+  // BlueZ then reports whichever it read last. Re-apply the name after the
+  // reset so both sources agree, including after a rename + reboot.
+  int nameRc = ble_svc_gap_device_name_set(gapName);
+  if (nameRc != 0) {
+    ESP_LOGW(TAG, "ble_svc_gap_device_name_set rc=%d", nameRc);
+  }
   bluServer->setCallbacks(new DeviceServerCallbacks(session));
 
   BLEService* pService = bluServer->createService(SERVICE_UUID);

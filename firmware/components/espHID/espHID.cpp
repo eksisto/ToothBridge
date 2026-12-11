@@ -1,5 +1,6 @@
 #include <espHID.h>
 #include "esp_log.h"
+#include "esp_timer.h"
 
 #include "tinyusb.h"
 #include "tudconfig.cpp"
@@ -84,23 +85,50 @@ size_t sendStringSlow(const char *str, int delayms) {
   return sentCount;
 }
 
+// Queue a string to be sent via HID. The queue is bounded (18 entries), so a
+// burst larger than the keyboard task can drain has to be reported: silently
+// dropping reports is how a >~1800-character paste used to lose whole blocks
+// of text without leaving a trace on either side. A second, short blocking
+// attempt absorbs scheduling jitter; after that the report is dropped and
+// counted per second, and the keyboard releases everything it may still hold
+// so the host cannot stay stuck on a modifier.
+static void enqueueString(const char* str, size_t len)
+{
+  QueueStringItem item;
+  if (len > sizeof(item.data) - 1) {
+    len = sizeof(item.data) - 1;
+  }
+  memcpy(item.data, str, len);
+  item.data[len] = '\0';
+  item.length = (uint8_t)len;
+
+  if (xQueueSend(reportQueue, &item, 0) == pdTRUE) return;
+  if (xQueueSend(reportQueue, &item, pdMS_TO_TICKS(5)) == pdTRUE) return;
+
+  static uint32_t dropped = 0;
+  static uint32_t logSecond = 0;
+  dropped++;
+  const uint32_t nowSecond = (uint32_t)(esp_timer_get_time() / 1000000);
+  if (nowSecond != logSecond) {
+    ESP_LOGW(TAG, "HID queue full: dropped %lu report(s)", (unsigned long)dropped);
+    logSecond = nowSecond;
+    dropped = 0;
+  }
+  keyboard0.releaseAll();
+}
+
 // Queue a string to be sent via HID
 void sendString(const char *str, bool slowMode)
 {
-  QueueStringItem item;
-  strncpy(item.data, str, MAX_QUEUE_STRING_LEN - 1);
-  item.data[MAX_QUEUE_STRING_LEN - 1] = '\0';
-  xQueueSend(reportQueue, &item, 0);
+  (void)slowMode;
+  enqueueString(str, strlen(str));
 }
 
 // Queue a string with specified length
 void sendString(const char *str, uint8_t stringLen, bool slowMode)
 {
-  QueueStringItem item;
-  size_t copyLen = stringLen;
-  memcpy(item.data, str, copyLen);
-  item.data[copyLen] = '\0';
-  xQueueSend(reportQueue, &item, 0);
+  (void)slowMode;
+  enqueueString(str, stringLen);
 }
 
 // Print a toothpaste_KeyboardPacket's message
