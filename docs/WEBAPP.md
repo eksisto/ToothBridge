@@ -109,7 +109,7 @@ python3 tools/firmware_signing_key.py init \
 | `src/context/BLEContext.tsx` | 连接状态机、GATT 特征发现（带重试）、发包、通知处理、固件版本兼容检查；实际传输由 `services/transport` 按宿主注入 |
 | `src/services/transport/` | 传输层抽象（`types.ts`）：`WebTransport` 走 Web BLE，`TauriTransport` 走 Tauri IPC 调 Rust；`index.ts` 检测 `__TAURI_INTERNALS__` 自动选择 |
 | `src/services/connection/` | 连接失败归因表（`failure.ts`）：每个失败分支唯一的 `step`、它对应的 `category` 与可执行操作。`BLEContext` 写入，`FailureNotice` 供 Navbar 与配对对话框共用 |
-| `src/lib/diagnostics.ts` | 诊断日志唯一格式：宿主机时间戳、`[web s<n> t<m>]` 前缀、字段白名单、最近 200 条环形缓冲。桌面端无条件转发给 Rust，格式与落盘位置见 [OBSERVABILITY.md](OBSERVABILITY.md) |
+| `src/lib/diagnostics.ts` | 诊断日志唯一格式：宿主机时间戳、`[web s<n> t<m>]` 前缀、字段白名单、最近 200 条环形缓冲。桌面端无条件转发给 Rust，每次启动新建 `.debug/latest.log`（上一次转 `prev.log`），格式与落盘位置见 [OBSERVABILITY.md](OBSERVABILITY.md) |
 | `src/context/ECDHContext.tsx` | ECDH P-256 密钥对、公钥压缩/解压、HKDF 派生 AES 密钥、加解密、完整握手 |
 | `src/context/DuckyscriptContext.tsx` | 脚本文件管理，数据来自 DuckyscriptService |
 | `src/services/packetService/` | ToothPacket 构造（`packetFunctions.ts`）、生产者-消费者队列（`PacketQueue.ts`） |

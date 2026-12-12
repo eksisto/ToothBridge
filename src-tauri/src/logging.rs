@@ -5,10 +5,11 @@
 //
 // The timestamp is the host clock, so lines from a board that rebooted (and
 // whose RTOS clock restarted at zero) still sort next to the client's. In a
-// debug build every line is also appended to `<repo>/.debug/latest.log`,
-// rotated to `.debug/prev.log` at 5 MiB, so an assistant can read the whole
-// session without scraping the terminal. Set `TOOTHBRUSH_LOG_FILE=1` to enable
-// the file in a release build, `TOOTHBRUSH_DEBUG_DIR` to place it elsewhere,
+// debug build every line is also appended to `<repo>/.debug/latest.log`. A new
+// process renames the previous file to `.debug/prev.log` before writing, so one
+// run's `s<n>` ids never mix with another run's; a single long run still rotates
+// to the same file at 5 MiB. Set `TOOTHBRUSH_LOG_FILE=1` to enable the file in a
+// release build, `TOOTHBRUSH_DEBUG_DIR` to place it elsewhere,
 // `TOOTHBRUSH_LOG_NOTIFY=1` to add the per-notification lines (see
 // `notify_logging_enabled`).
 //
@@ -20,7 +21,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -180,6 +181,14 @@ fn sink() -> &'static Mutex<Option<Sink>> {
 fn open_sink() -> Option<Sink> {
     let dir = debug_dir()?;
     fs::create_dir_all(&dir).ok()?;
+    if let Err(error) = rotate_on_start(&dir) {
+        // Not fatal: the sink still opens, in append mode. Say so once, so a
+        // reader who greps by `s<n>` knows the file may hold more than one run.
+        eprintln!(
+            "warning: cannot move the previous log aside: {error}; this run appends to {}",
+            dir.join("latest.log").display()
+        );
+    }
     let path = dir.join("latest.log");
     let file = OpenOptions::new().create(true).append(true).open(&path).ok()?;
     let bytes = file.metadata().map(|meta| meta.len()).unwrap_or(0);
@@ -201,6 +210,26 @@ fn append(line: &str) {
     if writeln!(sink.file, "{line}").is_ok() {
         sink.bytes += added;
     }
+}
+
+/// Start every run with an empty `latest.log`. Session ids are only unique
+/// inside one process, so two runs in one file make every `s1` report
+/// ambiguous. The previous run becomes `prev.log`; at most one is kept, and a
+/// long run's 5 MiB rotation replaces it later.
+///
+/// Both steps can fail when another process owns the file (a second instance of
+/// the app on the same checkout). The caller reports that instead of pretending
+/// the run starts clean.
+fn rotate_on_start(dir: &Path) -> std::io::Result<()> {
+    let latest = dir.join("latest.log");
+    if !latest.is_file() {
+        return Ok(());
+    }
+    let previous = dir.join("prev.log");
+    // A stale prev.log that cannot be removed must not block the rename: the
+    // rename would fail with the same cause and leave latest.log in place too.
+    let _ = fs::remove_file(&previous);
+    fs::rename(&latest, &previous)
 }
 
 fn rotate(sink: &mut Sink) {
@@ -261,7 +290,74 @@ fn project_root() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{civil_from_days, escape, format_web_line, has_timestamp_prefix, strip_timestamp_prefix, timestamp};
+    use std::fs;
+    use std::path::PathBuf;
+
+    use super::{civil_from_days, escape, format_web_line, has_timestamp_prefix, rotate_on_start, strip_timestamp_prefix, timestamp};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "toothbrush-log-{}-{name}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_start_moves_the_previous_run_aside() {
+        let dir = temp_dir("rotate-start");
+        fs::write(dir.join("latest.log"), "first run\n").unwrap();
+
+        rotate_on_start(&dir).unwrap();
+        assert!(!dir.join("latest.log").exists());
+        assert_eq!(fs::read_to_string(dir.join("prev.log")).unwrap(), "first run\n");
+
+        // The sink then opens a new, empty file: the second run's lines never
+        // share a file with the first run's `s1`.
+        fs::write(dir.join("latest.log"), "second run\n").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("latest.log")).unwrap(), "second run\n");
+        assert_eq!(fs::read_to_string(dir.join("prev.log")).unwrap(), "first run\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_one_previous_run_is_kept() {
+        let dir = temp_dir("rotate-replace");
+        fs::write(dir.join("prev.log"), "older run\n").unwrap();
+        fs::write(dir.join("latest.log"), "last run\n").unwrap();
+
+        rotate_on_start(&dir).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("prev.log")).unwrap(), "last run\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_first_start_does_not_create_a_previous_file() {
+        let dir = temp_dir("rotate-first");
+
+        rotate_on_start(&dir).unwrap();
+        assert!(!dir.join("prev.log").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_start_that_cannot_move_the_file_reports_instead_of_hiding_it() {
+        // `prev.log` is a directory, so removing and renaming over it both
+        // fail. The error must reach the caller: a silent success would let two
+        // runs share one `latest.log` while the log looks normal.
+        let dir = temp_dir("rotate-error");
+        fs::write(dir.join("latest.log"), "earlier run\n").unwrap();
+        fs::create_dir(dir.join("prev.log")).unwrap();
+        fs::write(dir.join("prev.log").join("keep"), "x").unwrap();
+
+        assert!(rotate_on_start(&dir).is_err());
+        // The file is still there for the sink to append to, which is what the
+        // warning explains.
+        assert_eq!(fs::read_to_string(dir.join("latest.log")).unwrap(), "earlier run\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn timestamp_is_iso_utc_with_millis() {

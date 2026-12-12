@@ -52,13 +52,15 @@ Rust 的 `connect device=<id>` 与前端的 `connect started device=<id>` 用同
 
 ## 落盘位置
 
-调试构建默认开启。每行同时写 stdout 和仓库根目录的 `.debug/latest.log`，超过 5 MiB 轮转到 `.debug/prev.log`。
+调试构建默认开启。每行同时写 stdout 和仓库根目录的 `.debug/latest.log`。进程启动时，已存在的 `latest.log` 先改名为 `prev.log`，然后新建一个空的 `latest.log`：一次应用运行对应一个文件，日志里的 `s<n>` 不会跨运行重复。单次运行仍会在写满 5 MiB 时轮转到 `prev.log`。
 
 - `.debug/` 已在 `.gitignore` 里，不要提交。
+- `prev.log` 只保留一份，可能是上一次启动，也可能是本次启动的上一段。要长期保留某次运行的日志，运行前先复制一份 `.debug/latest.log`。
+- 改名失败时（例如同一个工作目录里开了两个实例，后启动的拿到的是正在被占用的文件），启动时打印一条 `warning: cannot move the previous log aside`，然后追加写。此时 `latest.log` 里有多次运行的 `s<n>`，过滤会话号前先看有没有这条警告。
 - 文件不缓冲：`tail -f .debug/latest.log` 能实时看到新行。改成正缓冲的代价是这条用法失效。
 - 运行 `src-tauri` 时工作目录通常是 `src-tauri/`，`logging.rs` 会向上找到同时含 `src-tauri/` 与 `web/` 的目录作为仓库根。
 
-串口抓包默认写到 `.debug/uart_latest.log`，每次启动覆盖，不做轮转。`.debug/latest.log` 满 5 MiB 时滚到 `prev.log`，只保留上一份。
+串口抓包默认写到 `.debug/uart_latest.log`，每次启动覆盖，不做轮转。
 
 ## 合并串口抓包
 
