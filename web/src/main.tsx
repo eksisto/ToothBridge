@@ -7,6 +7,7 @@ import { ErrorBoundary } from "react-error-boundary";
 import type { FallbackProps } from "react-error-boundary";
 import { installExternalLinkHandler } from "./lib/externalLinks";
 import { registerServiceWorker } from "./lib/serviceWorker";
+import { diag, forwardConsole, isDiagnosticLine } from "./lib/diagnostics";
 import { isTauriHost } from "./services/transport";
 
 // The boundary sits above every provider, so it cannot use useTranslation();
@@ -33,6 +34,11 @@ registerServiceWorker();
 // diagnostics. Plain logs stay local unless the user opts in (localStorage
 // debugLog=1): input paths used to log every keystroke, and that became a
 // plaintext trace in the terminal/journal as soon as forwarding existed.
+//
+// diag() lines (lifecycle, state transitions, invariant violations) are not
+// routed through here: diagnostics.ts forwards them unconditionally, because
+// the timeline is needed exactly when something failed before the user could
+// think about enabling debugLog.
 if (isTauriHost()) {
     const debugLogs = (() => {
         try {
@@ -41,7 +47,7 @@ if (isTauriHost()) {
             return false;
         }
     })();
-    const forward = (level: string, original: (...args: unknown[]) => void) => (...args: unknown[]) => {
+    const forward = (level: "log" | "warn" | "error", original: (...args: unknown[]) => void) => (...args: unknown[]) => {
         const text = args
             .map((a) => {
                 try {
@@ -51,9 +57,9 @@ if (isTauriHost()) {
                 }
             })
             .join(" ");
-        void import("@tauri-apps/api/core").then(({ invoke }) =>
-            invoke("debug_log", { message: `[${level}] ${text}` }).catch(() => {})
-        );
+        // diag() already forwarded this line to diag_log; forwarding it again
+        // through the console bridge would duplicate every event in the file.
+        if (!isDiagnosticLine(text)) forwardConsole(level, text);
         original(...args);
     };
     if (debugLogs) {
@@ -62,6 +68,8 @@ if (isTauriHost()) {
     console.warn = forward("warn", console.warn.bind(console));
     console.error = forward("error", console.error.bind(console));
 }
+
+diag("info", "app", isTauriHost() ? "app started (desktop)" : "app started (browser)");
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

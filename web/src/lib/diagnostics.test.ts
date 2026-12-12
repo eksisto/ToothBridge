@@ -1,0 +1,98 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const host = vi.hoisted(() => ({ invoke: vi.fn(async () => undefined) }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: host.invoke }));
+
+import {
+    closeDiagnosticTransport,
+    diag,
+    isDiagnosticLine,
+    openDiagnosticTransport,
+    recentDiagnostics,
+    resetDiagnostics,
+    setDiagnosticSession,
+} from "./diagnostics";
+import type { DiagFields } from "./diagnostics";
+
+const ISO_UTC_MS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+describe("diagnostics", () => {
+    beforeEach(() => resetDiagnostics());
+
+    it("stamps the host clock, the session and the transport instance", () => {
+        setDiagnosticSession(3);
+        const transport = openDiagnosticTransport();
+        openDiagnosticTransport(); // the second instance just takes the next id
+
+        const line = diag("info", "ble", "connected", { mtu: 247 });
+
+        expect(line).toMatch(
+            /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \[web s3 t2\] \[info\] ble: connected mtu=247$/,
+        );
+        expect(recentDiagnostics()[0].time).toMatch(ISO_UTC_MS);
+        closeDiagnosticTransport(transport);
+    });
+
+    it("keeps only the last 200 lines", () => {
+        for (let i = 0; i < 205; i++) diag("info", "ble", `line ${i}`);
+
+        const entries = recentDiagnostics();
+        expect(entries).toHaveLength(200);
+        expect(entries[0].message).toBe("line 5");
+        expect(entries[199].message).toBe("line 204");
+    });
+
+    it("drops fields outside the whitelist, including binary payloads", () => {
+        const fields = {
+            active_listeners: 2,
+            payload: new Uint8Array([1, 2, 3]),
+            seed: "PqcIdentitySeed=abc",
+        } as DiagFields;
+        const line = diag("error", "transport", "INVARIANT_VIOLATION", fields);
+
+        expect(line).toContain("active_listeners=2");
+        expect(line).not.toContain("payload");
+        expect(line).not.toContain("PqcIdentitySeed");
+        expect(line).not.toContain("abc");
+    });
+
+    it("folds whitespace and control characters out of values", () => {
+        const line = diag("warn", "transport", "STALE_EVENT_DROPPED", {
+            reason: "bad\nvalue\u001b[2J",
+        });
+
+        expect(line).toContain("reason=bad_value_[2J");
+        expect(line.split("\n")).toHaveLength(1);
+    });
+
+    it("records the device id so a failed connect joins the Rust line", () => {
+        // Rust logs `connect device=<id>` before it can hand out `s<n>`, so this
+        // is the only field both sides share when a connect fails.
+        const line = diag("info", "ble", "connect started", { device: "aa:bb:cc:dd:ee:ff" });
+
+        expect(line).toContain("device=aa:bb:cc:dd:ee:ff");
+    });
+
+    it("hands the line to the host sink when running in Tauri", async () => {
+        const internals = {};
+        (globalThis as { window?: unknown }).window = { __TAURI_INTERNALS__: internals };
+        try {
+            const line = diag("warn", "transport", "LINK_LOST");
+            await vi.waitFor(() =>
+                expect(host.invoke).toHaveBeenCalledWith("diag_log", { line })
+            );
+        } finally {
+            delete (globalThis as { window?: unknown }).window;
+        }
+    });
+
+    it("never formats a non-numeric session", () => {
+        diag("info", "app", "started");
+        expect(recentDiagnostics()[0].line).toContain("[web] [info] app: started");
+    });
+
+    it("marks its own lines so the console bridge can skip them", () => {
+        expect(isDiagnosticLine(diag("info", "ble", "connected"))).toBe(true);
+        expect(isDiagnosticLine("[web] [info] ble: connected")).toBe(false);
+    });
+});

@@ -6,9 +6,16 @@ const h = vi.hoisted(() => {
     const bus = new Map<string, Set<Listener>>();
     return {
         bus,
+        sessionId: 1,
         invoke: vi.fn(async (command: string) => {
             if (command === "ble_connect") {
-                return { id: "dev-1", name: "Tooth", macAddress: "aa:bb:cc:dd:ee:ff", mtu: null };
+                return {
+                    id: "dev-1",
+                    name: "Tooth",
+                    macAddress: "aa:bb:cc:dd:ee:ff",
+                    mtu: null,
+                    sessionId: h.sessionId,
+                };
             }
             return undefined;
         }),
@@ -22,6 +29,7 @@ const h = vi.hoisted(() => {
         },
         reset() {
             bus.clear();
+            this.sessionId = 1;
             this.invoke.mockClear();
         },
     };
@@ -43,10 +51,15 @@ vi.mock("@tauri-apps/api/event", () => ({
     },
 }));
 
-import { TauriTransport } from "./TauriTransport";
+import { TauriTransport, __resetTransportInvariantsForTests } from "./TauriTransport";
+import { recentDiagnostics, resetDiagnostics } from "../../lib/diagnostics";
 
 describe("TauriTransport listener lifecycle", () => {
-    beforeEach(() => h.reset());
+    beforeEach(() => {
+        h.reset();
+        resetDiagnostics();
+        __resetTransportInvariantsForTests();
+    });
 
     it("releases its Tauri listeners when the backend reports a lost link", async () => {
         const transport = new TauriTransport();
@@ -90,6 +103,11 @@ describe("TauriTransport listener lifecycle", () => {
         h.emit("ble-notification", { characteristic: "char-1", data: [3] });
         expect(firstHandler).not.toHaveBeenCalled();
         expect(secondHandler).toHaveBeenCalledTimes(1);
+        // A normal reconnect must not look like a leak: the counters have to
+        // come back to zero when the old instance releases its listeners.
+        expect(
+            recentDiagnostics().some((entry) => entry.message.startsWith("INVARIANT_VIOLATION"))
+        ).toBe(false);
     });
 
     it("registers its Tauri listeners once when scan and connect race", async () => {
@@ -132,5 +150,70 @@ describe("TauriTransport listener lifecycle", () => {
         h.invoke.mockClear();
         await transport.disconnect();
         expect(h.invoke).not.toHaveBeenCalled();
+    });
+
+    it("refuses a second connect after it released its listeners", async () => {
+        // Re-registering here would do so without touching the invariant
+        // counters, hiding exactly the leak those counters exist for.
+        const transport = new TauriTransport();
+        await transport.connect("dev-1");
+        await transport.disconnect();
+
+        await expect(transport.connect("dev-1")).rejects.toThrow(/released transport/);
+        expect(h.listenerCount("ble-notification")).toBe(0);
+    });
+
+    it("drops notifications that belong to a superseded session", async () => {
+        h.sessionId = 7;
+        const transport = new TauriTransport();
+        await transport.connect("dev-1");
+        const received: number[] = [];
+        await transport.subscribe("char-1", (data) => received.push(data[0]));
+
+        h.emit("ble-notification", { characteristic: "char-1", data: [1], sessionId: 6 });
+        expect(received).toEqual([]);
+        expect(
+            recentDiagnostics().some((entry) =>
+                entry.message.startsWith("STALE_EVENT_DROPPED") &&
+                entry.fields.expected_session === 7 &&
+                entry.fields.actual_session === 6
+            )
+        ).toBe(true);
+
+        h.emit("ble-notification", { characteristic: "char-1", data: [2], sessionId: 7 });
+        expect(received).toEqual([2]);
+    });
+
+    it("ignores a disconnect event from a superseded session", async () => {
+        h.sessionId = 7;
+        const transport = new TauriTransport();
+        const onDisconnected = vi.fn();
+        transport.onDisconnected(onDisconnected);
+        await transport.connect("dev-1");
+
+        h.emit("ble-disconnected", { sessionId: 6 });
+        expect(onDisconnected).not.toHaveBeenCalled();
+        expect(h.listenerCount("ble-notification")).toBe(1);
+
+        h.emit("ble-disconnected", { sessionId: 7 });
+        expect(onDisconnected).toHaveBeenCalledTimes(1);
+        expect(h.listenerCount("ble-notification")).toBe(0);
+    });
+
+    it("reports an invariant violation when a second transport is live", async () => {
+        // The regression behind the 2026-12-11 pairing failure: an unexpected
+        // disconnect left one transport (and its listener pair) alive, the next
+        // connect added a second one, and every notification ran twice.
+        const first = new TauriTransport();
+        await first.connect("dev-1");
+
+        const second = new TauriTransport();
+        await second.connect("dev-1");
+
+        const violations = recentDiagnostics().filter((entry) =>
+            entry.message.startsWith("INVARIANT_VIOLATION")
+        );
+        expect(violations.length).toBeGreaterThan(0);
+        expect(violations.some((entry) => entry.fields.active_listeners === 2)).toBe(true);
     });
 });

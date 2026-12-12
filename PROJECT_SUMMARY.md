@@ -118,6 +118,7 @@ python3 tools/ble_probe.py
 | [docs/FILE_TRANSFER.md](docs/FILE_TRANSFER.md) | 文件传输：PSRAM 缓冲、UPLOADS 写盘、USB 重枚举、测试计划 |
 | [docs/FIRMWARE.md](docs/FIRMWARE.md) | 固件构建变体、Kconfig、日志级别、按钮与 LED 状态、nanopb 生成 |
 | [docs/WEBAPP.md](docs/WEBAPP.md) | ToothBrush UI 目录、命令、传输层抽象、输入流水线、本地加密存储、PWA 与固件拉取 |
+| [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) | 诊断日志：行格式与会话编号、落盘位置与轮转、环境变量、字段白名单、运行时不变量含义 |
 | [docs/ESP32-S3-SuperMini.md](docs/ESP32-S3-SuperMini.md) | 常用开发板（ESP32-S3 SuperMini）引脚与开发环境速查 |
 | [README.md](README.md) / [README_zh.md](README_zh.md) | 项目背景、硬件故事、快速开始（用户视角） |
 | [firmware/README.MD](firmware/README.MD) | 自制硬件 BOM、nanopb 包生成命令 |

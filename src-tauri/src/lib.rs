@@ -1,40 +1,16 @@
 mod ble;
 mod input;
 mod input_event;
+mod logging;
 mod secrets;
 
-// Forward WebView console output to the process stdout so desktop issues are
-// diagnosable from a terminal. Control characters are escaped: a compromised
-// or buggy page must not be able to inject terminal escape sequences or
-// fabricate log lines.
+// One entry point for every line the frontend wants in the host log. The line
+// is formatted by web/src/lib/diagnostics.ts (host timestamp, `[web s<n> t<m>]`
+// prefix, whitelisted fields); Rust only guards the one-record-per-line rule
+// and appends it to `.debug/latest.log` next to the `[ble ...]` lines.
 #[tauri::command]
-fn debug_log(message: String) {
-    println!("[web] {}", escape_log(&message));
-}
-
-fn escape_log(message: &str) -> String {
-    let mut out = String::with_capacity(message.len());
-    for ch in message.chars() {
-        match ch {
-            '\x1b' => out.push_str("\\x1b"),
-            '\r' => out.push_str("\\r"),
-            '\0' => out.push_str("\\0"),
-            '\n' => out.push_str("\\n"),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::escape_log;
-
-    #[test]
-    fn escapes_terminal_control_characters() {
-        assert_eq!(escape_log("a\x1b[2Jb"), "a\\x1b[2Jb");
-        assert_eq!(escape_log("x\r\ny\0"), "x\\r\\ny\\0");
-    }
+fn diag_log(line: String) {
+    logging::emit_web_line(&line);
 }
 
 // Open an http(s) link in the system browser. Tauri's WebView cannot hand a
@@ -55,6 +31,11 @@ fn open_external(url: String) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .setup(|_app| {
+            logging::init();
+            logging::info(
+                "app",
+                &format!("ToothBrush {} started", env!("CARGO_PKG_VERSION")),
+            );
             // A killed process leaves the BLE link open at the BlueZ level and
             // the board stops advertising. Sweep those links once per start,
             // in the background so the window is not blocked.
@@ -64,7 +45,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            debug_log,
+            diag_log,
             open_external,
             ble::ble_scan,
             ble::ble_connect,

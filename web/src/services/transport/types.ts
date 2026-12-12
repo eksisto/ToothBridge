@@ -25,6 +25,11 @@ export interface ConnectedDevice {
     macAddress: string;
     // Effective ATT MTU if the host reports it (may be null); see mtu().
     mtu: number | null;
+    // Session id assigned by the Rust backend at ble_connect(). It is the one
+    // number every Rust log line and event of this link carries, so a client
+    // log can be joined with `[ble s<n>]` without a second counter. Null on the
+    // browser host, which has no Rust side; diagnostics then print `[web t<n>]`.
+    sessionId: number | null;
 }
 
 export interface Transport {

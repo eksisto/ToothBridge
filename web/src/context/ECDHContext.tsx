@@ -3,6 +3,7 @@ import type { ReactNode, RefObject } from "react";
 import { saveBase64, loadBase64 } from "../services/localSecurity/EncryptedStorage";
 import { ec as EC } from "elliptic";
 import { create, toBinary } from "@bufbuild/protobuf";
+import { diag } from "../lib/diagnostics";
 
 import * as ToothPacketPB from '../services/packetService/toothpacket/toothpacket_pb.js';
 import type { DataPacket, DataPacket_PacketID, EncryptedData } from '../services/packetService/toothpacket/toothpacket_pb.js';
@@ -725,6 +726,7 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
      */
     const processPeerKeyAndGenerateSharedSecret = async (peerKeyBase64: string, deviceMacAddress: string): Promise<string> => {
         try {
+            diag("info", "ecdh", "v1 key exchange started");
             console.log("[ECDHContext] Starting key exchange for device:", deviceMacAddress);
 
             // Decompress and import peer public key
@@ -790,9 +792,11 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
                 console.warn("[ECDHContext] Failed to record pending label scheme", error);
             }
             console.log("[ECDHContext] Saved all keys");
+            diag("info", "ecdh", "v1 session keys derived");
 
             return b64SelfPublic;
         } catch (error) {
+            diag("error", "ecdh", "v1 key exchange failed");
             console.error("[ECDHContext] Key exchange failed:", error);
             throw error;
         }

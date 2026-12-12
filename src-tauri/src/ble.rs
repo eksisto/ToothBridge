@@ -18,6 +18,8 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::Mutex;
 use uuid::{uuid, Uuid};
 
+use crate::logging;
+
 // GATT identifiers shared with the frontend (docs/PROTOCOL.md)
 const SERVICE_UUID: Uuid = uuid!("19b10000-e8f2-537e-4f6c-d104768a1214");
 const MAC_CHARACTERISTIC_UUID: Uuid = uuid!("19b10002-e8f2-537e-4f6c-d104768a1214");
@@ -41,17 +43,31 @@ pub struct ConnectedDevice {
     #[serde(rename = "macAddress")]
     pub mac_address: String,
     pub mtu: Option<u16>,
+    // Assigned here, once per connect. The frontend, every log line and every
+    // event of this link use this one number, so a `s<n>` grep joins the
+    // WebView, Rust and (via merge_logs.py) the board's UART output.
+    #[serde(rename = "sessionId")]
+    pub session_id: u64,
 }
 
 #[derive(Debug, Serialize, Clone)]
 struct NotificationPayload {
     characteristic: String,
     data: Vec<u8>,
+    #[serde(rename = "sessionId")]
+    session_id: u64,
+}
+
+#[derive(Debug, Serialize, Clone)]
+struct DisconnectedPayload {
+    #[serde(rename = "sessionId")]
+    session_id: u64,
 }
 
 struct BleState {
     #[allow(dead_code)] // kept for a future reconnect-without-rescan path
     adapter: Adapter,
+    session: u64,
     peripheral: Option<Peripheral>,
     characteristics: HashMap<Uuid, Characteristic>,
     // Characteristics with an active StartNotify on this link. btleplug's
@@ -69,12 +85,25 @@ struct BleState {
 
 static STATE: OnceLock<Mutex<Option<BleState>>> = OnceLock::new();
 
-// Bumped for every connect/disconnect. A watcher or forwarder only reports
-// events for the session it was spawned for.
+// Monotonic id handed to the frontend at ble_connect(). Every attempt takes the
+// next value, so ids never repeat within a process run; a failed attempt still
+// consumes one and shows up as a gap in the log.
+static SESSION_ID: AtomicU64 = AtomicU64::new(0);
+// Bumped whenever the current session is torn down. A forwarder or watcher
+// only reports events while the generation it was spawned for is still current.
 static SESSION: AtomicU64 = AtomicU64::new(0);
 
 fn state() -> &'static Mutex<Option<BleState>> {
     STATE.get_or_init(|| Mutex::new(None))
+}
+
+/// `[ble s3]` while a link owns an id, `[ble]` for process-level events.
+fn log(session: Option<u64>, level: &str, message: &str) {
+    let scope = match session {
+        Some(id) => format!("ble s{id}"),
+        None => "ble".to_string(),
+    };
+    logging::emit(&scope, level, message);
 }
 
 // Drop the current session: stop its tasks and disconnect the peripheral.
@@ -84,6 +113,7 @@ async fn close_session() {
     let old = state().lock().await.take();
     SESSION.fetch_add(1, Ordering::SeqCst);
     let Some(mut old) = old else { return };
+    log(Some(old.session), "info", "session closed");
     for task in old.tasks.drain(..) {
         task.abort();
     }
@@ -131,17 +161,29 @@ pub async fn cleanup_stale_sessions() {
                 match p.disconnect().await {
                     Ok(()) => {
                         closed += 1;
-                        eprintln!("[ble] disconnected stale link to {id}");
+                        logging::info("ble", &format!("disconnected stale link to {id}"));
                     }
-                    Err(error) => eprintln!("[ble] stale link to {id} could not be closed: {error}"),
+                    Err(error) => logging::warn(
+                        "ble",
+                        &format!("stale link to {id} could not be closed: {error}"),
+                    ),
                 }
             }
             Ok(false) => {}
-            Err(error) => eprintln!("[ble] link state of {} unavailable: {error}", peripheral_id_string(&p)),
+            Err(error) => logging::warn(
+                "ble",
+                &format!(
+                    "link state of {} unavailable: {error}",
+                    peripheral_id_string(&p)
+                ),
+            ),
         }
     }
-    println!(
-        "[ble] stale-link sweep: {known} known peripherals, {ours} advertise this service, {closed} disconnected"
+    logging::info(
+        "ble",
+        &format!(
+            "stale-link sweep: {known} known peripherals, {ours} advertise this service, {closed} disconnected"
+        ),
     );
 }
 
@@ -203,6 +245,7 @@ pub async fn ble_scan(service_uuid: String, timeout_ms: Option<u64>) -> Result<V
             mac: None,
         });
     }
+    logging::info("ble", &format!("scan found {} device(s)", devices.len()));
     Ok(devices)
 }
 
@@ -213,7 +256,11 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
     // notification was delivered N times and a stale watcher could tear down
     // the new session. Tear the old one down first.
     close_session().await;
-    let session = SESSION.fetch_add(1, Ordering::SeqCst) + 1;
+    let session = SESSION_ID.fetch_add(1, Ordering::SeqCst) + 1;
+    // Captured after close_session(), so tasks spawned below stop as soon as a
+    // later close bumps the generation.
+    let generation = SESSION.load(Ordering::SeqCst);
+    log(Some(session), "info", &format!("connect device={device_id}"));
 
     let adapter = adapter().await?;
 
@@ -229,7 +276,11 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
         // A link left over from a killed process is still owned by BlueZ but
         // useless to us; connect() on it would be a no-op and the board would
         // keep refusing to advertise.
-        println!("[ble] closing an existing link to {} before connecting", device_id);
+        log(
+            Some(session),
+            "info",
+            &format!("closing an existing link to {device_id} before connecting"),
+        );
         let _ = peripheral.disconnect().await;
     }
     peripheral
@@ -248,6 +299,7 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
     if !characteristics.contains_key(&MAC_CHARACTERISTIC_UUID) {
         // Not a ToothBridge device after all
         let _ = peripheral.disconnect().await;
+        log(Some(session), "error", "ToothBridge characteristics not found");
         return Err("ToothBridge service/characteristics not found on device".into());
     }
 
@@ -255,9 +307,12 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
     // controller's maximum automatically on connect. The effective MTU will
     // be surfaced for the phase-4 throughput measurements once a newer
     // btleplug with mtu() support is available.
-    println!(
-        "[ble] connected to {} (target ATT MTU {TARGET_MTU}, effective MTU not exposed by btleplug 0.11)",
-        device_id
+    log(
+        Some(session),
+        "info",
+        &format!(
+            "connected to {device_id} (target ATT MTU {TARGET_MTU}, effective MTU not exposed by btleplug 0.11)"
+        ),
     );
 
     let mac = match peripheral.read(&characteristics[&MAC_CHARACTERISTIC_UUID]).await {
@@ -267,6 +322,7 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
             .collect::<String>(),
         Err(e) => {
             let _ = peripheral.disconnect().await;
+            log(Some(session), "error", &format!("reading MAC characteristic failed: {e}"));
             return Err(format!("reading MAC characteristic failed: {e}"));
         }
     };
@@ -286,17 +342,24 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
         tasks.push(tauri::async_runtime::spawn(async move {
             let mut notifications = notifications;
             while let Some(n) = notifications.next().await {
-                if SESSION.load(Ordering::SeqCst) != session {
+                if SESSION.load(Ordering::SeqCst) != generation {
                     break;
                 }
-                println!(
-                    "[ble] notify {}: {}",
-                    n.uuid,
-                    n.value.iter().map(|b| format!("{b:02x}")).collect::<String>()
-                );
+                // Length, not payload: the bytes are user content, so logging
+                // them would leak plaintext into the sink. Off by default:
+                // a file transfer notifies dozens of times per second and this
+                // is the only line whose volume grows with protocol traffic.
+                if logging::notify_logging_enabled() {
+                    log(
+                        Some(session),
+                        "info",
+                        &format!("notify uuid={} len={}", n.uuid, n.value.len()),
+                    );
+                }
                 let payload = NotificationPayload {
                     characteristic: n.uuid.to_string(),
                     data: n.value,
+                    session_id: session,
                 };
                 let _ = notify_app.emit("ble-notification", payload);
             }
@@ -311,14 +374,16 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
     tasks.push(tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            if SESSION.load(Ordering::SeqCst) != session {
+            if SESSION.load(Ordering::SeqCst) != generation {
                 break;
             }
             match watcher_peripheral.is_connected().await {
                 Ok(true) => {}
                 _ => {
-                    if SESSION.load(Ordering::SeqCst) == session {
-                        let _ = watcher_app.emit("ble-disconnected", ());
+                    if SESSION.load(Ordering::SeqCst) == generation {
+                        log(Some(session), "warn", "link lost; notifying the frontend");
+                        let _ = watcher_app
+                            .emit("ble-disconnected", DisconnectedPayload { session_id: session });
                     }
                     break;
                 }
@@ -328,6 +393,7 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
 
     *state().lock().await = Some(BleState {
         adapter,
+        session,
         peripheral: Some(peripheral),
         characteristics,
         subscribed: HashSet::new(),
@@ -339,6 +405,7 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
         name,
         mac_address: mac,
         mtu: None,
+        session_id: session,
     })
 }
 

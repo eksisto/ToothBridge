@@ -72,6 +72,7 @@ import type {
 } from "../services/connection/failure";
 import { toBinary, fromBinary } from "@bufbuild/protobuf";
 import { getErrorMessage } from "../lib/utils";
+import { diag, setDiagnosticSession } from "../lib/diagnostics";
 import { truncateUtf8, truncateFileName } from "../lib/utf8";
 import {
     ACK_TIMEOUT_MS,
@@ -97,6 +98,9 @@ export type ClipboardDevice = {
     name: string | null;
     macAddress: string;
 };
+
+/** Why a link is torn down. Only the `lost` case is a fault worth a warning. */
+type SessionEnd = "lost" | "requested";
 
 export const ConnectionStatus = {
     disconnected: 0,
@@ -279,7 +283,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
      * by a fatal branch that fires after teardown, where the UI already moved on.
      */
     const logFailure = useCallback((step: FailureStep, detail?: FailureDetail): void => {
-        console.error(formatFailure(connectionFailure(step, detail)));
+        diag("error", "ble", formatFailure(connectionFailure(step, detail)));
     }, []);
 
     const transportRef = useRef<Transport | null>(null);
@@ -289,8 +293,9 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     const connectInFlightRef = useRef(false);
     // Cleanup handler installed by the current session; disconnect() invokes it
     // after closing the link so the same teardown runs for user-initiated and
-    // unexpected disconnects.
-    const sessionLostRef = useRef<(() => void) | null>(null);
+    // unexpected disconnects. The reason only picks the log level: a link the
+    // user closed is not a fault and must not read like one.
+    const sessionLostRef = useRef<((reason: SessionEnd) => void) | null>(null);
 
     const {
         loadKeys,
@@ -814,7 +819,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             return;
         }
         const next = reportedFailure(step, detail);
-        console.error(formatFailure(next));
+        diag("error", "ble", formatFailure(next));
         setFailure(next);
         setStatus(status);
     };
@@ -1727,6 +1732,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         // Every link gets a generation of its own; callbacks armed by the
         // previous one can no longer write into this session.
         connectionGenerationRef.current++;
+        diag("info", "ble", "connect started", { device: deviceId });
+        // A failed attempt must not keep writing the previous link's session
+        // id into the log; a successful connect publishes the new one below.
+        setDiagnosticSession(null);
         transportRef.current = tp;
         // A new link starts without an attribution: the previous failure
         // described a session that no longer exists.
@@ -1735,8 +1744,15 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         // Shared by the transport's unexpected-disconnect event and the
         // explicit disconnect() action. The transport check keeps a late
         // event from a superseded link from wiping the current session.
-        const sessionLost = () => {
+        const sessionLost = (reason: SessionEnd) => {
             if (transportRef.current !== tp) return;
+            // `link lost` is a warning because it means the board rebooted, the
+            // link dropped or a stale link won. A disconnect the user asked for
+            // is ordinary, and logging it as a warning would put a false fault
+            // line on the most common path.
+            if (reason === "lost") diag("warn", "ble", "link lost");
+            else diag("info", "ble", "link closed on request");
+            setDiagnosticSession(null);
             connectionGenerationRef.current++;
             clearVerifyTimer(); // Cancel any in-flight VERIFY exchange
             verifyTranscriptRef.current = null;
@@ -1761,10 +1777,15 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             console.log("Clipboard Disconnected");
         };
         sessionLostRef.current = sessionLost;
-        tp.onDisconnected(sessionLost);
+        tp.onDisconnected(() => sessionLost("lost"));
 
         const connected = await tp.connect(deviceId);
+        // Rust assigned the session id; every `[ble s<n>]` line and every event
+        // of this link carries it, so the client log joins them without a
+        // second counter.
+        setDiagnosticSession(connected.sessionId);
         const effectiveMtu = tp.mtu() ?? connected.mtu;
+        diag("info", "ble", "link up", effectiveMtu ? { mtu: effectiveMtu } : {});
         if (effectiveMtu) {
             console.log("Negotiated ATT MTU:", effectiveMtu);
         }
@@ -1908,6 +1929,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // link, and a stale handshake needs an escape hatch).
     const disconnect = useCallback(async (): Promise<void> => {
         const tp = transportRef.current;
+        diag("info", "ble", "disconnect requested");
+        setDiagnosticSession(null);
         if (!tp) {
             // No live transport, but leave no terminal status behind: the
             // handshakeFailed banner offers this button, and connectToDevice()
@@ -1923,7 +1946,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         } catch (error) {
             console.error("Disconnect failed:", getErrorMessage(error));
         } finally {
-            sessionLostRef.current?.();
+            sessionLostRef.current?.("requested");
             // Also covers a transport that was only parked for device
             // selection: there is no session to tear down, but the reference
             // and the scanning state must still be cleared.

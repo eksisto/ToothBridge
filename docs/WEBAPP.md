@@ -109,6 +109,7 @@ python3 tools/firmware_signing_key.py init \
 | `src/context/BLEContext.tsx` | 连接状态机、GATT 特征发现（带重试）、发包、通知处理、固件版本兼容检查；实际传输由 `services/transport` 按宿主注入 |
 | `src/services/transport/` | 传输层抽象（`types.ts`）：`WebTransport` 走 Web BLE，`TauriTransport` 走 Tauri IPC 调 Rust；`index.ts` 检测 `__TAURI_INTERNALS__` 自动选择 |
 | `src/services/connection/` | 连接失败归因表（`failure.ts`）：每个失败分支唯一的 `step`、它对应的 `category` 与可执行操作。`BLEContext` 写入，`FailureNotice` 供 Navbar 与配对对话框共用 |
+| `src/lib/diagnostics.ts` | 诊断日志唯一格式：宿主机时间戳、`[web s<n> t<m>]` 前缀、字段白名单、最近 200 条环形缓冲。桌面端无条件转发给 Rust，格式与落盘位置见 [OBSERVABILITY.md](OBSERVABILITY.md) |
 | `src/context/ECDHContext.tsx` | ECDH P-256 密钥对、公钥压缩/解压、HKDF 派生 AES 密钥、加解密、完整握手 |
 | `src/context/DuckyscriptContext.tsx` | 脚本文件管理，数据来自 DuckyscriptService |
 | `src/services/packetService/` | ToothPacket 构造（`packetFunctions.ts`）、生产者-消费者队列（`PacketQueue.ts`） |
@@ -146,6 +147,15 @@ Web 侧生成物是 `src/services/packetService/toothpacket/toothpacket_pb.js`�
 在 `web/` 目录执行 `npm run protoc` 重新生成。脚本解析 `../shared`（协议文件在仓库根目录），protoc 二进制经 `npx` 自动下载。生成目标固定为 `target=js+dts`：仓库里提交的是 `.js` + `.d.ts` 两份文件，不加这个参数会生成 `.ts`，与现有导入路径不匹配。
 
 握手分片传输的常量、分片/重组实现和 caps 位在 `src/services/packetService/handshake.ts`，与固件 `handshake_reassembly.h`、Python 探针 `ble_probe.py` 三处同步，测试在 `handshake.test.ts`。
+
+## 诊断日志
+
+- 生命周期、状态迁移与不变量事件走 `src/lib/diagnostics.ts` 的 `diag(level, tag, message, fields)`。它同时写 devtools 和（桌面端）Rust 日志文件，不受 `localStorage.debugLog` 影响：失败发生前用户来不及打开这个开关。
+- 普通 `console.*` 保持原策略：`warn` / `error` 转发，`console.log` 只在 `debugLog=1` 时转发，避免输入路径的明文进终端。
+- `diag()` 已经把行给了 `diag_log`，`main.tsx` 的 console 桥用 `isDiagnosticLine()` 认出这类行并跳过，否则每个事件都会在文件里出现两次。
+- 加新事件时只用白名单字段（长度、数量、MTU、caps、公开标签、reason、step、device），不要把对象、`Uint8Array` 或用户文本塞进去。
+
+格式、字段白名单、落盘位置、环境变量与两条运行时不变量见 [OBSERVABILITY.md](OBSERVABILITY.md)。
 
 ## v2 混合握手（固件 ≥ 0.13.0）
 

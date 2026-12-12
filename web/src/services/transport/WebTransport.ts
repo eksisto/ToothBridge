@@ -136,7 +136,7 @@ export class WebTransport implements Transport {
         device.macAddress = macStr;
         this.device = device;
 
-        return { id: device.id, name: device.name ?? null, macAddress: macStr, mtu: null };
+        return { id: device.id, name: device.name ?? null, macAddress: macStr, mtu: null, sessionId: null };
     }
 
     // Web Bluetooth deliberately hides the negotiated ATT MTU. The handshake

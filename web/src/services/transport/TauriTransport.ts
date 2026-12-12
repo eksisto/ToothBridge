@@ -10,17 +10,85 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import {
+    closeDiagnosticTransport,
+    diag,
+    openDiagnosticTransport,
+} from "../../lib/diagnostics";
 import type { DiscoveredDevice, ConnectedDevice, DeviceId, Transport, Unsubscribe } from "./types";
 
 const WRITE_WINDOW = 1;
 
+// --- runtime invariants ---------------------------------------------------
+// One live transport and one listener set are the premise of the reconnect
+// fix: a leftover instance receives the same notifications as the new one and
+// every message is handled twice. Counting turns that regression into an
+// immediate INVARIANT_VIOLATION instead of a bogus handshake error three
+// layers down. The counters are module-wide on purpose, which also means a Vite
+// hot reload resets them: listeners leaked across a reload are invisible here.
+let liveTransports = 0;
+let notificationListeners = 0;
+let disconnectListeners = 0;
+
+/** Test hook: the counters deliberately outlive a single test case. */
+export function __resetTransportInvariantsForTests(): void {
+    liveTransports = 0;
+    notificationListeners = 0;
+    disconnectListeners = 0;
+}
+
+function noteTransportOpened(): void {
+    liveTransports++;
+    if (liveTransports > 1) {
+        diag("error", "transport", "INVARIANT_VIOLATION", {
+            count: liveTransports,
+            active_listeners: notificationListeners,
+        });
+    }
+}
+
+function noteTransportClosed(): void {
+    liveTransports = Math.max(0, liveTransports - 1);
+}
+
+function noteNotificationListener(delta: 1 | -1): void {
+    notificationListeners = Math.max(0, notificationListeners + delta);
+    if (delta === 1 && notificationListeners > 1) {
+        diag("error", "transport", "INVARIANT_VIOLATION", {
+            active_listeners: notificationListeners,
+        });
+    }
+}
+
+function noteDisconnectListener(delta: 1 | -1): void {
+    disconnectListeners = Math.max(0, disconnectListeners + delta);
+    if (delta === 1 && disconnectListeners > 1) {
+        diag("error", "transport", "INVARIANT_VIOLATION", {
+            active_listeners: disconnectListeners,
+        });
+    }
+}
+
 interface NotificationPayload {
     characteristic: string;
     data: number[];
+    // Assigned by ble_connect() and attached to every event of that link.
+    sessionId?: number;
+}
+
+interface DisconnectedPayload {
+    sessionId?: number;
 }
 
 export class TauriTransport implements Transport {
     readonly kind = "tauri" as const;
+
+    private readonly diagId: number;
+    // Rust's session id for the link this instance owns. Every notification and
+    // the disconnect event must carry it; anything else belongs to a link that
+    // was already torn down and is dropped.
+    private sessionId: number | null = null;
+    private closed = false;
 
     private handlers = new Map<string, (data: Uint8Array) => void>();
     private unlistenNotification: UnlistenFn | null = null;
@@ -47,18 +115,44 @@ export class TauriTransport implements Transport {
     // after the next ble_connect and close the new link.
     private connectAttempted = false;
 
+    constructor() {
+        this.diagId = openDiagnosticTransport();
+        noteTransportOpened();
+    }
+
+    /**
+     * True when an event belongs to the link this instance owns. Events that
+     * arrive before connect() resolved (no current session yet) or without a
+     * sessionId (older backend) are accepted: the id is a correlation aid, not
+     * a security boundary, and Rust starts forwarding before the invoke
+     * returns.
+     */
+    private acceptsEvent(kind: string, eventSession: number | undefined): boolean {
+        if (typeof eventSession !== "number" || this.sessionId === null) return true;
+        if (eventSession === this.sessionId) return true;
+        diag("warn", "transport", `STALE_EVENT_DROPPED ${kind}`, {
+            expected_session: this.sessionId,
+            actual_session: eventSession,
+        });
+        return false;
+    }
+
     private ensureListeners(): Promise<void> {
         if (this.unlistenNotification) return Promise.resolve();
         if (!this.listenersReady) {
             const epoch = this.listenerEpoch;
             this.listenersReady = (async () => {
                 const unlistenNotification = await listen<NotificationPayload>("ble-notification", (event) => {
+                    if (!this.acceptsEvent("notification", event.payload?.sessionId)) return;
                     const { characteristic, data } = event.payload;
                     this.handlers.get(characteristic)?.(new Uint8Array(data));
                 });
+                noteNotificationListener(1);
                 let unlistenDisconnected: UnlistenFn;
                 try {
-                    unlistenDisconnected = await listen("ble-disconnected", () => {
+                    unlistenDisconnected = await listen<DisconnectedPayload>("ble-disconnected", (event) => {
+                        if (!this.acceptsEvent("disconnected", event.payload?.sessionId)) return;
+                        diag("warn", "transport", "LINK_LOST");
                         // The backend dropped this link on its own (board
                         // reboot, range loss). BLEContext replaces this
                         // transport on the next connect without calling
@@ -72,9 +166,11 @@ export class TauriTransport implements Transport {
                         this.releaseListeners();
                         this.disconnectCb?.();
                     });
+                    noteDisconnectListener(1);
                 } catch (error) {
                     // Do not leave the notification listener behind when the
                     // second registration fails; nothing would ever release it.
+                    noteNotificationListener(-1);
                     unlistenNotification();
                     throw error;
                 }
@@ -82,6 +178,8 @@ export class TauriTransport implements Transport {
                     // The transport was released while the two listen() calls
                     // were in flight. Undo both and publish neither, so a
                     // newer registration owns the fields.
+                    noteNotificationListener(-1);
+                    noteDisconnectListener(-1);
                     unlistenNotification();
                     unlistenDisconnected();
                     return;
@@ -95,11 +193,23 @@ export class TauriTransport implements Transport {
 
     private releaseListeners(): void {
         this.listenerEpoch++;
+        if (!this.closed) {
+            this.closed = true;
+            this.sessionId = null;
+            noteTransportClosed();
+            closeDiagnosticTransport(this.diagId);
+        }
         this.handlers.clear();
-        this.unlistenNotification?.();
-        this.unlistenNotification = null;
-        this.unlistenDisconnected?.();
-        this.unlistenDisconnected = null;
+        if (this.unlistenNotification) {
+            noteNotificationListener(-1);
+            this.unlistenNotification();
+            this.unlistenNotification = null;
+        }
+        if (this.unlistenDisconnected) {
+            noteDisconnectListener(-1);
+            this.unlistenDisconnected();
+            this.unlistenDisconnected = null;
+        }
         this.listenersReady = null;
     }
 
@@ -109,10 +219,17 @@ export class TauriTransport implements Transport {
     }
 
     async connect(id: DeviceId): Promise<ConnectedDevice> {
+        if (this.closed) {
+            // A released transport already decremented the counters above.
+            // Registering listeners here again would do so uncounted, quietly
+            // disabling the check this class exists to provide.
+            throw new Error("connect() called on a released transport");
+        }
         await this.ensureListeners();
         this.connectAttempted = true;
         const connected = await invoke<ConnectedDevice>("ble_connect", { deviceId: id });
         this.connectedMtu = connected.mtu;
+        this.sessionId = connected.sessionId ?? null;
         return connected;
     }
 

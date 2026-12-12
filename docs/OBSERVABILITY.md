@@ -1,0 +1,84 @@
+# 诊断日志（客户端与桌面端）
+
+桌面端把 WebView、Rust 和（可选的）串口抓包写进同一行格式，目的是事后读一次完整的会话，而不是重跑一遍。`web/src/lib/diagnostics.ts` 与 `src-tauri/src/logging.rs` 是这套格式的两个实现。
+
+固件 UART 一侧的抓包还没有宿主机时间戳（`tools/uart_capture.py` 目前只存板端 RTOS 毫秒），所以串口日志还不能和这份日志按时间合并。串口本身的接线与抓包见 [SERIAL_DEBUG.md](SERIAL_DEBUG.md)。
+
+## 行格式
+
+```text
+2026-12-11T10:15:02.134Z [ble s3] [info] connect device=<id>
+2026-12-11T10:15:02.140Z [web s3 t2] [warn] transport: LINK_LOST
+2026-12-11T10:15:02.141Z [web s3] [info] ble: link up mtu=247
+```
+
+| 段 | 含义 |
+|---|---|
+| 时间戳 | 宿主机时钟，ISO-8601 UTC，毫秒精度。板子重启只影响固件自己的 RTOS 计数，不影响这列。页面送来的时间戳会被 Rust 换成自己的，所以它决定不了行的排序 |
+| `[ble s<n>]` | Rust 侧。`s<n>` 是这次连接的会话编号，没有活跃链路时不带 |
+| `[web s<n> t<m>]` | WebView 侧。`s<n>` 同上，`t<m>` 是传输层实例编号（每次 `new TauriTransport()` 递增） |
+| `[info]` / `[warn]` / `[error]` | 级别。`error` 表示功能已经失败，`warn` 表示需要看一眼 |
+| `tag: message` | 来源模块与事件。字段跟在后面，形如 `mtu=247` |
+
+一行一个事件。换行、回车、ESC 及其余所有控制字符在落盘和打印前都被转义，页面写不出第二条记录，也不能改写终端。
+
+## 会话编号
+
+`ble_connect` 在 Rust 侧分配 `s<n>`，通过 `ConnectedDevice.sessionId` 交给前端，`ble-notification` 与 `ble-disconnected` 事件的 payload 也带着它。前端不自己计数，所以 Vite 热更新不会让两端错位。
+
+连接失败时拿不到编号：Rust 只在成功返回值里给。要串起一次失败的尝试，用设备标识：
+
+```bash
+grep "device=<id>" .debug/latest.log
+```
+
+Rust 的 `connect device=<id>` 与前端的 `connect started device=<id>` 用同一个值。失败尝试也会消耗一个编号，所以日志里 `s<n>` 缺号本身表示有一次失败的连接。
+
+## 落盘位置
+
+调试构建默认开启。每行同时写 stdout 和仓库根目录的 `.debug/latest.log`，超过 5 MiB 轮转到 `.debug/prev.log`。
+
+- `.debug/` 已在 `.gitignore` 里，不要提交。
+- 文件不缓冲：`tail -f .debug/latest.log` 能实时看到新行。改成正缓冲的代价是这条用法失效。
+- 运行 `src-tauri` 时工作目录通常是 `src-tauri/`，`logging.rs` 会向上找到同时含 `src-tauri/` 与 `web/` 的目录作为仓库根。
+
+## 环境变量
+
+| 变量 | 作用 |
+|---|---|
+| `TOOTHBRUSH_LOG_FILE=1` | 发布构建也写文件。默认只有调试构建写 |
+| `TOOTHBRUSH_DEBUG_DIR=<路径>` | 改落盘目录，不使用 `<仓库根>/.debug/` |
+| `TOOTHBRUSH_LOG_NOTIFY=1` | 打开逐条通知日志。默认关闭，见下文 |
+
+三个变量都在进程启动时读一次，运行中改变无效。
+
+## 通知日志默认关闭
+
+`notify uuid=<uuid> len=<n>` 每个 BLE 通知一行，打开后只记长度，不记载荷（载荷是用户输入）。文件传输每秒产生几十条，是唯一随协议流量增长的日志量：1 MB 文件约 4600 行，连续传输约 15 分钟写满 5 MiB 并轮转。所以它默认关闭，排查「通知到底到没到」时再用 `TOOTHBRUSH_LOG_NOTIFY=1` 打开。
+
+## 字段白名单
+
+只有下列名字能进字段位。其余键、对象、`Uint8Array` 一律丢弃，所以页面没法把密钥材料或输入明文塞进日志。
+
+`len`、`index`、`count`、`mtu`、`caps`、`label`、`reason`、`step`、`device`、`active_listeners`、`expected_session`、`actual_session`
+
+`label` 只放配对标签这类公开值，`reason` 会被折叠空白并截断到 120 字符，`device` 是设备标识（Linux 上是 BLE MAC）。这些值会出现在一份常常被贴进工单或对话的文件里，贴出去之前自己判断一下。
+
+## 运行时不变量
+
+这两条不是普通日志，是「代码不该进入的状态」的自报。看到它们说明有 bug，不是环境问题。
+
+| 行 | 含义 | 先查什么 |
+|---|---|---|
+| `INVARIANT_VIOLATION ... active_listeners=2` | 同时存在两个传输实例或两套监听器，每个通知会被处理两遍 | 意外断连后旧实例有没有释放。`[ble s1] link lost; notifying the frontend` 之后的下一次连接是否只建了一个实例 |
+| `STALE_EVENT_DROPPED ... expected_session / actual_session` | 收到了属于上一个会话的事件，已丢弃 | 正常情况下不该出现。出现说明 Rust 侧或前端漏了会话切换，`actual_session` 指的是已被替换的旧链路 |
+
+监听器计数器是模块级的：Vite 热更新会把它清零，而旧监听器仍留在 Tauri 侧。开发时这类泄漏看不见，要重启窗口复现。
+
+## 日志里不该出现什么
+
+- 私钥、身份种子、AES 会话密钥：任何情况下都不打印。
+- 用户输入明文：`notify` 只记长度，`console.log` 只在 `debugLog=1` 时转发，输入路径的逐键日志已删除。
+- 载荷十六进制：旧格式打印整包，既泄漏明文又拖慢吞吐，已删除。
+
+`[failure]` 行带失败分类与 `step`（见 `web/src/services/connection/failure.ts`），`step` 能唯一对应到代码分支，用它定位，不要靠文案。
