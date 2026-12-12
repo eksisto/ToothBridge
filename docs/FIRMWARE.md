@@ -135,9 +135,11 @@ tools/test_storage.sh                      # 主机侧交叉验证
 
 | 模式 | 行为 |
 |---|---|
-| `LOG_BUILD_DEBUG`（当前默认） | 全量 VERBOSE，包含 AES 密钥、共享密钥等敏感内容 |
-| `LOG_BUILD_TESTING` | INFO。SESSION 与 BLE_AUTH 两个 tag 压到 ERROR（它们在 DEBUG 级别打印密钥） |
+| `LOG_BUILD_DEBUG`（当前默认） | 全量 VERBOSE。输出包元数据、状态迁移与握手计时，不输出原始会话密钥、会话盐或键盘明文 |
+| `LOG_BUILD_TESTING` | INFO。SESSION 与 BLE_AUTH 两个 tag 压到 ERROR，减少配对细节 |
 | `LOG_BUILD_PROD` | 只输出 ERROR |
+
+原始共享密钥与会话盐是独立开关，和日志级别无关。默认关闭，需要逐字节比对时用 `idf.py menuconfig` 打开 `ToothBridge → Print raw session secrets`（`CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS`）并重新编译。这个值写进当前构建的 `sdkconfig_<变体>`，那个文件已 gitignore，本机打开不会进版本库。入库的 `firmware/sdkconfig` 与 `sdkconfig.defaults*` 若打开它，`tools/check_crypto_policy.py` 会失败。打开后得到的串口日志不能外传。
 
 `configure_log_levels()` 必须在 `initArduino()` 之后调用——Arduino 初始化会把日志级别重置（`main.cpp` 有注释说明）。发布固件前切到 `LOG_BUILD_PROD`。
 

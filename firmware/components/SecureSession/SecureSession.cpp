@@ -11,6 +11,7 @@
 #include "pairing_label.h"
 
 // USE_SOFTWARE_CRYPTO is injected by CMakeLists.txt based on CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO
+// LOG_UNSAFE_CRYPTO_SECRETS likewise, from CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS.
 static const char* TAG = "SESSION";
 
 psa_key_id_t private_key_id = 0;  // Stores the ECDH private key ID
@@ -271,7 +272,9 @@ int SecureSession::computeSharedSecret(const uint8_t peerPublicKey[PUBKEY_SIZE *
         return -1;
     }
     ESP_LOGI(TAG, "Shared secret computed");
+#ifdef LOG_UNSAFE_CRYPTO_SECRETS
     printBase64(sharedSecret, sizeof(sharedSecret));
+#endif
 
 #else
     // ATECC: shared secret goes directly to TempKey, never touches RAM
@@ -521,8 +524,10 @@ int SecureSession::deriveAESKeyFromSecret(const char* base64pubKey)
         return -1;
     }
 
+#ifdef LOG_UNSAFE_CRYPTO_SECRETS
     ESP_LOGD(TAG, "Session salt:");
     printBase64(sessionSalt, sizeof(sessionSalt));
+#endif
 
     int ret = hkdf_sha256(
         sessionSalt, sizeof(sessionSalt),        // random salt for this session

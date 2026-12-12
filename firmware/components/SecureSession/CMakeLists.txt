@@ -19,3 +19,8 @@ idf_component_register(
 if(CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO)
     target_compile_definitions(${COMPONENT_LIB} PUBLIC USE_SOFTWARE_CRYPTO)
 endif()
+
+# Off by default: prints the ECDH shared secret and the session salt (Kconfig help).
+if(CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS)
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC LOG_UNSAFE_CRYPTO_SECRETS)
+endif()

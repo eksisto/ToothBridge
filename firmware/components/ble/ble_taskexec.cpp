@@ -633,9 +633,10 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
     case toothpaste_EncryptedData_keyboardPacket_tag:
     {
       auto& kp = decrypted.packetData.keyboardPacket;
-      ESP_LOGD(TAG, "KEYBOARD  decrypt=%lldus  len=%lu  slow=%d  msg=\"%.*s\"",
-        decryptUs, (unsigned long)kp.length, packet->slowMode,
-        (int)kp.length, kp.message);
+      // The message is user input. Keep its length for flow checks; the
+      // contents never belong in a log that may be handed to an assistant.
+      ESP_LOGD(TAG, "KEYBOARD  decrypt=%lldus  len=%lu  slow=%d",
+        decryptUs, (unsigned long)kp.length, packet->slowMode);
       sendString(kp.message, kp.length, packet->slowMode);
       break;
     }
@@ -643,9 +644,8 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
     case toothpaste_EncryptedData_keycodePacket_tag:
     {
       auto& kc = decrypted.packetData.keycodePacket;
-      char hexbuf[19];
-      for (int i = 0; i < 6; i++) snprintf(hexbuf + i*3, 4, "%02X ", kc.code.bytes[i]);
-      ESP_LOGD(TAG, "KEYCODE   decrypt=%lldus  slow=%d  codes=%s", decryptUs, packet->slowMode, hexbuf);
+      // Same rule as KEYBOARD: the codes are the user's keystrokes.
+      ESP_LOGD(TAG, "KEYCODE   decrypt=%lldus  slow=%d", decryptUs, packet->slowMode);
       sendKeycode(kc.code.bytes, packet->slowMode, true);
       break;
     }
@@ -732,9 +732,15 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
     case toothpaste_EncryptedData_renamePacket_tag:
     {
       auto& rp = decrypted.packetData.renamePacket;
-      ESP_LOGD(TAG, "RENAME    decrypt=%lldus  name=\"%s\"", decryptUs, rp.message);
+      ESP_LOGD(TAG, "RENAME    decrypt=%lldus", decryptUs);
+      String oldName;
+      if (!session->getDeviceName(oldName) || oldName.length() == 0) {
+        oldName = BLE_DEVICE_DEFAULT_NAME;
+      }
       int renameRet = session->setDeviceName(rp.message);
-      ESP_LOGI(TAG, "Rename status=%d, rebooting", renameRet);
+      ESP_LOGI(TAG, "RENAME old=\"%s\" new=\"%s\" status=%d",
+               oldName.c_str(), rp.message, renameRet);
+      ESP_LOGI(TAG, "restart reason=rename");
       esp_restart();
       break;
     }
@@ -754,8 +760,11 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
       }
       s_fileAckCount = 0;
       s_fileExpected = fp.size;
-      ESP_LOGI(TAG, "FILE_BEGIN id=%lu name='%s' size=%lu",
-               (unsigned long)fp.transferId, fp.name, (unsigned long)fp.size);
+      // The name is user data, so it stays out of the log. id and size already
+      // let the client's record of the transfer be matched to this line.
+      ESP_LOGI(TAG, "FILE_BEGIN id=%lu name_len=%u size=%lu",
+               (unsigned long)fp.transferId, (unsigned)strlen(fp.name),
+               (unsigned long)fp.size);
       sendFileAck(fp.transferId, 0, 1);
       break;
     }

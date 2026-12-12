@@ -77,8 +77,8 @@ Rust 的 `connect device=<id>` 与前端的 `connect started device=<id>` 用同
 
 ## 日志里不该出现什么
 
-- 私钥、身份种子、AES 会话密钥：任何情况下都不打印。
-- 用户输入明文：`notify` 只记长度，`console.log` 只在 `debugLog=1` 时转发，输入路径的逐键日志已删除。
+- 私钥、身份种子、AES 会话密钥：任何情况下都不打印。ECDH 共享密钥与会话盐默认也不打印，只有打开 menuconfig 的 `CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS` 才会出现；打开后产生的日志不能外传。
+- 用户输入明文：`notify` 只记长度，`console.log` 只在 `debugLog=1` 时转发，输入路径的逐键日志已删除。固件的 `KEYBOARD` / `KEYCODE` 日志只留长度与 `slow` 标志，`FILE_BEGIN` 只留 `id`、文件名长度与文件大小。
 - 载荷十六进制：旧格式打印整包，既泄漏明文又拖慢吞吐，已删除。
 
 `[failure]` 行带失败分类与 `step`（见 `web/src/services/connection/failure.ts`），`step` 能唯一对应到代码分支，用它定位，不要靠文案。

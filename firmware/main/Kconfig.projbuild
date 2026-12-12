@@ -9,6 +9,20 @@ menu "ToothBridge"
             secure element handles key operations so private key material never
             enters RAM.
 
+    config TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS
+        bool "Print raw session secrets (ECDH shared secret, session salt)"
+        default n
+        help
+            Compile in the LOGD lines that dump the ECDH shared secret and the
+            session salt from SecureSession. Those bytes are enough to decrypt
+            every packet of a link, and the UART log is meant to stay safe to
+            hand to another person or an assistant.
+
+            Enable this only while a byte-level comparison is the only way to
+            find a mismatch, then rebuild. The resulting log must not leave
+            the machine. The value lands in the generated sdkconfig_<variant>
+            file, which is not tracked, so a local flip cannot be committed.
+
     config TOOTHPASTE_RGB_LED_PIN
         int "RGB LED GPIO pin"
         default 12

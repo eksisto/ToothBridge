@@ -6,6 +6,9 @@ Fails when first-party code introduces MD5, SHA-1, or RSA keys shorter than
 .github/crypto-policy-allowlist.json with an explicit maximum match count, so
 adding another use inside an already-allowed file still fails the check.
 
+Also fails when a tracked sdkconfig turns on CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS,
+the switch that prints raw ECDH shared secrets and session salts to the UART log.
+
 Exit codes:
     0  no new weak-crypto use
     1  violation(s) found
@@ -176,6 +179,36 @@ def scan() -> list[Finding]:
     return findings
 
 
+UNSAFE_LOG_OPTION = "CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS"
+UNSAFE_LOG_ENABLED = re.compile(rf"^\s*{UNSAFE_LOG_OPTION}\s*=\s*y\b")
+
+
+def scan_unsafe_log_switch() -> list[Finding]:
+    """Fail when a tracked sdkconfig turns on the raw-secret log switch.
+
+    The switch is meant to be flipped locally while a byte-level comparison is
+    the only way to find a mismatch. `firmware/sdkconfig` and the defaults
+    files are tracked, so enabling it there would ship session keys to every
+    build made from this tree. There is no allowlist escape for this rule.
+    """
+    findings: list[Finding] = []
+    paths = [ROOT / "firmware" / "sdkconfig"]
+    paths.extend(sorted((ROOT / "firmware").glob("sdkconfig.defaults*")))
+    for path in paths:
+        if not path.is_file():
+            continue
+        rel = path.relative_to(ROOT).as_posix()
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            print(f"warning: cannot read {rel}: {exc}", file=sys.stderr)
+            continue
+        for number, line in enumerate(lines, start=1):
+            if UNSAFE_LOG_ENABLED.match(line):
+                findings.append(Finding(rel, number, "unsafe-secret-log", line.strip()))
+    return findings
+
+
 def load_allowlist() -> dict[str, dict[str, object]]:
     """Return {(path, rule_id): entry}."""
     try:
@@ -212,6 +245,18 @@ def main() -> int:
 
     allowlist = load_allowlist()
     findings = scan()
+
+    unsafe = scan_unsafe_log_switch()
+    if unsafe:
+        print(f"{UNSAFE_LOG_OPTION} is enabled in a tracked config:\n", file=sys.stderr)
+        for finding in unsafe:
+            print(f"  {finding.path}:{finding.line}: {finding.snippet}", file=sys.stderr)
+        print(
+            "\nThat switch writes the ECDH shared secret and the session salt to "
+            "the UART log. Keep it in a local, untracked copy of sdkconfig.",
+            file=sys.stderr,
+        )
+        return 1
 
     counts: dict[tuple[str, str], int] = {}
     violations: list[Finding] = []

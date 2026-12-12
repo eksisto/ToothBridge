@@ -3,13 +3,18 @@
 // #define LOG_BUILD_TESTING
 // #define LOG_BUILD_PROD
 
+// Raw session salts and shared secrets are a separate switch, not a log level:
+// CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS in menuconfig.
+
 #include "log_config.h"
 #include "esp_log.h"
 
 void configure_log_levels()
 {
 #if defined(LOG_BUILD_DEBUG)
-    // Full verbosity: crypto material, packet contents, session secrets, everything.
+    // Full verbosity: packet metadata, state transitions and timings. Session
+    // salts and shared secrets stay compiled out unless
+    // CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS is enabled in menuconfig.
     esp_log_level_set("*",            ESP_LOG_VERBOSE);
     esp_log_level_set("MAIN",         ESP_LOG_VERBOSE);
     esp_log_level_set("BLE",          ESP_LOG_VERBOSE);
@@ -22,7 +27,7 @@ void configure_log_levels()
 
 #elif defined(LOG_BUILD_TESTING)
     // Non-sensitive components at INFO: packet metadata, state transitions, BLE events.
-    // SESSION and BLE_AUTH suppressed to ERROR: they log AES keys, shared secrets, and raw key bytes at LOGD.
+    // SESSION and BLE_AUTH stay at ERROR to keep pairing details out of the log.
     esp_log_level_set("*",            ESP_LOG_INFO);
     esp_log_level_set("MAIN",         ESP_LOG_INFO);
     esp_log_level_set("BLE",          ESP_LOG_INFO);

@@ -397,7 +397,9 @@ static bool storeFile(const char* name, const uint8_t* data, size_t size,
 
   updateFreeBytes();
   ok = true;
-  ESP_LOGI(TAG, "stored %s (%u bytes) in %lld ms", final_path, (unsigned)size,
+  // The path ends in the user's file name, so the log keeps the size and the
+  // duration only. The id and success flag come from the end-transfer line.
+  ESP_LOGI(TAG, "stored %u bytes in %lld ms", (unsigned)size,
            (esp_timer_get_time() - t0) / 1000);
 
 done:
@@ -577,8 +579,8 @@ bool mscSpikeBeginTransfer(uint32_t id, const char* name, uint32_t size,
   mbedtls_sha256_init(&s_sha);
   mbedtls_sha256_starts(&s_sha, 0);
 
-  ESP_LOGI(TAG, "begin transfer id=%lu name='%s' size=%lu",
-           (unsigned long)id, s_xfer_name, (unsigned long)size);
+  ESP_LOGI(TAG, "begin transfer id=%lu name_len=%u size=%lu",
+           (unsigned long)id, (unsigned)strlen(s_xfer_name), (unsigned long)size);
   return true;
 }
 

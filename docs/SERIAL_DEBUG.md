@@ -116,6 +116,6 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 
 ## 已知问题
 
-- **日志泄露密钥**：`main/log_config.cpp` 当前为 `LOG_BUILD_DEBUG`，UART 输出包含会话密钥、包内容等材料。台架调试没问题，日常使用前切回 `LOG_BUILD_TESTING` 或 `LOG_BUILD_PROD` 并重编。
+- **默认调试日志不再输出原始密钥或用户输入。** `LOG_BUILD_DEBUG` 仍输出包元数据与握手计时，但共享密钥、会话盐需要打开 menuconfig 的 `CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS` 才会打印。键盘包只记长度与 `slow` 标志，文件传输只记 `id`、文件名长度与大小，不记内容。打开该开关后得到的日志不能外传。发布固件仍用 `LOG_BUILD_PROD`。
 - **PSRAM 不可用**：当前构建开了 OPI 模式，SuperMini 的 QSPI PSRAM 初始化失败，固件无 PSRAM 运行（启动日志有 `octal_psram: PSRAM chip is not connected`）。换板卡时需核对 sdkconfig 的 PSRAM 模式与实际存储芯片匹配。
 - **ble_probe.py 副作用**：全量自检会向当前聚焦窗口打入 "TP-TEST-OK"，音量 +1。只想触发串口日志时用上面方法 A。
