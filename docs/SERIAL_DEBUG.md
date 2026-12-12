@@ -44,29 +44,23 @@ groups | grep dialout
 
 ### 第 2 步：抓包 30 秒
 
-空闲时 UART 没有输出，这是正常的——ESP-IDF 只在事件时打日志。不要把没有输出当成通信失败。
+空闲时 UART 没有输出，这是正常的：ESP-IDF 只在事件时打日志。不要把没有输出当成通信失败。
+
+`tools/uart_capture.py` 给每一行加上宿主机时间戳，并默认写入仓库根目录的 `.debug/uart_latest.log`。抓包期间可以用 `tail -f` 看文件。
 
 ```bash
-python3 - <<'EOF'
-import serial, time
-ser = serial.Serial('/dev/ttyUSB0', 115200, timeout=0.2)
-buf = bytearray()
-end = time.time() + 30
-while time.time() < end:
-    try:
-        data = ser.read(512)
-        if data:
-            buf.extend(data)
-    except Exception as e:
-        print(f"端口异常(设备可能被拔出): {e}")
-        break
-ser.close()
-print(f"收到 {len(buf)} 字节")
-print(buf.decode('utf-8', errors='replace')[:4000])
-EOF
+.venv/bin/python tools/uart_capture.py --seconds 30
 ```
 
-端口名按实际情况替换：外接适配器是 `/dev/ttyUSB0`，板载串口芯片通常是 `/dev/ttyACM0` 或 `/dev/ttyUSB0`。
+`--port` 按实际情况替换，默认 `/dev/ttyUSB0`。`--quiet` 只写文件、不打印到终端，`--no-file` 只打印，`--out` 改落盘路径。
+
+落盘的行格式：
+
+```text
+2026-12-11T10:15:02.140Z [fw] I (1234) BLE: conn=1 connected
+```
+
+时间戳来自宿主机，板子重启不会让时间倒流。`--reset` 只在适配器的 DTR/RTS 接到 EN 时有效，见开头的接线说明。
 
 ### 第 3 步：触发日志（抓包运行期间执行，二选一）
 
@@ -105,6 +99,18 @@ EOF
 | 看到 BLE / STATE / NimBLE 等日志 | 通信正常，可以调试 |
 | 看到 ROM 横幅，之后无输出 | 通信正常，应用日志要等事件 |
 | 全程 0 字节 | 依次查：TX/RX 是否交叉、杜邦线接触、适配器丝印可能印反（对调两根信号线再试） |
+
+## 合并客户端与串口日志
+
+客户端（Web + Rust）和串口抓包都使用宿主机毫秒时间戳。先启动串口抓包，再运行客户端，然后合并：
+
+```bash
+.venv/bin/python tools/merge_logs.py
+```
+
+默认合并 `.debug/latest.log` 与 `.debug/uart_latest.log`，按时间输出到终端。`--host`、`--uart`、`--out` 可改路径。
+
+USB 转串口芯片会缓冲字节，两行相差约 5 ms 以内时顺序可能相反。判断因果时用 `[web s<n>]` / `[ble s<n>]` 的会话编号和协议序号，不要只看毫秒末位。
 
 ## 日常监视
 

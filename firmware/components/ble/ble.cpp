@@ -40,6 +40,21 @@ bool responseNotifyFailed = false;
 
 static const char* TAG = "BLE";
 
+// The BLEServer callback has no disconnect reason. A GAP listener is the only
+// place event->disconnect.reason is available: it tells whether the peer
+// terminated the link, the supervision timeout fired, or the local host ended
+// it. NimBLE calls every registered listener.
+static int logGapDisconnect(struct ble_gap_event* event, void* arg)
+{
+  (void)arg;
+  if (event->type == BLE_GAP_EVENT_DISCONNECT) {
+    ESP_LOGI(TAG, "disconnect conn=%u reason=%d",
+             event->disconnect.conn.conn_handle,
+             event->disconnect.reason);
+  }
+  return 0;
+}
+
 static void createPacketTask(SecureSession* sec) {
   // ML-DSA sign/verify run on the PqcWorker (PSRAM stack). This task keeps
   // its stack in internal RAM because it performs NVS and FatFS/flash work,
@@ -101,7 +116,7 @@ void DeviceServerCallbacks::onConnect(BLEServer* bluServer)
     // exchange, so this line is the preference, not the negotiated value. The
     // figures that matter (fragment size, fragment count) are logged by the
     // handshake itself once the exchange has finished.
-    ESP_LOGI(TAG, "conn=%u local MTU max=%u (exchange pending), 2M PHY request rc=%d",
+    ESP_LOGI(TAG, "conn=%u connected, local MTU max=%u (exchange pending), 2M PHY request rc=%d",
              bleConnId, ble_att_mtu(bleConnId), phyRc);
     // A fresh connection starts with no in-flight handshake and no throttles.
     // packetTask applies the reset before it decodes the next packet.
@@ -121,7 +136,9 @@ void DeviceServerCallbacks::onConnect(BLEServer* bluServer)
 void DeviceServerCallbacks::onDisconnect(BLEServer* bluServer)
 {
   // getConnectedCount() hasn't decremented yet when this fires, so still shows 1 at true disconnect
+  const uint16_t closingConn = bleConnId;
   if (bluServer->getConnectedCount() <= 1) {
+    ESP_LOGI(TAG, "conn=%u disconnected", closingConn);
     bleConnId = 0;
     decryptFailedNotified = false; // re-arm the per-connection DECRYPT_FAILED throttle
     unsupportedSuiteNotified = false;
@@ -234,6 +251,9 @@ void bleSetup(SecureSession* session)
   const char* gapName = deviceName.length() > 0 ? deviceName.c_str()
                                                 : BLE_DEVICE_DEFAULT_NAME;
   BLEDevice::init(gapName);
+  // Must run after init(). Registered before advertising so every link that
+  // ends gets a reason line, including the one lost while the board restarts.
+  BLEDevice::setCustomGapHandler(logGapDisconnect);
   // Ask for MTU 517 so the app can send ~420 B file chunks in one write.
   esp_err_t mtuErr = BLEDevice::setMTU(517);
   ESP_LOGI(TAG, "preferred ATT MTU 517 (setMTU rc=%d)", mtuErr);

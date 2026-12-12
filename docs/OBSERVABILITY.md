@@ -2,7 +2,7 @@
 
 桌面端把 WebView、Rust 和（可选的）串口抓包写进同一行格式，目的是事后读一次完整的会话，而不是重跑一遍。`web/src/lib/diagnostics.ts` 与 `src-tauri/src/logging.rs` 是这套格式的两个实现。
 
-固件 UART 一侧的抓包还没有宿主机时间戳（`tools/uart_capture.py` 目前只存板端 RTOS 毫秒），所以串口日志还不能和这份日志按时间合并。串口本身的接线与抓包见 [SERIAL_DEBUG.md](SERIAL_DEBUG.md)。
+固件 UART 一侧由 `tools/uart_capture.py` 逐行加宿主机时间戳，默认写入 `.debug/uart_latest.log`，格式与这里相同，前缀是 `[fw]`。`tools/merge_logs.py` 按时间合并两份文件。串口接线见 [SERIAL_DEBUG.md](SERIAL_DEBUG.md)。
 
 ## 行格式
 
@@ -10,6 +10,7 @@
 2026-12-11T10:15:02.134Z [ble s3] [info] connect device=<id>
 2026-12-11T10:15:02.140Z [web s3 t2] [warn] transport: LINK_LOST
 2026-12-11T10:15:02.141Z [web s3] [info] ble: link up mtu=247
+2026-12-11T10:15:02.142Z [fw] I (1234) BLE: conn=1 connected
 ```
 
 | 段 | 含义 |
@@ -17,6 +18,7 @@
 | 时间戳 | 宿主机时钟，ISO-8601 UTC，毫秒精度。板子重启只影响固件自己的 RTOS 计数，不影响这列。页面送来的时间戳会被 Rust 换成自己的，所以它决定不了行的排序 |
 | `[ble s<n>]` | Rust 侧。`s<n>` 是这次连接的会话编号，没有活跃链路时不带 |
 | `[web s<n> t<m>]` | WebView 侧。`s<n>` 同上，`t<m>` 是传输层实例编号（每次 `new TauriTransport()` 递增） |
+| `[fw]` | 固件串口。时间戳由 `tools/uart_capture.py` 在收到整行时打上，板子的 RTOS 计数留在行内 |
 | `[info]` / `[warn]` / `[error]` | 级别。`error` 表示功能已经失败，`warn` 表示需要看一眼 |
 | `tag: message` | 来源模块与事件。字段跟在后面，形如 `mtu=247` |
 
@@ -41,6 +43,18 @@ Rust 的 `connect device=<id>` 与前端的 `connect started device=<id>` 用同
 - `.debug/` 已在 `.gitignore` 里，不要提交。
 - 文件不缓冲：`tail -f .debug/latest.log` 能实时看到新行。改成正缓冲的代价是这条用法失效。
 - 运行 `src-tauri` 时工作目录通常是 `src-tauri/`，`logging.rs` 会向上找到同时含 `src-tauri/` 与 `web/` 的目录作为仓库根。
+
+串口抓包默认写到 `.debug/uart_latest.log`，每次启动覆盖，不做轮转。`.debug/latest.log` 满 5 MiB 时滚到 `prev.log`，只保留上一份。
+
+## 合并串口抓包
+
+先运行 `tools/uart_capture.py`，再运行客户端，然后把两边按时间合并：
+
+```bash
+.venv/bin/python tools/merge_logs.py
+```
+
+默认读取 `.debug/latest.log` 与 `.debug/uart_latest.log`，`--host`、`--uart`、`--out` 可改路径。两边时间范围不重叠时，脚本在 stderr 警告：这多半是两次不同的运行，合并出来的顺序没有意义。USB 转串口芯片会缓冲字节，两行相差约 5 ms 以内时顺序可能相反。判断因果时用会话编号与协议序号，不要只看毫秒末位。
 
 ## 环境变量
 
