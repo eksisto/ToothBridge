@@ -155,6 +155,7 @@ Web 侧生成物是 `src/services/packetService/toothpacket/toothpacket_pb.js`�
 - `diag()` 已经把行给了 `diag_log`，`main.tsx` 的 console 桥用 `isDiagnosticLine()` 认出这类行并跳过，否则每个事件都会在文件里出现两次。
 - 加新事件时只用白名单字段（长度、数量、MTU、caps、公开标签、reason、step、device），不要把对象、`Uint8Array` 或用户文本塞进去。
 - 失败后链路若立即断开，导航栏保留「上次连接失败」条，显示分类、`step` 与设备名。它只提供重新连接和关闭，规则见 `src/services/connection/lastFailure.ts`。
+- 桌面版导航栏的「复制诊断」把环形缓冲（最近 200 行）写到剪贴板，供贴进工单。复制前按同一套字段白名单重新过滤，规则在 `src/lib/copyDiagnostics.ts`，测试在 `copyDiagnostics.test.ts`。菜单项只在桌面版出现。
 
 格式、字段白名单、落盘位置、环境变量与两条运行时不变量见 [OBSERVABILITY.md](OBSERVABILITY.md)。
 

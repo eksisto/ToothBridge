@@ -35,6 +35,13 @@
             "lastFailure": "The last connection failed",
             "lastFailureDevice": "The last connection to {{device}} failed",
             "dismiss": "Dismiss"
+        },
+        "copyDiagnostics": {
+            "action": "Copy diagnostics",
+            "tooltip": "Copy the last 200 WebView log lines. The Rust and UART halves stay in .debug/latest.log.",
+            "copied": "Copied {{lines}} lines",
+            "empty": "No diagnostics yet",
+            "clipboard": "Clipboard unavailable"
         }
     },
     "bulkSend": {

@@ -19,8 +19,9 @@
 // identifier here: without it a failed connect cannot be matched to the Rust
 // `connect device=<id>` line, because Rust hands out `s<n>` only on success.
 //
-// The last 200 lines are kept in memory. That buffer is the interface for the
-// deferred "copy diagnostics" panel; nothing reads it yet.
+// The last 200 lines are kept in memory. That buffer feeds the menu's "copy
+// diagnostics" action: `recentDiagnosticsText()` is the only reader, and it
+// re-sanitizes every entry before the text leaves the app.
 
 import { isTauriHost } from "../services/transport";
 
@@ -52,8 +53,12 @@ export interface DiagEntry {
     tag: string;
     message: string;
     fields: DiagFields;
-    /** The exact line that was written to the host log. */
-    line: string;
+    /**
+     * The `s<n> t<m>` segment this line was written under. Stored, not looked
+     * up: the copy action runs later, and formatting the buffer with the scope
+     * of that moment would relabel every earlier line with the current session.
+     */
+    scope: string;
 }
 
 const RING_CAPACITY = 200;
@@ -101,6 +106,31 @@ export function recentDiagnostics(): readonly DiagEntry[] {
     return ring;
 }
 
+/**
+ * The ring buffer as text for the clipboard, one line per entry.
+ *
+ * The buffer is re-sanitized here rather than trusted as stored: the copy path
+ * leaves the machine by hand, and a bad entry would carry user input or key
+ * material out with it. Every value goes through the same whitelist as write
+ * time, so a future field name (or a hand-inserted entry) cannot leak through
+ * this path. The scope comes from the entry, so a copy after a reconnect still
+ * shows each line under the session that produced it.
+ */
+export function recentDiagnosticsText(): string {
+    return recentDiagnostics()
+        .map((entry) =>
+            formatLine(
+                entry.time,
+                entry.level,
+                entry.tag,
+                entry.message,
+                sanitizeFields(entry.fields),
+                entry.scope,
+            ),
+        )
+        .join("\n");
+}
+
 /** Test hook: drop the buffer and the scope counters. */
 export function resetDiagnostics(): void {
     ring.length = 0;
@@ -119,35 +149,60 @@ export function diag(
     message: string,
     fields: DiagFields = {},
 ): string {
+    const line = record(level, tag, message, fields);
+    // Both sinks on purpose: the devtools console stays useful while the Rust
+    // log file gets the same line. main.tsx recognises a timestamped line and
+    // does not forward it a second time through the console bridge.
+    writeToConsole(level, line);
+    return line;
+}
+
+/**
+ * Push one entry into the ring and forward its line to the host sink.
+ *
+ * The ring stores the parts, not the rendered line: the copy action formats
+ * again, so a later change to the field whitelist reaches entries that were
+ * already buffered.
+ */
+function record(
+    level: DiagLevel,
+    tag: string,
+    message: string,
+    fields: DiagFields,
+): string {
     const cleanFields = sanitizeFields(fields);
     const time = timestamp();
-    const line = formatLine(time, level, tag, message, cleanFields);
+    const scope = diagnosticScope();
+    const line = formatLine(time, level, tag, message, cleanFields, scope);
     ring.push({
         time,
         level,
         tag: TAG_PATTERN.test(tag) ? tag : "app",
         message: sanitizeMessage(message),
         fields: cleanFields,
-        line,
+        scope,
     });
     if (ring.length > RING_CAPACITY) {
         ring.splice(0, ring.length - RING_CAPACITY);
     }
-    // Both sinks on purpose: the devtools console stays useful while the Rust
-    // log file gets the same line. main.tsx recognises a timestamped line and
-    // does not forward it a second time through the console bridge.
     forward(line);
-    writeToConsole(level, line);
     return line;
 }
 
 /**
- * Mirror a console.warn/error line into the same sink. Kept separate from
- * diag(): console output is not a lifecycle event, so it does not consume the
- * ring buffer, and console.log stays behind the debugLog opt-in.
+ * Mirror a console.warn/error line into the same sink and the same ring.
+ *
+ * An uncaught error reaches this path as `console.error`, and that line is
+ * often the only one a failure report needs, so it belongs in the copied
+ * timeline too. `console.log` stays out: it is behind the debugLog opt-in, and
+ * developer chatter would push the timeline out of the 200-line ring.
  */
 export function forwardConsole(level: "log" | "warn" | "error", text: string): void {
-    forward(formatLine(timestamp(), level, "console", text, {}));
+    if (level === "log") {
+        forward(formatLine(timestamp(), level, "console", text, {}));
+        return;
+    }
+    record(level, "console", text, {});
 }
 
 /**
@@ -168,8 +223,8 @@ function formatLine(
     tag: string,
     message: string,
     fields: DiagFields,
+    scope: string = diagnosticScope(),
 ): string {
-    const scope = diagnosticScope();
     const prefix = scope ? `[web ${scope}]` : `[web]`;
     const segments = [time, prefix, `[${level}]`, `${TAG_PATTERN.test(tag) ? tag : "app"}:`, sanitizeMessage(message)];
     for (const name of DIAG_FIELD_NAMES) {

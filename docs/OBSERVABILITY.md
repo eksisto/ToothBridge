@@ -111,6 +111,14 @@ grep -F 'device={"object_path":"/org/bluez/hci0/dev_' .debug/latest.log
 
 `label` 只放配对标签这类公开值，`reason` 会被折叠空白并截断到 120 字符，`device` 是 btleplug 的设备标识（Linux 上是 BlueZ object path，不是 MAC；GATT 读到的地址见上文的 `mac=`）。这些值会出现在一份常常被贴进工单或对话的文件里，贴出去之前自己判断一下。
 
+## 复制诊断
+
+桌面版导航栏的「复制诊断」把 WebView 环形缓冲里最后 200 行放到剪贴板，用于把一段日志粘进工单。缓冲收生命周期事件，也收镜像进来的 `console.warn` / `console.error` 行，未捕获异常走后者。`console.log` 不进缓冲，它只在 `localStorage.debugLog=1` 时转发，放进来会把 200 行冲掉。只包含 `[web ...]` 行：Rust 与串口的行在 `.debug/latest.log` 和 `.debug/uart_latest.log`，菜单项拿不到。
+
+复制前每行重新过一遍字段白名单，不直接复用写入时的字符串。同一套规则在 `web/src/lib/diagnostics.ts`：新增字段必须先进 `DIAG_FIELD_NAMES`，否则日志与复制都拿不到它。环形缓冲为空、或 WebView 拒绝写剪贴板时，菜单项原地报错，不写空文本、不弹错误。
+
+写剪贴板走两条路。先试 `navigator.clipboard.writeText`，它要求 Async Clipboard API 和安全上下文。打包版加载 `tauri://localhost`，wry 在 `wry-*/src/webkitgtk/web_context.rs` 把该 scheme 注册为 secure，页面因此是安全上下文。较老的 WebKitGTK 没有这个 API。没有用户手势时调用也会被拒。这两种情况退回隐藏 textarea 加 `document.execCommand("copy")`。两条都失败，菜单项才报「剪贴板不可用」。两条路径在 WebKitGTK 2.54 上实测通过。改动这段后在桌面版手点一次确认，单测里的 `document` 是 stub，覆盖不到真实 WebView。
+
 ## 运行时不变量
 
 这两条不是普通日志，是「代码不该进入的状态」的自报。看到它们说明有 bug，不是环境问题。

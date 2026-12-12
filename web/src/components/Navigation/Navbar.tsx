@@ -25,9 +25,11 @@ import { FailureNotice } from "../shared/FailureNotice";
 import AuthenticationOverlay from "../overlays/AuthenticationOverlay";
 import { authStateManager, AuthState } from "../../services/localSecurity/AuthStateManager";
 import { persistLanguage, type SupportedLanguage } from "../../i18n";
+import { isTauriHost } from "../../services/transport";
 import ToothBrushLogo from "../../assets/ToothBrush.svg";
 import { createRenamePacket } from "../../services/packetService/packetFunctions";
 import { StatusDot } from "../shared/console";
+import { CopyDiagnosticsItem } from "./CopyDiagnosticsItem";
 import { REQUEST_CONNECT_EVENT } from "../../lib/appEvents";
 
 export function useClickOrLongPress(longPressTime = 2000) {
@@ -706,6 +708,14 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                         title={t('navbar.showQuickStartTooltip')}
                     />
 
+                    {/* Desktop-only: the browser build has no .debug/ log to
+                        compare with, and its console already holds the lines. */}
+                    {isTauriHost() && (
+                        <CopyDiagnosticsItem
+                            itemClassName="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors text-dust hover:text-text hover:bg-ash/60 cursor-pointer"
+                        />
+                    )}
+
                     {/* Visible whenever a device is connected, in any state —
                         the escape hatch when stored keys go stale (mismatch) */}
                     {device !== null && (
@@ -844,6 +854,12 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                             <PlayCircleIcon className="h-5 w-5" />
                             <span>{t('navbar.quickStart')}</span>
                         </button>
+
+                        {isTauriHost() && (
+                            <CopyDiagnosticsItem
+                                itemClassName={mobileItemClass(false)}
+                            />
+                        )}
 
                         {device !== null && (
                             <button

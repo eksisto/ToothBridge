@@ -6,9 +6,11 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: host.invoke }));
 import {
     closeDiagnosticTransport,
     diag,
+    forwardConsole,
     isDiagnosticLine,
     openDiagnosticTransport,
     recentDiagnostics,
+    recentDiagnosticsText,
     resetDiagnostics,
     setDiagnosticSession,
 } from "./diagnostics";
@@ -88,7 +90,20 @@ describe("diagnostics", () => {
 
     it("never formats a non-numeric session", () => {
         diag("info", "app", "started");
-        expect(recentDiagnostics()[0].line).toContain("[web] [info] app: started");
+        expect(recentDiagnosticsText()).toContain("[web] [info] app: started");
+    });
+
+    it("keeps mirrored console.warn/error lines in the ring, not console.log", () => {
+        // A failure report needs the uncaught-error line, so the copy action has
+        // to see it. console.log stays behind the debugLog opt-in.
+        forwardConsole("warn", "transport closed twice");
+        forwardConsole("log", "dev chatter");
+
+        const entries = recentDiagnostics();
+        expect(entries).toHaveLength(1);
+        expect(entries[0].tag).toBe("console");
+        expect(entries[0].level).toBe("warn");
+        expect(recentDiagnosticsText()).toContain("[warn] console: transport closed twice");
     });
 
     it("marks its own lines so the console bridge can skip them", () => {
