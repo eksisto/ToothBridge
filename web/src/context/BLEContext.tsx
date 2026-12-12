@@ -1787,7 +1787,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             // is ordinary, and logging it as a warning would put a false fault
             // line on the most common path.
             if (reason === "lost") diag("warn", "ble", "link lost");
-            else diag("info", "ble", "link closed on request");
+            // The user-requested close is logged by disconnect() while the
+            // session scope is still published; repeating it here would write
+            // the same teardown twice, and the second line would carry no
+            // `[web s<n>]` because the scope is gone by now.
             setDiagnosticSession(null);
             sessionIdRef.current = null;
             connectionGenerationRef.current++;
@@ -1974,6 +1977,19 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     const disconnect = useCallback(async (): Promise<void> => {
         const tp = transportRef.current;
         diag("info", "ble", "disconnect requested");
+        // Only a link that was opened has something to close. A parked
+        // transport from the device picker is live but never connected, and the
+        // handshake-failed banner offers this button with no link at all.
+        // Claiming a close in either case writes a lifecycle line for an event
+        // that did not happen.
+        const closingLink = tp !== null && sessionIdRef.current !== null;
+        if (closingLink) {
+            // Write the lifecycle line before the session scope is cleared:
+            // this is the line a reader filters by `[web s<n>]`, and the scope
+            // is what ties it to the link it closes. sessionLost("requested")
+            // then only tears down state.
+            diag("info", "ble", "link closed on request");
+        }
         setDiagnosticSession(null);
         sessionIdRef.current = null;
         if (!tp) {

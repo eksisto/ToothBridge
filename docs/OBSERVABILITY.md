@@ -130,6 +130,11 @@ grep -F 'device={"object_path":"/org/bluez/hci0/dev_' .debug/latest.log
 
 `[failure]` 行带失败分类与 `step`（见 `web/src/services/connection/failure.ts`），`step` 能唯一对应到代码分支，用它定位，不要靠文案。
 
+## 断链的两条路径
+
+- 用户主动断开：WebView 在清理会话作用域之前写 `[web s<n>] ... link closed on request`。这条生命周期行带会话号，能和三层的其余行一起过滤。只有开过链路才写：设备选择阶段那个已扫描但未连接的 transport，以及握手失败横幅上根本没有 transport 的情况，只写 `disconnect requested`。
+- 意外断链：Rust 写 `[ble s<n>] link lost; notifying the frontend`，WebView 收到事件后写 `[web s<n>] ... LINK_LOST`。两条都带会话号。
+
 ## 断链后的失败提示
 
 失败发生时，导航栏先显示失败分类和 `step`。链路随即断开时，`failure` 会被清掉，但同一份归因会保留成「上次连接失败」条：分类文案、`step`、以及失败所在设备的名称。
