@@ -174,6 +174,8 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 | HANDSHAKE_FRAGMENT (12) | 板子 → 发射端的握手指令分片，载荷在 `handshakeData`，见「握手分片传输」 |
 | HANDSHAKE_MTU_TOO_SMALL (13) | 当前链路的 ATT MTU 装不下这次握手：单条消息会超过 32 片。`handshakeData` = `mtu u16` + `maxFragments u8`（当前恒 32）。发射端应提示「本机蓝牙链路太小」，而不是重试或重新配对 |
 
+新增 `responseType` 前先定边界。帧结构、状态机与资源类错误可以走这条明文通知，解密、MAC 与签名校验失败不行。后者的具体原因只进 UART，不进 BLE，否则攻击者能把错误码当预言机，逐字节试探密钥与签名。旧客户端遇到未知 `responseType` 必须忽略而不是报错，改协议前先补上这条兼容性用例。
+
 `fileData` 上限 64 B；`challengeData` 仍只用于认证。文件响应的二进制布局：
 
 - FILE_ACK：`id u32` + `received u32` + `status u8`（1 = BEGIN ready，0 = 分片进度）。
