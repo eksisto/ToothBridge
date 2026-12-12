@@ -26,14 +26,11 @@
         "connectTooltip": "Click to connect to a device, hold to rename it.",
         "holdToRename": "Hold to Rename",
         "banner": {
-            "keyMismatch": "Security verification failed — the device may have reset its pairing. Please re-pair.",
-            "handshakeFailed": "The secure handshake did not complete. Disconnect and connect again; if that does not help, re-pair.",
-            "hostMtuTooSmall": "This computer's Bluetooth link is too small for the secure handshake (ATT MTU). Try another adapter or computer — re-pairing will not help.",
             "downgrade": "This device previously offered a stronger quantum-resistant connection but no longer does. Re-pair or update its firmware.",
             "retryVerify": "Retry verification",
+            "reconnect": "Reconnect",
             "repair": "Re-pair",
-            "notRecognized": "This device doesn't recognize this browser. Pair the device to continue.",
-            "legacyPairing": "This pairing is no longer recognized by the device (its security identity changed). Re-pair to continue."
+            "notRecognized": "This device doesn't recognize this browser. Pair the device to continue."
         }
     },
     "bulkSend": {
@@ -135,8 +132,6 @@
         "pairButton": "Pair",
         "keyHint": "Use the 44-character code from the most recent long-press. The app compares it with the device's published identity before pairing.",
         "mismatch": "Pairing code mismatch — it does not match this device's identity. Long-press the device button for 10 seconds and use the code it types out.",
-        "keyMismatch": "Verification failed — the device may have reset its pairing. Re-pair to continue.",
-        "handshakeFailed": "The secure handshake did not complete — the link was interrupted or this computer could not use the stored pairing. Disconnect and connect again; if you were pairing, pair again.",
         "rejected": "The device didn't accept this pairing code. Make sure it is in pairing mode: hold its button for 10 seconds until the LED starts blinking.",
         "capsLock": "Caps Lock is enabled — pairing still works (the code is corrected automatically), but turning it off before the device types its code is more reliable.",
         "howToTitle": "How to Pair your ToothBridge Device:",
@@ -379,6 +374,37 @@
         "cleared": "Uploaded files cleared.",
         "clearFailed": "The device did not confirm the clear request.",
         "note": "The USB disk re-enumerates after each transfer; the keyboard may briefly disconnect."
+    },
+    "failure": {
+        "diagnostics": "Diagnostics",
+        "handshake-fragment": {
+            "message": "A handshake message was rejected, truncated or arrived out of order.",
+            "next": "Disconnect and connect again; if it stops at the same point every time, update the firmware and re-pair."
+        },
+        "handshake-timeout": {
+            "message": "The handshake stopped before it finished: the device did not answer in time, or the link dropped.",
+            "next": "Check that the device is powered and in range, then connect again."
+        },
+        "verify-timeout": {
+            "message": "Verification timed out: the device never confirmed this session's key.",
+            "next": "Retry verification first; pair again if it keeps timing out."
+        },
+        "decrypt-failed": {
+            "message": "The device and this browser derived different session keys, so encrypted data cannot be decrypted.",
+            "next": "Pair again to replace the pairing stored on this computer."
+        },
+        "key-load-failed": {
+            "message": "The key or identity stored on this computer could not be read.",
+            "next": "Pair again; if that keeps failing, check this browser's storage or the system keychain."
+        },
+        "board-identity-changed": {
+            "message": "The device's security identity or pairing record no longer matches the stored pairing: the device was reset, the firmware was rolled back or replaced, or the pairing predates a firmware upgrade.",
+            "next": "Check the firmware version, then pair again."
+        },
+        "mtu-too-small": {
+            "message": "This host's Bluetooth link negotiated an ATT MTU too small to carry the secure handshake.",
+            "next": "Use a different Bluetooth adapter or another computer; pairing again will not help."
+        }
     },
     "ble": {
         "sendFailed": "Send failed: {{message}}"

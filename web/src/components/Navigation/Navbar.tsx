@@ -19,7 +19,9 @@ import {
     FolderIcon,
 } from "@heroicons/react/24/outline";
 
-import { useBLEContext, ConnectionStatus } from "../../context/BLEContext";
+import { useBLEContext, ConnectionStatus, isFailureStatus } from "../../context/BLEContext";
+import { FAILURE_GUIDANCE } from "../../services/connection/failure";
+import { FailureNotice } from "../shared/FailureNotice";
 import AuthenticationOverlay from "../overlays/AuthenticationOverlay";
 import { authStateManager, AuthState } from "../../services/localSecurity/AuthStateManager";
 import { persistLanguage, type SupportedLanguage } from "../../i18n";
@@ -200,74 +202,68 @@ function LanguageSwitcher({ onSelected }: { onSelected?: () => void }) {
     );
 }
 
-// Persistent banner for states that need user action: key mismatch (VERIFY
-// timeout or DECRYPT_FAILED) and unpaired device
+// Persistent banner for states that need user action. The failure object says
+// *why* the link did not become ready; the status only says which surface
+// shows it. Copy and actions come from the failure's category, so two different
+// branches can no longer share one vague sentence. Every writer of these
+// statuses also publishes a failure (BLEContext's failConnection is the only
+// one), so there is no status-only fallback to drift out of date.
 function ConnectionBanner({ onChangeOverlay }: ConnectionBannerProps) {
     const { t } = useTranslation();
-    const { status, retryVerify, disconnect } = useBLEContext()!;
+    const { status, failure, retryVerify, disconnect } = useBLEContext()!;
 
-    // The handshake failed after the device accepted AUTH. Not a wrong pairing
-    // code: either the link was interrupted, or the stored pairing cannot be
-    // used on this link. Both recover by disconnecting and reconnecting first
-    // — only a second failure is a re-pair.
-    if (status === ConnectionStatus.handshakeFailed) {
-        return (
-            <div className="w-full bg-secondary/20 border-b border-secondary px-5 py-2 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                    <ExclamationTriangleIcon className="h-5 w-5 text-secondary shrink-0" />
-                    <span className="text-text text-sm font-body break-words">
-                        {t('navbar.banner.handshakeFailed')}
-                    </span>
-                </div>
-                <button
-                    onClick={() => void disconnect()}
-                    className="bg-secondary text-white font-medium text-sm px-3 py-1.5 rounded-md hover:bg-secondary/85 transition-colors cursor-pointer shrink-0"
-                >
-                    {t('navbar.disconnect')}
-                </button>
-            </div>
-        );
-    }
+    if (isFailureStatus(status) && failure) {
+        const guidance = FAILURE_GUIDANCE[failure.category];
+        const tone = status === ConnectionStatus.hostMtuTooSmall
+            ? {
+                frame: 'bg-orange/20 border-orange',
+                icon: 'text-orange',
+                action: 'bg-orange text-white hover:bg-orange/85',
+            }
+            : {
+                frame: 'bg-secondary/20 border-secondary',
+                icon: 'text-secondary',
+                action: 'bg-secondary text-white hover:bg-secondary/85',
+            };
 
-    if (status === ConnectionStatus.mismatch) {
         return (
-            <div className="w-full bg-secondary/20 border-b border-secondary px-5 py-2 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                    <ExclamationTriangleIcon className="h-5 w-5 text-secondary shrink-0" />
-                    <span className="text-text text-sm font-body break-words">
-                        {t('navbar.banner.keyMismatch')}
-                    </span>
+            <div className={`w-full ${tone.frame} border-b px-5 py-2 flex flex-wrap items-center justify-between gap-2`}>
+                <div className="flex items-start gap-2 min-w-0">
+                    <ExclamationTriangleIcon className={`h-5 w-5 shrink-0 mt-0.5 ${tone.icon}`} />
+                    <div className="min-w-0">
+                        <FailureNotice failure={failure} />
+                    </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                    <button
-                        onClick={retryVerify}
-                        className="text-text font-medium text-sm px-3 py-1.5 rounded-md border border-ash hover:bg-ash/60 transition-colors cursor-pointer"
-                    >
-                        <ArrowPathIcon className="h-4 w-4 mr-1.5 inline" />
-                        {t('navbar.banner.retryVerify')}
-                    </button>
-                    <button
-                        onClick={() => onChangeOverlay("pair")}
-                        className="bg-secondary text-white font-medium text-sm px-3 py-1.5 rounded-md hover:bg-secondary/85 transition-colors cursor-pointer"
-                    >
-                        <LinkIcon className="h-4 w-4 mr-1.5 inline" />
-                        {t('navbar.banner.repair')}
-                    </button>
-                </div>
-            </div>
-        );
-    }
-
-    // This host's link cannot carry the suite-2 handshake. Re-pairing does not
-    // help, so the banner has no action: it tells the user to change host or
-    // adapter instead of blaming the device's pairing.
-    if (status === ConnectionStatus.hostMtuTooSmall) {
-        return (
-            <div className="w-full bg-orange/20 border-b border-orange px-5 py-2 flex items-center gap-2">
-                <ExclamationTriangleIcon className="h-5 w-5 text-orange shrink-0" />
-                <span className="text-text text-sm font-body break-words">
-                    {t('navbar.banner.hostMtuTooSmall')}
-                </span>
+                {(guidance.retryVerify || guidance.repair || guidance.reconnect) && (
+                    <div className="flex items-center gap-2 shrink-0">
+                        {guidance.retryVerify && (
+                            <button
+                                onClick={retryVerify}
+                                className="text-text font-medium text-sm px-3 py-1.5 rounded-md border border-ash hover:bg-ash/60 transition-colors cursor-pointer"
+                            >
+                                <ArrowPathIcon className="h-4 w-4 mr-1.5 inline" />
+                                {t('navbar.banner.retryVerify')}
+                            </button>
+                        )}
+                        {guidance.repair && (
+                            <button
+                                onClick={() => onChangeOverlay("pair")}
+                                className={`${tone.action} font-medium text-sm px-3 py-1.5 rounded-md transition-colors cursor-pointer`}
+                            >
+                                <LinkIcon className="h-4 w-4 mr-1.5 inline" />
+                                {t('navbar.banner.repair')}
+                            </button>
+                        )}
+                        {guidance.reconnect && (
+                            <button
+                                onClick={() => void disconnect()}
+                                className={`${tone.action} font-medium text-sm px-3 py-1.5 rounded-md transition-colors cursor-pointer`}
+                            >
+                                {t('navbar.banner.reconnect')}
+                            </button>
+                        )}
+                    </div>
+                )}
             </div>
         );
     }
@@ -279,29 +275,6 @@ function ConnectionBanner({ onChangeOverlay }: ConnectionBannerProps) {
                     <ExclamationTriangleIcon className="h-5 w-5 text-secondary shrink-0" />
                     <span className="text-text text-sm font-body break-words">
                         {t('navbar.banner.downgrade')}
-                    </span>
-                </div>
-                <button
-                    onClick={() => onChangeOverlay("pair")}
-                    className="bg-secondary text-white font-medium text-sm px-3 py-1.5 rounded-md hover:bg-secondary/85 transition-colors cursor-pointer shrink-0"
-                >
-                    <LinkIcon className="h-4 w-4 mr-1.5 inline" />
-                    {t('navbar.banner.repair')}
-                </button>
-            </div>
-        );
-    }
-
-    // Firmware >= 0.14.0 registers transmitters under SHA-256 labels. A
-    // pairing saved before that upgrade is no longer recognized; this is a
-    // migration prompt, not a device that was never paired.
-    if (status === ConnectionStatus.legacyPairing) {
-        return (
-            <div className="w-full bg-secondary/20 border-b border-secondary px-5 py-2 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                    <ExclamationTriangleIcon className="h-5 w-5 text-secondary shrink-0" />
-                    <span className="text-text text-sm font-body break-words">
-                        {t('navbar.banner.legacyPairing')}
                     </span>
                 </div>
                 <button

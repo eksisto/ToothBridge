@@ -59,6 +59,17 @@ import {
     SEMAPHORE_CHARACTERISTIC_UUID,
 } from "../services/transport";
 import type { Transport, DiscoveredDevice } from "../services/transport";
+import {
+    connectionFailure,
+    formatFailure,
+    reportedFailure,
+} from "../services/connection/failure";
+import type {
+    ConnectionFailure,
+    FailureDetail,
+    FailureStep,
+    ReportedFailureStep,
+} from "../services/connection/failure";
 import { toBinary, fromBinary } from "@bufbuild/protobuf";
 import { getErrorMessage } from "../lib/utils";
 import { truncateUtf8, truncateFileName } from "../lib/utf8";
@@ -101,6 +112,21 @@ export const ConnectionStatus = {
     handshakeFailed: 10, // suite-2/v2 handshake did not complete (link drop, stale fragments); reconnect, not re-pair
 } as const;
 export type ConnectionStatus = typeof ConnectionStatus[keyof typeof ConnectionStatus];
+
+// Statuses that carry a `failure`. Only failConnection() writes them, so the
+// status and its attribution cannot drift apart.
+const FAILURE_STATUSES = [
+    ConnectionStatus.mismatch,
+    ConnectionStatus.handshakeFailed,
+    ConnectionStatus.hostMtuTooSmall,
+    ConnectionStatus.legacyPairing,
+] as const;
+type FailureStatus = typeof FAILURE_STATUSES[number];
+
+/** True when the UI renders this status from `failure` instead of a fixed text. */
+export function isFailureStatus(status: ConnectionStatus): boolean {
+    return (FAILURE_STATUSES as readonly ConnectionStatus[]).includes(status);
+}
 
 // How long to wait for a PONG after sending a VERIFY packet before
 // declaring a key mismatch
@@ -178,6 +204,9 @@ export interface BLEContextValue {
     server: Transport | null;
     pktCharacteristic: ClipboardDevice | null;
     status: ConnectionStatus;
+    // Why the last connection attempt failed, when `status` is one of
+    // mismatch / handshakeFailed / hostMtuTooSmall. Null on a fresh link.
+    failure: ConnectionFailure | null;
     // ResponsePacket.caps from CHALLENGE; 0 means v1 firmware. Bit flags live
     // in services/packetService/handshake.ts (CAPS).
     caps: number;
@@ -221,6 +250,9 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
     // BLE Connection Variables
     const [status, setStatus] = useState<ConnectionStatus>(ConnectionStatus.disconnected); // 0 = disconnected, 1 = connected & paired, 2 = connected & not paired
+    // Two-level attribution of the last failed connection: `category` drives
+    // the UI copy and its actions, `step` names the branch that failed.
+    const [failure, setFailure] = useState<ConnectionFailure | null>(null);
     const [device, setDevice] = useState<ClipboardDevice | null>(null);
     const [scanChoices, setScanChoices] = useState<DiscoveredDevice[] | null>(null);
     const [transport, setTransport] = useState<Transport | null>(null);
@@ -240,6 +272,15 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // Send-failure toast is shown at most once per connection
     const sendErrorShownRef = useRef(false);
     const [lastSendError, setLastSendError] = useState<string | null>(null);
+
+    /**
+     * Log a failed step without touching the link state. Used by branches that
+     * are not a connection failure (a wrong pairing code keeps the link up) and
+     * by a fatal branch that fires after teardown, where the UI already moved on.
+     */
+    const logFailure = useCallback((step: FailureStep, detail?: FailureDetail): void => {
+        console.error(formatFailure(connectionFailure(step, detail)));
+    }, []);
 
     const transportRef = useRef<Transport | null>(null);
     // Two connect clicks in the same tick both read `disconnected` from the
@@ -336,13 +377,17 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             const packetData = createUnencryptedPacket(inputString, cryptoSuite);
             await transportRef.current!.write(PACKET_CHARACTERISTIC_UUID, packetData);
         } catch (error) {
-            console.error("Error sending AUTH packet", error);
             // At ATT MTU 23..156 the AUTH packet itself does not fit. Report
             // the link limit instead of leaving the UI on "connected" with no
-            // CHALLENGE ever arriving.
+            // CHALLENGE ever arriving. The helper also writes the pairing label
+            // and the v1 public key, so the step names the plaintext write, not
+            // AUTH. A non-MTU write failure keeps the old behaviour (no status
+            // change) but still leaves a structured line.
             if (isMtuWriteRejection(error)) {
-                resetSession();
-                setStatus(ConnectionStatus.hostMtuTooSmall);
+                const mtu = transportRef.current?.mtu();
+                failMtuTooSmall("handshake.tx.plaintext_mtu_rejected", mtu ? { mtu } : undefined);
+            } else {
+                logFailure("handshake.tx.plaintext_failed", { reason: getErrorMessage(error) });
             }
         }
     };
@@ -754,40 +799,54 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         v3ClientFragmentSizeRef.current = 0;
     };
 
+    // Every fatal link state goes through one writer: log the branch, publish
+    // the attribution, then set the status. A failure status can therefore never
+    // appear without its `failure` object, and the UI needs no fallback copy.
+    // When the link is already gone (sessionLost took over the UI) the branch is
+    // still logged, which keeps the 16/9 table free of unreachable entries.
+    const failConnection = (
+        status: FailureStatus,
+        step: ReportedFailureStep,
+        detail?: FailureDetail,
+    ) => {
+        if (!transportRef.current) {
+            logFailure(step, detail);
+            return;
+        }
+        const next = reportedFailure(step, detail);
+        console.error(formatFailure(next));
+        setFailure(next);
+        setStatus(status);
+    };
+
     // The host, not the device, is the limiting side here: the board also
     // cannot carry a suite-2 signature on such a link, so "re-pair" would be
     // wrong advice. One helper for both directions: the host rejecting a write
     // (local MTU) and the board reporting HANDSHAKE_MTU_TOO_SMALL. Reset both
     // runtimes because either suite may have been in flight.
-    const failMtuTooSmall = (message: string) => {
-        if (!transportRef.current) return;
-        console.error("[mtu]", message);
+    const failMtuTooSmall = (step: ReportedFailureStep, detail?: FailureDetail) => {
+        failConnection(ConnectionStatus.hostMtuTooSmall, step, detail);
         resetV2Runtime();
         resetV3Runtime();
         resetSession();
-        setStatus(ConnectionStatus.hostMtuTooSmall);
     };
 
     // A suite-2 failure is fatal for this connection: the identity handshake
     // is the only authentication on this path, so there is nothing to fall
     // back to. It is NOT a key mismatch: the pairing may still be valid and a
     // plain reconnect is the right recovery, so keep the two states apart.
-    const failV3 = (message: string) => {
-        if (!transportRef.current) return;
-        console.error("[v3]", message);
+    const failV3 = (step: ReportedFailureStep, detail?: FailureDetail) => {
+        failConnection(ConnectionStatus.handshakeFailed, step, detail);
         resetV3Runtime();
         resetSession();
-        setStatus(ConnectionStatus.handshakeFailed);
     };
 
     // A v2 failure is fatal for this connection: do not fall back to v1,
     // otherwise an active attacker could strip the handshake.
-    const failV2 = (message: string) => {
-        if (!transportRef.current) return;
-        console.error("[v2]", message);
+    const failV2 = (step: ReportedFailureStep, detail?: FailureDetail) => {
+        failConnection(ConnectionStatus.handshakeFailed, step, detail);
         resetV2Runtime();
         resetSession();
-        setStatus(ConnectionStatus.handshakeFailed);
     };
 
     // Send an encrypted VERIFY packet with a fresh nonce and arm the timeout.
@@ -811,7 +870,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             resetV2Runtime();
             resetV3Runtime();
             verifyTranscriptRef.current = null;
-            setStatus(ConnectionStatus.mismatch);
+            failConnection(ConnectionStatus.mismatch, "verify.timeout");
         }, VERIFY_TIMEOUT_MS);
     };
 
@@ -824,8 +883,9 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             await loadKeys(deviceObj.macAddress, salt);
         } catch (error) {
             if (generation !== connectionGenerationRef.current) return;
-            console.error("Failed to load keys for verification", getErrorMessage(error));
-            setStatus(ConnectionStatus.mismatch);
+            failConnection(ConnectionStatus.mismatch, "verify.key_load_failed", {
+                reason: getErrorMessage(error),
+            });
             return;
         }
         if (generation !== connectionGenerationRef.current) return;
@@ -838,6 +898,12 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // VERIFY the board cannot check.
     const retryVerify = () => {
         if (!transportRef.current) return;
+        // A retry invalidates the previous attribution. It also leaves the
+        // banner state at once: the dialog must not keep offering Retry while a
+        // re-AUTH is in flight (that branch waits for the peer before it sends
+        // VERIFY, so status would otherwise stay on `mismatch`).
+        setFailure(null);
+        setStatus(ConnectionStatus.verifying);
         if (verifyNeedsTranscriptRef.current) {
             if (verifyTranscriptRef.current) {
                 sendVerifyPacket(verifyTranscriptRef.current);
@@ -887,9 +953,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             // A stored identity that cannot be loaded used to leave the UI on
             // "verifying" forever: the AUTH was never sent, so no CHALLENGE
             // (and no failure reply) arrived. Fail the link with the cause.
-            console.error("Failed to load the stored identity for AUTH", error);
             if (generation !== connectionGenerationRef.current) return;
-            failV3(`AUTH not sent: ${getErrorMessage(error)}`);
+            failV3("v3.tx.auth.no_stored_identity", { reason: getErrorMessage(error) });
         }
     };
 
@@ -923,13 +988,13 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             await ready;
         } catch (error) {
             if (generation !== connectionGenerationRef.current) return;
-            failV2(`prepare failed: ${getErrorMessage(error)}`);
+            failV2("v2.start.prepare_failed", { reason: getErrorMessage(error) });
             return;
         }
         if (generation !== connectionGenerationRef.current) return;
         v2TimerRef.current = setTimeout(() => {
             if (generation !== connectionGenerationRef.current) return;
-            failV2("KEM_PUB timeout");
+            failV2("v2.rx.kem_pub_timeout");
         }, 5000);
     };
 
@@ -939,7 +1004,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         const salt = v2SaltRef.current;
         const tp = transportRef.current;
         if (!salt || !tp) {
-            failV2("missing salt or transport");
+            failV2("v2.rx.missing_state");
             return;
         }
         const generation = connectionGenerationRef.current;
@@ -959,7 +1024,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             sendVerifyPacket(transcriptHash);
         } catch (error) {
             if (generation !== connectionGenerationRef.current) return;
-            failV2(`KEM_CT/VERIFY failed: ${getErrorMessage(error)}`);
+            failV2("v2.tx.kem_ct.failed", { reason: getErrorMessage(error) });
         }
     };
 
@@ -977,7 +1042,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             }
             const result = handshakeReassembler.push(fragment);
             if (result.status === "error") {
-                failV2(`KEM_PUB fragment rejected: ${result.reason}`);
+                failV2("v2.rx.fragment.rejected", { reason: result.reason });
                 return;
             }
             if (result.status !== "complete") {
@@ -985,12 +1050,15 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             }
             if (result.message.type !== HANDSHAKE_TYPE.KEM_PUB
                 || result.message.data.length !== 1184) {
-                failV2(`unexpected handshake message type=${result.message.type} len=${result.message.data.length}`);
+                failV2("v2.rx.unexpected_message", {
+                    reason: `type=${result.message.type}`,
+                    len: result.message.data.length,
+                });
                 return;
             }
             await completeV2(result.message.data);
         } catch (error) {
-            failV2(`KEM_PUB decrypt/decode failed: ${getErrorMessage(error)}`);
+            failV2("v2.rx.kem_pub_decrypt_failed", { reason: getErrorMessage(error) });
         }
     };
 
@@ -1051,6 +1119,11 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         if (!boardPackage) return false;
 
         if (!(await commitmentMatches(boardPackage, commitment))) {
+            // Not a connection failure: the pairing dialog shows this inline and
+            // keeps the link up. Log the step so the log names the branch, and
+            // keep the typed error for the caller's localized message. Writing
+            // it into the context would overwrite why the link actually failed.
+            logFailure("pair.commitment_mismatch");
             throw new PairingCodeMismatchError();
         }
 
@@ -1079,7 +1152,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     ): Promise<void> => {
         const tp = transportRef.current;
         if (!tp) {
-            failV3("missing transport");
+            failV3("v3.start.no_transport");
             return;
         }
         clearVerifyTimer();
@@ -1097,10 +1170,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         const mtu = tp.mtu();
         const fragmentBytes = v3HandshakeFragmentBytes(mtu);
         if (fragmentBytes < V3_MIN_FRAGMENT_BYTES) {
-            failMtuTooSmall(
-                `host ATT MTU ${mtu ?? "unknown"} allows ${fragmentBytes} B per fragment; `
-                + `suite 2 needs at least ${V3_MIN_FRAGMENT_BYTES} B`
-            );
+            failMtuTooSmall("v3.start.mtu_too_small", {
+                ...(mtu ? { mtu } : {}),
+                len: fragmentBytes,
+            });
             return;
         }
         v3ClientFragmentSizeRef.current = fragmentBytes;
@@ -1116,12 +1189,12 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             currentBoardPackage = await readBoardIdentityPackage(tp);
         } catch (error) {
             if (generation !== connectionGenerationRef.current) return;
-            failV3(`board identity read failed: ${getErrorMessage(error)}`);
+            failV3("v3.rx.board_identity.read_failed", { reason: getErrorMessage(error) });
             return;
         }
         if (generation !== connectionGenerationRef.current) return;
         if (!currentBoardPackage) {
-            failV3("device does not expose its identity package");
+            failV3("v3.rx.board_identity.missing");
             return;
         }
         v3BoardPackageRef.current = currentBoardPackage;
@@ -1137,9 +1210,13 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         } catch (error) {
             if (generation !== connectionGenerationRef.current) return;
             if (isMtuWriteRejection(error)) {
-                failMtuTooSmall(`CLIENT_IDENTITY write rejected by the host's ATT MTU: ${getErrorMessage(error)}`);
+                const mtu = tp.mtu();
+                failMtuTooSmall("v3.tx.client_identity.mtu_rejected", {
+                    ...(mtu ? { mtu } : {}),
+                    reason: getErrorMessage(error),
+                });
             } else {
-                failV3(`CLIENT_IDENTITY failed: ${getErrorMessage(error)}`);
+                failV3("v3.tx.client_identity.failed", { reason: getErrorMessage(error) });
             }
             return;
         }
@@ -1149,7 +1226,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         if (generation !== connectionGenerationRef.current) return;
         v3TimerRef.current = setTimeout(() => {
             if (generation !== connectionGenerationRef.current) return;
-            failV3("KEM_PUB/BOARD_SIG timeout");
+            failV3("v3.rx.board_message_timeout");
         }, boardMessageTimeoutMs);
     };
 
@@ -1159,14 +1236,14 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         const boardSig = v3BoardSigRef.current;
         const tp = transportRef.current;
         if (!salt || !kemPub || !boardSig || !tp) {
-            failV3("missing suite-2 handshake state");
+            failV3("v3.complete.state_missing");
             return;
         }
         const generation = connectionGenerationRef.current;
         try {
             const boardPackage = v3BoardPackageRef.current;
             if (!boardPackage) {
-                failV3("board identity package not read");
+                failV3("v3.complete.board_identity_missing");
                 return;
             }
             const { kemCt, clientSig, transcriptHash } = await finishV3Handshake(
@@ -1197,14 +1274,17 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                 // The board was re-keyed (NVS cleared): the pinned identity
                 // cannot verify anything anymore. That is a re-pair, not a
                 // signature failure, and the legacyPairing banner says so.
-                console.warn("[v3] board identity changed since pairing; re-pair required");
+                failConnection(ConnectionStatus.legacyPairing, "v3.complete.board_identity_changed");
                 resetV3Runtime();
                 resetSession();
-                setStatus(ConnectionStatus.legacyPairing);
             } else if (isMtuWriteRejection(error)) {
-                failMtuTooSmall(`KEM_CT/CLIENT_SIG write rejected by the host's ATT MTU: ${getErrorMessage(error)}`);
+                const mtu = tp.mtu();
+                failMtuTooSmall("v3.tx.kem_ct_client_sig.mtu_rejected", {
+                    ...(mtu ? { mtu } : {}),
+                    reason: getErrorMessage(error),
+                });
             } else {
-                failV3(`KEM_CT/CLIENT_SIG failed: ${getErrorMessage(error)}`);
+                failV3("v3.tx.kem_ct_client_sig.failed", { reason: getErrorMessage(error) });
             }
         }
     };
@@ -1221,16 +1301,15 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                 // the 32-fragment cap, so waiting for the 20 s timeout would
                 // only turn a host limitation into a bogus key mismatch.
                 if (v3KemPubFragmentSizeRef.current < V3_MIN_FRAGMENT_BYTES) {
-                    failMtuTooSmall(
-                        `device can only send ${v3KemPubFragmentSizeRef.current} B fragments; `
-                        + `suite 2 needs at least ${V3_MIN_FRAGMENT_BYTES} B`
-                    );
+                    failMtuTooSmall("v3.rx.board_fragment_too_small", {
+                        len: v3KemPubFragmentSizeRef.current,
+                    });
                     return;
                 }
             }
             const result = handshakeReassembler.push(fragment);
             if (result.status === "error") {
-                failV3(`handshake fragment rejected: ${result.reason}`);
+                failV3("v3.rx.fragment.rejected", { reason: result.reason });
                 return;
             }
             if (result.status !== "complete") return;
@@ -1238,7 +1317,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             const message = result.message;
             if (message.type === V3_HANDSHAKE_TYPE.KEM_PUB) {
                 if (message.data.length !== V3_PROTOCOL.kemPublicKeyBytes) {
-                    failV3(`KEM_PUB length ${message.data.length}`);
+                    failV3("v3.rx.kem_pub.bad_length", { len: message.data.length });
                     return;
                 }
                 v3KemPubRef.current = message.data;
@@ -1247,16 +1326,16 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             }
             if (message.type === V3_HANDSHAKE_TYPE.BOARD_SIG) {
                 if (message.data.length !== V3_PROTOCOL.signatureBytes) {
-                    failV3(`BOARD_SIG length ${message.data.length}`);
+                    failV3("v3.rx.board_sig.bad_length", { len: message.data.length });
                     return;
                 }
                 v3BoardSigRef.current = message.data;
                 await completeV3();
                 return;
             }
-            failV3(`unexpected suite-2 message type=${message.type}`);
+            failV3("v3.rx.unexpected_message", { reason: `type=${message.type}` });
         } catch (error) {
-            failV3(`suite-2 response decode failed: ${getErrorMessage(error)}`);
+            failV3("v3.rx.decode_failed", { reason: getErrorMessage(error) });
         }
     };
 
@@ -1344,7 +1423,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                         default: {
                             const exhaustive: never = action;
                             console.error("[handshake] unhandled action", exhaustive);
-                            failV3("unhandled handshake action");
+                            failV3("v3.rx.unhandled_action", { reason: "no handler for chooseHandshake action" });
                         }
                     }
                 }
@@ -1402,7 +1481,14 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     }
                     if (identityScheme === "pqc-mldsa65") {
                         console.warn("[v3] device no longer recognizes this ML-DSA identity");
-                        setStatus(ConnectionStatus.legacyPairing);
+                        // A stored suite-2 identity the board does not know: the
+                        // pairing is stale, not the link. Attributed so the
+                        // banner describes this branch instead of whatever
+                        // failure the dialog opened from.
+                        failConnection(
+                            ConnectionStatus.legacyPairing,
+                            "v3.rx.peer_unknown.identity_unrecognized",
+                        );
                     } else if (hasCapability(knownCapsRef.current, CAPS.PQC_IDENTITY)
                         && !supportsPqcIdentity(responsePacket.caps)) {
                         // The device used to offer suite 2 but now cannot even
@@ -1412,8 +1498,15 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                         setStatus(ConnectionStatus.downgrade);
                     } else if (classifyPairingLabel(labelScheme, responsePacket.caps) === "legacy") {
                         console.warn("[label] saved pairing predates the SHA-256 label migration");
-                        setStatus(ConnectionStatus.legacyPairing);
+                        failConnection(
+                            ConnectionStatus.legacyPairing,
+                            "v3.rx.peer_unknown.legacy_label",
+                        );
                     } else {
+                        // Not a connection failure: the device simply does not
+                        // know this transmitter yet. Drop a stale attribution
+                        // left by an earlier attempt on this link.
+                        setFailure(null);
                         setStatus(ConnectionStatus.connected);
                     }
                 }
@@ -1456,6 +1549,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                             : PAIRING_LABEL_LEGACY;
                         void saveBase64(deviceObj.macAddress, "LabelScheme", labelScheme)
                             .catch((error) => console.warn("[label] failed to record scheme", error));
+                        setFailure(null);
                         setStatus(ConnectionStatus.ready);
                     }
                 }
@@ -1469,7 +1563,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                         resetSession();
                         setStatus(ConnectionStatus.downgrade);
                     } else if (v2IntentRef.current) {
-                        failV2("device rejected cryptoSuite=1");
+                        failV2("v2.rx.unsupported_suite", { caps: capsRef.current });
                     } else {
                         setStatus(ConnectionStatus.unsupported);
                     }
@@ -1482,21 +1576,20 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     // detail = u16le ATT MTU + u8 max fragments.
                     const detail = responsePacket.handshakeData;
                     const boardMtu = detail.length >= 2 ? detail[0] | (detail[1] << 8) : 0;
-                    failMtuTooSmall(
-                        "device cannot carry the handshake on this link"
-                        + (boardMtu ? ` (board reports ATT MTU ${boardMtu})` : "")
-                    );
+                    failMtuTooSmall("v3.rx.board_report_mtu_too_small", {
+                        ...(boardMtu ? { mtu: boardMtu } : {}),
+                        reason: "device reported HANDSHAKE_MTU_TOO_SMALL",
+                    });
                 }
 
                 else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.DECRYPT_FAILED) {
-                    console.error("Device reports decryption failure (key mismatch)");
                     if (v3StateRef.current !== "idle") {
-                        failV3("device reported DECRYPT_FAILED during the suite-2 handshake");
+                        failV3("v3.rx.decrypt_failed");
                     } else if (v2StateRef.current !== "idle") {
-                        failV2("device reported DECRYPT_FAILED during the v2 handshake");
+                        failV2("v2.rx.decrypt_failed");
                     } else {
                         clearVerifyTimer();
-                        setStatus(ConnectionStatus.mismatch);
+                        failConnection(ConnectionStatus.mismatch, "verify.decrypt_failed");
                     }
                 }
 
@@ -1635,6 +1728,9 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         // previous one can no longer write into this session.
         connectionGenerationRef.current++;
         transportRef.current = tp;
+        // A new link starts without an attribution: the previous failure
+        // described a session that no longer exists.
+        setFailure(null);
 
         // Shared by the transport's unexpected-disconnect event and the
         // explicit disconnect() action. The transport check keeps a late
@@ -1656,6 +1752,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             fileXferIdRef.current = 0;
             setFileCaps(null);
             sendErrorShownRef.current = false; // Re-arm the send-failure toast
+            setFailure(null);
             setStatus(ConnectionStatus.disconnected);
             setDevice(null); // Clear the device object, not doing this causes inconsistent connections when trying to reconnect
             setTransport(null);
@@ -1818,6 +1915,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             setStatus(ConnectionStatus.disconnected);
             setDevice(null);
             setScanChoices(null);
+            setFailure(null);
             return;
         }
         try {
@@ -1831,6 +1929,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             // and the scanning state must still be cleared.
             if (transportRef.current === tp) transportRef.current = null;
             setScanChoices(null);
+            setFailure(null);
             setStatus(ConnectionStatus.disconnected);
         }
     }, []);
@@ -1840,6 +1939,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         server: transport,
         pktCharacteristic: device,
         status,
+        failure,
         caps,
         connectToDevice,
         disconnect,
@@ -1860,7 +1960,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         scanChoices,
         selectDevice,
         cancelDeviceSelection,
-    }), [device, transport, status, caps, forgetKnownCaps, pairPqcDevice, connectToDevice, disconnect, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, fileTransferActive, scanChoices]);
+    }), [device, transport, status, failure, caps, forgetKnownCaps, pairPqcDevice, connectToDevice, disconnect, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, fileTransferActive, scanChoices]);
 
     return (
         <BLEContext.Provider value={contextValue}>

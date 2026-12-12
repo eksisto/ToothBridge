@@ -4,7 +4,8 @@ import { useTranslation } from 'react-i18next';
 import { ECDHContext } from '../../context/ECDHContext';
 import { Button, Typography, Spinner } from "@material-tailwind/react";
 import { KeyIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
-import { BLEContext, ConnectionStatus } from '../../context/BLEContext';
+import { BLEContext, ConnectionStatus, isFailureStatus } from '../../context/BLEContext';
+import { FailureNotice } from '../shared/FailureNotice';
 import { getErrorMessage } from '../../lib/utils';
 import { V2_PROTOCOL, PairingCodeMismatchError } from '../../services/packetService/v2';
 
@@ -18,7 +19,7 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
     const [keyInput, setkeyInput] = useState("");
     const [error, setError] = useState<string | null>(null);
     const [capsLockEnabled, setCapsLockEnabled] = useState(false);
-    const { device, pktCharacteristic, status, sendUnencrypted, forgetKnownCaps, pairPqcDevice } = useContext(BLEContext)!;
+    const { device, pktCharacteristic, status, failure, sendUnencrypted, forgetKnownCaps, pairPqcDevice } = useContext(BLEContext)!;
     const keyRef = useRef<HTMLInputElement | null>(null);
     // Set once this overlay has sent an AUTH packet; distinguishes a fresh
     // PEER_UNKNOWN reply (device not in pairing mode) from the initial
@@ -112,6 +113,16 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
         }
     }, [status]);
 
+    // The dialog covers the navbar, so it repeats the failure the banner shows:
+    // category copy plus the branch id, so a screenshot is enough to locate the
+    // failing call site. Pairing-code mismatches stay in `error` above, because
+    // they never fail the link.
+    const failureStatus = isFailureStatus(status) && failure !== null;
+
+    // A rejected pairing and a failed link can be true at once (the dialog was
+    // opened from a failure banner). Show one alert: the failure explains more.
+    const showDeviceRejected = deviceRejected && !failureStatus;
+
     // Focus the input field when the overlay is shown
     useEffect(() => {
         keyRef.current?.focus();
@@ -156,25 +167,19 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
                     {t('ecdh.keyHint')}
                 </Typography>
 
-                {status === ConnectionStatus.mismatch && (
+                {failureStatus && failure && (
                     <div className="w-full bg-secondary/20 border border-secondary rounded-md p-3 mb-2 flex items-start gap-2" role="alert">
                         <ExclamationTriangleIcon className="h-6 w-6 text-secondary shrink-0" />
-                        <Typography variant="h6" className="text-secondary text-sm normal-case font-medium text-left">
-                            {t('ecdh.keyMismatch')}
-                        </Typography>
+                        <div className="min-w-0">
+                            <FailureNotice
+                                failure={failure}
+                                messageClassName="text-secondary font-medium"
+                            />
+                        </div>
                     </div>
                 )}
 
-                {status === ConnectionStatus.handshakeFailed && (
-                    <div className="w-full bg-secondary/20 border border-secondary rounded-md p-3 mb-2 flex items-start gap-2" role="alert">
-                        <ExclamationTriangleIcon className="h-6 w-6 text-secondary shrink-0" />
-                        <Typography variant="h6" className="text-secondary text-sm normal-case font-medium text-left">
-                            {t('ecdh.handshakeFailed')}
-                        </Typography>
-                    </div>
-                )}
-
-                {deviceRejected && (
+                {showDeviceRejected && (
                     <div className="w-full bg-orange/20 border border-orange rounded-md p-3 mb-2 flex items-start gap-2" role="alert">
                         <ExclamationTriangleIcon className="h-6 w-6 text-orange shrink-0" />
                         <Typography variant="h6" className="text-orange text-sm normal-case font-medium text-left">
