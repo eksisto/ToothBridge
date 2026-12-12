@@ -439,7 +439,13 @@ function ConnectionButton({ onConnect }: ConnectionButtonProps) {
         }
         setProgress(0);
 
-        if (!longPressTriggered.current) {
+        // One-shot flag: a long press that ended with the device gone (rename
+        // then esp_restart) left it set, and the next mouseup was swallowed
+        // even though mousedown could no longer reach handleStart() without a
+        // device. Clear it on every end so the button cannot stay dead.
+        const wasLongPress = longPressTriggered.current;
+        longPressTriggered.current = false;
+        if (!wasLongPress) {
             clickFn?.();
         }
     };
