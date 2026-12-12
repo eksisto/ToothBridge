@@ -143,6 +143,8 @@ tools/test_storage.sh                      # 主机侧交叉验证
 
 `configure_log_levels()` 必须在 `initArduino()` 之后调用——Arduino 初始化会把日志级别重置（`main.cpp` 有注释说明）。发布固件前切到 `LOG_BUILD_PROD`。
 
+新增日志放在状态迁移与消息完成点，不要放进分片收发循环。BLE 空口有时间预算，DEBUG 构建下每片一行日志会拖慢握手。
+
 ## 按钮交互
 
 BOOT 键（GPIO0）由 `hwUI` 组件自己的 FreeRTOS 任务 `hwUITask` 每 10 ms 轮询一次状态机。任务在 `hwUIBegin()` 里创建，回调在 `main.cpp` 注册：
