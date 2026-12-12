@@ -27,7 +27,6 @@ export default function DevicePickerOverlay() {
                             className="text-left px-4 py-3 rounded-md border border-secondary/40 hover:border-primary transition-colors cursor-pointer"
                         >
                             <Typography variant="paragraph" className="text-text">{d.name ?? t('devicePicker.defaultName')}</Typography>
-                            {d.mac && <Typography variant="small" className="opacity-60">{d.mac}</Typography>}
                         </button>
                     ))}
                 </div>

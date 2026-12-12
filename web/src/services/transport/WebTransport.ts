@@ -60,7 +60,7 @@ export class WebTransport implements Transport {
             filters: [{ services: [serviceUUID] }],
         }) as ClipboardDevice;
         this.device = device; // connect(id) reuses it instead of reopening the picker
-        return [{ id: device.id, name: device.name ?? null, mac: null }];
+        return [{ id: device.id, name: device.name ?? null }];
     }
 
     async connect(id: DeviceId): Promise<ConnectedDevice> {

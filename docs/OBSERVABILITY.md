@@ -37,6 +37,23 @@ grep "device=<id>" .debug/latest.log
 
 Rust 的 `connect device=<id>` 与前端的 `connect started device=<id>` 用同一个值。失败尝试也会消耗一个编号，所以日志里 `s<n>` 缺号本身表示有一次失败的连接。
 
+### 设备标识与 MAC
+
+`device=<id>` 是 btleplug 的设备标识，不是 MAC。Linux 上它是 BlueZ 的 object path（形如 `{"object_path":"/org/bluez/hci0/dev_..."}`），Windows 上是数字。两端只把它当作关联键，格式不保证稳定，所以按设备过滤时用从日志里复制的完整值：
+
+```bash
+# 用从日志复制的完整 device= 值，不要自己拼 MAC
+grep -F 'device={"object_path":"/org/bluez/hci0/dev_' .debug/latest.log
+```
+
+连接成功并读完 MAC 特征之后，Rust 在 `connected to ...` 行加 `mac=<mac>`，那才是 GATT 读到的设备地址：
+
+```text
+[ble s3] [info] connected to {"object_path":"..."} mac=<mac> (target ATT MTU 517, ...)
+```
+
+`<mac>` 是 MAC 特征的 6 个字节按小写十六进制拼接，没有分隔符，和前端 `ConnectedDevice.macAddress` 是同一个值。旧日志没有 `mac=`，按 `device=` 关联的写法不变。
+
 固件不分配编号。AUTH 包带着 `DataPacket.clientSessionId`（见 [PROTOCOL.md](PROTOCOL.md)），固件把它写进本连接后续第一方日志行的 `s=`。规则如下：
 
 - 连接建立到 AUTH 之间是 `s=-`。客户端没提供也是 `s=-`。
@@ -92,7 +109,7 @@ Rust 的 `connect device=<id>` 与前端的 `connect started device=<id>` 用同
 
 `len`、`index`、`count`、`mtu`、`caps`、`label`、`reason`、`step`、`device`、`active_listeners`、`expected_session`、`actual_session`
 
-`label` 只放配对标签这类公开值，`reason` 会被折叠空白并截断到 120 字符，`device` 是设备标识（Linux 上是 BLE MAC）。这些值会出现在一份常常被贴进工单或对话的文件里，贴出去之前自己判断一下。
+`label` 只放配对标签这类公开值，`reason` 会被折叠空白并截断到 120 字符，`device` 是 btleplug 的设备标识（Linux 上是 BlueZ object path，不是 MAC；GATT 读到的地址见上文的 `mac=`）。这些值会出现在一份常常被贴进工单或对话的文件里，贴出去之前自己判断一下。
 
 ## 运行时不变量
 

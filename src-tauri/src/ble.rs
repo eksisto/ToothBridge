@@ -33,7 +33,6 @@ const TARGET_MTU: u16 = 517;
 pub struct DiscoveredDevice {
     pub id: String,
     pub name: Option<String>,
-    pub mac: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -188,8 +187,11 @@ pub async fn cleanup_stale_sessions() {
 }
 
 fn peripheral_id_string(p: &Peripheral) -> String {
-    // PeripheralId serializes as a bare string/number on both Linux (MAC) and
-    // Windows (u64); the frontend treats it as opaque
+    // PeripheralId is opaque, not a MAC: on Linux btleplug serializes the BlueZ
+    // object path (`{"object_path":"/org/bluez/hci0/dev_..."}`), on Windows a
+    // u64. The frontend only passes it back to name a device, and both sides
+    // must print the same value so a failed connect can be matched in the log.
+    // The GATT MAC is logged separately as `mac=` after connecting.
     serde_json::to_string(&p.id())
         .map(|s| s.trim_matches('"').to_string())
         .unwrap_or_else(|_| format!("{:?}", p.id()))
@@ -240,9 +242,6 @@ pub async fn ble_scan(service_uuid: String, timeout_ms: Option<u64>) -> Result<V
         devices.push(DiscoveredDevice {
             id: peripheral_id_string(&p),
             name: props.local_name,
-            // On Linux the peripheral id *is* the MAC address; elsewhere the
-            // real MAC is read from the GATT characteristic after connecting
-            mac: None,
         });
     }
     logging::info("ble", &format!("scan found {} device(s)", devices.len()));
@@ -307,14 +306,6 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
     // controller's maximum automatically on connect. The effective MTU will
     // be surfaced for the phase-4 throughput measurements once a newer
     // btleplug with mtu() support is available.
-    log(
-        Some(session),
-        "info",
-        &format!(
-            "connected to {device_id} (target ATT MTU {TARGET_MTU}, effective MTU not exposed by btleplug 0.11)"
-        ),
-    );
-
     let mac = match peripheral.read(&characteristics[&MAC_CHARACTERISTIC_UUID]).await {
         Ok(bytes) => bytes
             .iter()
@@ -326,6 +317,17 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
             return Err(format!("reading MAC characteristic failed: {e}"));
         }
     };
+
+    // `device` is opaque (BlueZ object path on Linux); `mac` is the address the
+    // board reports over GATT. Printing both keeps `grep device=...` and the
+    // MAC a reader expects from the board's own logs in one place.
+    log(
+        Some(session),
+        "info",
+        &format!(
+            "connected to {device_id} mac={mac} (target ATT MTU {TARGET_MTU}, effective MTU not exposed by btleplug 0.11)"
+        ),
+    );
 
     let name = peripheral
         .properties()

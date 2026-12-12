@@ -8,13 +8,13 @@ export type DeviceId = string;
 // Removes a notification listener. Idempotent: a second call is a no-op.
 export type Unsubscribe = () => Promise<void>;
 
-// A device as reported by scan(). `mac` is only available on hosts that do not
-// obfuscate it (Tauri); Web Bluetooth requires reading the MAC characteristic
-// after connecting.
+// A device as reported by scan(). There is no MAC here: the browser obfuscates
+// it and the desktop backend only has btleplug's opaque id, so both hosts read
+// the address from the GATT characteristic after connecting. A picker that
+// wants to show it has to connect first.
 export interface DiscoveredDevice {
     id: DeviceId;
     name: string | null;
-    mac: string | null;
 }
 
 // A connected device. macAddress comes from the device's MAC GATT
