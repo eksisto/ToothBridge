@@ -39,6 +39,10 @@ HKDF 会话密钥派生 → AES-256-GCM 解密 → USB HID 键盘/消费控制�
     python3 tools/ble_probe.py --verify-only --handshake-partial
     python3 tools/ble_probe.py --verify-only --test-unsupported-suite
 
+    # 同一进程内连续两次建连,验证固件清理了上一个连接的握手状态:
+    # 连接 → VERIFY/PONG → 断开 → 等待 → 重连 → VERIFY/PONG
+    python3 tools/ble_probe.py --two-connections
+
     # 拒绝路径回归:发一条 合法frag0 → 431B frag1 → 合法frag1 的序列。
     # 固件必须丢弃整条消息,之后真正的握手仍能完成(PROTOCOL.md「不能续传」)。
     # (只在 v2/suite 2 下有效:需要在真实握手序列中插入被拒绝的分片)
@@ -1591,6 +1595,26 @@ async def run(args) -> int:
     return 4
 
 
+async def run_cli(args) -> int:
+    """Run one probe, or two back-to-back probes for --two-connections."""
+    if not args.two_connections:
+        return await run(args)
+
+    for attempt in (1, 2):
+        log(f"=== --two-connections {attempt}/2 ===")
+        # Each attempt is a complete connect → VERIFY/PONG → disconnect cycle.
+        rc = await run(args)
+        if rc != 0:
+            log(f"!! 第 {attempt} 次连接失败(exit {rc})")
+            return rc
+        if attempt == 1:
+            log("=== 第一次连接完成,等待 3 秒让固件清理断连状态 ===")
+            await asyncio.sleep(3)
+
+    log("=== PASS: 两次独立连接都完成 VERIFY/PONG ===")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="ToothBridge 板侧自检探针(详见脚本头部文档)",
@@ -1636,6 +1660,10 @@ def main() -> int:
                     help="强制走 v1 握手(测试旧路径)")
     ap.add_argument("--v2", action="store_true",
                     help="要求 v2 混合握手;固件不声明 v2 时失败")
+    ap.add_argument("--two-connections", action="store_true",
+                    help="同一进程内连两次:连接→VERIFY/PONG→断开→等待→重连→"
+                         "VERIFY/PONG,验证固件清理了上一个连接的状态;隐含 "
+                         "--verify-only")
     ap.add_argument("--re-pair", action="store_true",
                     help="重新配对:丢弃 v1/v2 与 suite-2 身份/设备身份/能力钉扎,需配合 "
                          "--pubkey-file 或 --pubkey")
@@ -1646,14 +1674,23 @@ def main() -> int:
             args.re_pair, args.pubkey_file, args.handshake_fault,
             args.handshake_dummy, args.handshake_partial,
             args.test_data_gate, args.test_unsupported_suite, args.verify_only,
-            args.expect_mtu_too_small, args.v1, args.v2,
+            args.expect_mtu_too_small, args.v1, args.v2, args.two_connections,
     )):
         ap.error("--all-zero-key runs on an unauthenticated connection: it cannot be "
                  "combined with another handshake or data-gate test")
+    if args.two_connections and any((
+            args.handshake_fault, args.handshake_dummy, args.handshake_partial,
+            args.test_data_gate, args.test_unsupported_suite,
+            args.expect_mtu_too_small, args.re_pair, args.selftest,
+    )):
+        ap.error("--two-connections only runs the VERIFY/PONG path twice; it cannot "
+                 "be combined with a one-connection test, --re-pair or --selftest")
+    if args.two_connections:
+        args.verify_only = True
     if args.selftest:
         return transport_selftest()
     try:
-        return asyncio.run(run(args))
+        return asyncio.run(run_cli(args))
     except KeyboardInterrupt:
         return 1
 
