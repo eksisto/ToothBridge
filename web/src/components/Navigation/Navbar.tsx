@@ -140,6 +140,8 @@ function statusBorderClass(status: ConnectionStatus): string {
 
 interface ConnectionBannerProps {
     onChangeOverlay: (overlay: string | null) => void;
+    /** Runs the auth gate and starts a new connection (same path as the navbar button). */
+    onReconnect: () => void;
 }
 
 // Language selector: options show their own native names so users can always
@@ -208,9 +210,9 @@ function LanguageSwitcher({ onSelected }: { onSelected?: () => void }) {
 // branches can no longer share one vague sentence. Every writer of these
 // statuses also publishes a failure (BLEContext's failConnection is the only
 // one), so there is no status-only fallback to drift out of date.
-function ConnectionBanner({ onChangeOverlay }: ConnectionBannerProps) {
+function ConnectionBanner({ onChangeOverlay, onReconnect }: ConnectionBannerProps) {
     const { t } = useTranslation();
-    const { status, failure, retryVerify, disconnect } = useBLEContext()!;
+    const { status, failure, lastFailure, dismissFailure, retryVerify, disconnect } = useBLEContext()!;
 
     if (isFailureStatus(status) && failure) {
         const guidance = FAILURE_GUIDANCE[failure.category];
@@ -264,6 +266,44 @@ function ConnectionBanner({ onChangeOverlay }: ConnectionBannerProps) {
                         )}
                     </div>
                 )}
+            </div>
+        );
+    }
+
+    // A failure that outlived its link. sessionLost() clears `failure`, so a
+    // handshake that fails and then drops would leave nothing but a bare
+    // "disconnected". Only reconnect and dismiss are offered: retrying VERIFY
+    // needs a live transport, and re-pairing starts from a connection too.
+    // This button starts a new link, unlike the live banner's `reconnect`,
+    // which tears the broken one down. That is why it has its own copy key.
+    if (status === ConnectionStatus.disconnected && lastFailure) {
+        return (
+            <div className="w-full bg-secondary/20 border-b border-secondary px-5 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-start gap-2 min-w-0">
+                    <ExclamationTriangleIcon className="h-5 w-5 shrink-0 mt-0.5 text-secondary" />
+                    <div className="min-w-0">
+                        <span className="block text-text text-sm font-body break-words">
+                            {lastFailure.deviceName
+                                ? t('navbar.banner.lastFailureDevice', { device: lastFailure.deviceName })
+                                : t('navbar.banner.lastFailure')}
+                        </span>
+                        <FailureNotice failure={lastFailure} />
+                    </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                    <button
+                        onClick={onReconnect}
+                        className="bg-secondary text-white font-medium text-sm px-3 py-1.5 rounded-md hover:bg-secondary/85 transition-colors cursor-pointer"
+                    >
+                        {t('navbar.banner.connectAgain')}
+                    </button>
+                    <button
+                        onClick={dismissFailure}
+                        className="text-text font-medium text-sm px-3 py-1.5 rounded-md border border-ash hover:bg-ash/60 transition-colors cursor-pointer"
+                    >
+                        {t('navbar.banner.dismiss')}
+                    </button>
+                </div>
             </div>
         );
     }
@@ -601,7 +641,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
     return (
         <>
         <div id="navbar" className="w-full bg-ink text-text border-b border-ash">
-            <ConnectionBanner onChangeOverlay={onChangeOverlay} />
+            <ConnectionBanner onChangeOverlay={onChangeOverlay} onReconnect={requestConnect} />
             <div className="relative flex justify-between h-14 items-stretch px-5">
                 {/* Left: Logo */}
                 <div className="flex items-center gap-2.5 cursor-pointer select-none" onClick={() => setIsOpen(false)}>

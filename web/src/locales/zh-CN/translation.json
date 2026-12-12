@@ -29,8 +29,12 @@
             "downgrade": "该设备此前提供更强的抗量子连接，现在不再提供。可能正被降级，请重新配对或更新固件。",
             "retryVerify": "重试验证",
             "reconnect": "重新连接",
+            "connectAgain": "重新连接",
             "repair": "重新配对",
-            "notRecognized": "设备无法识别当前浏览器，请先配对后再继续。"
+            "notRecognized": "设备无法识别当前浏览器，请先配对后再继续。",
+            "lastFailure": "上次连接失败",
+            "lastFailureDevice": "上次连接 {{device}} 失败",
+            "dismiss": "关闭"
         }
     },
     "bulkSend": {

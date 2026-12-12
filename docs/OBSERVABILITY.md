@@ -110,3 +110,14 @@ Rust 的 `connect device=<id>` 与前端的 `connect started device=<id>` 用同
 - 载荷十六进制：旧格式打印整包，既泄漏明文又拖慢吞吐，已删除。
 
 `[failure]` 行带失败分类与 `step`（见 `web/src/services/connection/failure.ts`），`step` 能唯一对应到代码分支，用它定位，不要靠文案。
+
+## 断链后的失败提示
+
+失败发生时，导航栏先显示失败分类和 `step`。链路随即断开时，`failure` 会被清掉，但同一份归因会保留成「上次连接失败」条：分类文案、`step`、以及失败所在设备的名称。
+
+- 断链状态下只给「重新连接」和「关闭」。重试验证需要活链路，重新配对也要先连上，所以都不出现。
+- 新的一次连接开始时清掉，避免把上一台设备的失败带到新设备。
+- 链路进入 `ready` 后清掉。用户点「关闭」也清掉。
+- 主动断开且之前没有失败时不显示。
+
+`[failure]` 行仍在失败发生处只写一次，保留和清除不再写日志。判断界面为什么显示「上次连接失败」，看 `.debug/latest.log` 里最后一条 `[failure]` 与之后的 `link lost`。规则实现在 `web/src/services/connection/lastFailure.ts`。

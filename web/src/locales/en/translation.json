@@ -29,8 +29,12 @@
             "downgrade": "This device previously offered a stronger quantum-resistant connection but no longer does. Re-pair or update its firmware.",
             "retryVerify": "Retry verification",
             "reconnect": "Reconnect",
+            "connectAgain": "Reconnect",
             "repair": "Re-pair",
-            "notRecognized": "This device doesn't recognize this browser. Pair the device to continue."
+            "notRecognized": "This device doesn't recognize this browser. Pair the device to continue.",
+            "lastFailure": "The last connection failed",
+            "lastFailureDevice": "The last connection to {{device}} failed",
+            "dismiss": "Dismiss"
         }
     },
     "bulkSend": {

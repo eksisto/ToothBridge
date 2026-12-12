@@ -5,6 +5,7 @@ import {
     useRef,
     useMemo,
     useCallback,
+    useEffect,
 } from "react";
 import type { RefObject, ReactNode } from "react";
 import i18n from "../i18n";
@@ -70,6 +71,8 @@ import type {
     FailureStep,
     ReportedFailureStep,
 } from "../services/connection/failure";
+import { lastFailureOf } from "../services/connection/lastFailure";
+import type { LastFailure } from "../services/connection/lastFailure";
 import { toBinary, fromBinary } from "@bufbuild/protobuf";
 import { getErrorMessage } from "../lib/utils";
 import { diag, setDiagnosticSession } from "../lib/diagnostics";
@@ -211,6 +214,11 @@ export interface BLEContextValue {
     // Why the last connection attempt failed, when `status` is one of
     // mismatch / handshakeFailed / hostMtuTooSmall. Null on a fresh link.
     failure: ConnectionFailure | null;
+    // The last failed connection, kept after the link that produced it is gone
+    // (sessionLost clears `failure`). Cleared when a connection starts, when a
+    // link reaches ready, or when the user dismisses it.
+    lastFailure: LastFailure | null;
+    dismissFailure: () => void;
     // ResponsePacket.caps from CHALLENGE; 0 means v1 firmware. Bit flags live
     // in services/packetService/handshake.ts (CAPS).
     caps: number;
@@ -257,6 +265,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // Two-level attribution of the last failed connection: `category` drives
     // the UI copy and its actions, `step` names the branch that failed.
     const [failure, setFailure] = useState<ConnectionFailure | null>(null);
+    const [lastFailure, setLastFailure] = useState<LastFailure | null>(null);
     const [device, setDevice] = useState<ClipboardDevice | null>(null);
     const [scanChoices, setScanChoices] = useState<DiscoveredDevice[] | null>(null);
     const [transport, setTransport] = useState<Transport | null>(null);
@@ -292,6 +301,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // (docs/OBSERVABILITY.md). It is a log correlation id: no protocol branch
     // may read it. Lives as long as the link and is cleared with it.
     const sessionIdRef = useRef<number | null>(null);
+    // Name of the device that most recently connected. Deliberately NOT cleared
+    // on teardown: the "last failure" banner renders after `device` is gone and
+    // has to say which device failed.
+    const failureDeviceNameRef = useRef<string | null>(null);
     // Two connect clicks in the same tick both read `disconnected` from the
     // render that created them; without this the second opened a second
     // transport and stacked a second set of listeners.
@@ -821,11 +834,16 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     ) => {
         if (!transportRef.current) {
             logFailure(step, detail);
+            // The link is already gone, but the branch still names the last
+            // thing that happened. Record it like the live path below, so the
+            // banner can explain a failure whose teardown raced the report.
+            setLastFailure(lastFailureOf(reportedFailure(step, detail), failureDeviceNameRef.current));
             return;
         }
         const next = reportedFailure(step, detail);
         diag("error", "ble", formatFailure(next));
         setFailure(next);
+        setLastFailure(lastFailureOf(next, failureDeviceNameRef.current));
         setStatus(status);
     };
 
@@ -929,6 +947,16 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
     // Stable identity: SendErrorToast's auto-dismiss timer depends on this
     const dismissSendError = useCallback(() => setLastSendError(null), []);
+    // The user closed the "last connection failed" banner. No other writer may
+    // clear it: a failure that is still being explained must stay readable.
+    const dismissFailure = useCallback(() => setLastFailure(null), []);
+
+    // A link that reached `ready` has nothing left to report. Clearing on the
+    // state change rather than at each ready writer means a future writer
+    // cannot forget it.
+    useEffect(() => {
+        if (status === ConnectionStatus.ready) setLastFailure(null);
+    }, [status]);
 
     // Try to load the self public key from storage and send it unencrypted.
     // A stored ML-DSA identity selects suite 2; otherwise cryptoSuite=1 asks
@@ -1744,8 +1772,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         sessionIdRef.current = null;
         transportRef.current = tp;
         // A new link starts without an attribution: the previous failure
-        // described a session that no longer exists.
+        // described a session that no longer exists, and it may belong to a
+        // different device. The board gets the id in AUTH (see sendUnencrypted).
         setFailure(null);
+        setLastFailure(null);
 
         // Shared by the transport's unexpected-disconnect event and the
         // explicit disconnect() action. The transport check keeps a late
@@ -1775,6 +1805,9 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             fileXferIdRef.current = 0;
             setFileCaps(null);
             sendErrorShownRef.current = false; // Re-arm the send-failure toast
+            // `failure` describes the live state and is gone with the link.
+            // `lastFailure` stays: a handshake that fails and then drops must
+            // still be readable once the link is up no more.
             setFailure(null);
             setStatus(ConnectionStatus.disconnected);
             setDevice(null); // Clear the device object, not doing this causes inconsistent connections when trying to reconnect
@@ -1802,6 +1835,9 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             name: connected.name,
             macAddress: connected.macAddress,
         };
+        // Remember what a later failure needs to name the device: `device` is
+        // cleared with the link, the banner is not.
+        failureDeviceNameRef.current = connected.name;
 
         knownCapsRef.current = loadKnownCaps(connected.macAddress);
         v2IntentRef.current = false;
@@ -1972,6 +2008,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         pktCharacteristic: device,
         status,
         failure,
+        lastFailure,
         caps,
         connectToDevice,
         disconnect,
@@ -1981,6 +2018,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         forgetKnownCaps,
         pairPqcDevice,
         retryVerify,
+        dismissFailure,
         lastSendError,
         dismissSendError,
         fileCaps,
@@ -1992,7 +2030,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         scanChoices,
         selectDevice,
         cancelDeviceSelection,
-    }), [device, transport, status, failure, caps, forgetKnownCaps, pairPqcDevice, connectToDevice, disconnect, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, fileTransferActive, scanChoices]);
+    }), [device, transport, status, failure, lastFailure, caps, forgetKnownCaps, pairPqcDevice, connectToDevice, disconnect, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, dismissFailure, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, fileTransferActive, scanChoices]);
 
     return (
         <BLEContext.Provider value={contextValue}>
