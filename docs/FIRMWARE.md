@@ -145,6 +145,17 @@ tools/test_storage.sh                      # 主机侧交叉验证
 
 新增日志放在状态迁移与消息完成点，不要放进分片收发循环。BLE 空口有时间预算，DEBUG 构建下每片一行日志会拖慢握手。
 
+## 日志里的会话编号
+
+固件不分配 `s<n>`。发射端把编号放在 AUTH 的 `DataPacket.clientSessionId` 里（见 [PROTOCOL.md](PROTOCOL.md)），固件收到后写进本连接后续第一方日志行：`s=3 conn=1 disconnected`。规则如下：
+
+- 连接建立到 AUTH 之间，以及客户端没提供时，打印 `s=-`。
+- 断开行保留编号，之后回到 `s=-`。
+- 只有 `BLE`、`BLE_TASK`、`BLE_AUTH`、`BLE_V2`、`BLE_V3`、`MSC_SPIKE` 六个 tag 带。NimBLE 自己的行不带。
+- 这个值只用来关联日志，不参与鉴权，也不能用来决定是否接受一个包。
+
+这六个 tag 加日志时用 `ble.h` 的 `BLE_LOGx` 或 `mscSpike.h` 的 `MSC_LOGx`。直调 `ESP_LOGx` 的行没有 `s=`，按会话过滤时会漏掉。`PQC_ID`、`MSC_DISKIO`、`MSC_FILES` 仍然直调。它们只在开机阶段输出，那时还没有连接编号。
+
 ## 按钮交互
 
 BOOT 键（GPIO0）由 `hwUI` 组件自己的 FreeRTOS 任务 `hwUITask` 每 10 ms 轮询一次状态机。任务在 `hwUIBegin()` 里创建，回调在 `main.cpp` 注册：

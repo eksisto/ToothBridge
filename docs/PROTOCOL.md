@@ -88,6 +88,7 @@ VERIFY 包的明文大小：v1 为 22 字节（`packetID` 之外的 16 字节 no
 | encryptedData | bytes | 460 B | 密文，或 AUTH 包的 base64 公钥，或一个握手指令分片 |
 | tag | bytes | 16 B | GCM tag，AUTH 包为空（16 个 0） |
 | cryptoSuite | uint32 | — | 报文保护套件，缺省 0；未知值必须拒绝，见「cryptoSuite」 |
+| clientSessionId | uint64 | — | 仅用于日志关联，只在 AUTH 包上有语义。发射端填入本次连接的 `s<n>`，固件把它打印在本连接第一方日志行的 `s=` 上。缺省 0 表示未提供，固件打印 `s=-` |
 
 `packetNumber`/`totalPackets` 只在 HANDSHAKE_PACKET 上有语义。分片重组以
 `HandshakePacket.fragIndex/fragCount` 为准，外层字段是给抓包和旧实现看的提示，
@@ -115,6 +116,11 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 `dataLen` 只在 AUTH 包上有语义（suite-2 标签长度必须是 32）。加密数据包的解密输出
 恒等于 `encryptedData.size`，固件用后者做 `pb_decode` 的可读长度；`dataLen` 写大了
 既不会引起越界读，也不会被当成明文长度。
+
+`clientSessionId` 同样只在 AUTH 包上有语义，其余报文忽略。它不加密、不签名，也不参与
+任何决定：固件只把十进制值写进自己的日志，用来把 WebView、Rust、固件三层按同一个
+`s<n>` 过滤（见 [OBSERVABILITY.md](OBSERVABILITY.md)）。它是客户端提供的值，不能当作
+身份。旧固件忽略这个未知字段，新固件收到缺省值打印 `s=-`，两种情况的握手结果都不变。
 
 固件优先协商 ATT MTU 517，此时整个 DataPacket 上限约 514 字节，接收缓冲
 `BLE_MAX_RAW_PACKET` 为 600 字节（`ble.h`）。中心设备的 MTU 更低时必须按

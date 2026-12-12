@@ -172,7 +172,8 @@ async def authenticate_v3(client: BleakClient, queue: asyncio.Queue,
     if stored is None:
         bp.BOARD_IDENTITY.write_bytes(board_package)
 
-    auth_pkt = bp.build_auth_packet(v3_label.encode(), bp.V3_SUITE)
+    auth_pkt = bp.build_auth_packet(v3_label.encode(), bp.V3_SUITE,
+                                    bp.PROBE_SESSION_ID)
     salt = None
     while time.monotonic() < deadline:
         await client.write_gatt_char(bp.TX_CHAR, auth_pkt, response=False)
@@ -270,7 +271,8 @@ async def authenticate(client: BleakClient, queue: asyncio.Queue,
     my_priv = serialization.load_pem_private_key(bp.IDENTITY_FILE.read_bytes(), password=None)
     my_pub65 = my_priv.public_key().public_bytes(
         serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
-    auth_pkt = bp.build_auth_packet(base64.b64encode(my_pub65))
+    auth_pkt = bp.build_auth_packet(base64.b64encode(my_pub65),
+                                    client_session_id=bp.PROBE_SESSION_ID)
 
     salt = None
     while time.monotonic() < deadline:

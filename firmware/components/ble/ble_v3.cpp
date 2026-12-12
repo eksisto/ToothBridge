@@ -122,7 +122,7 @@ bool sendBoardMessage(uint8_t type, const uint8_t* payload, size_t len)
     const uint16_t mtu = (bleConnId != 0) ? ble_att_mtu(bleConnId) : 0;
     const size_t fragmentSize = fragmentPayloadForMtu();
     if (fragmentSize < kMinFragmentPayload) {
-        ESP_LOGE(TAG, "ATT MTU %u too small for suite-2 fragments (need >= %u)",
+        BLE_LOGE(TAG, "ATT MTU %u too small for suite-2 fragments (need >= %u)",
                  static_cast<unsigned>(mtu),
                  static_cast<unsigned>(kFragmentOverhead + kMinFragmentPayload));
         v3ReportMtuTooSmall();
@@ -130,7 +130,7 @@ bool sendBoardMessage(uint8_t type, const uint8_t* payload, size_t len)
     }
     const uint32_t fragCount = handshakeFragmentCount(len, fragmentSize);
     if (fragCount > kMaxHandshakeFragments) {
-        ESP_LOGE(TAG, "Message needs %lu fragments at %u B (MTU %u, max %u)",
+        BLE_LOGE(TAG, "Message needs %lu fragments at %u B (MTU %u, max %u)",
                  static_cast<unsigned long>(fragCount),
                  static_cast<unsigned>(fragmentSize),
                  static_cast<unsigned>(mtu),
@@ -147,7 +147,7 @@ bool sendBoardMessage(uint8_t type, const uint8_t* payload, size_t len)
         size_t chunkLen = (len > offset) ? len - offset : 0;
         if (chunkLen > fragmentSize) chunkLen = fragmentSize;
         if (chunkLen > kMaxFragmentPayload) {
-            ESP_LOGE(TAG, "Fragment payload %u exceeds protocol cap",
+            BLE_LOGE(TAG, "Fragment payload %u exceeds protocol cap",
                      static_cast<unsigned>(chunkLen));
             return false;
         }
@@ -164,14 +164,14 @@ bool sendBoardMessage(uint8_t type, const uint8_t* payload, size_t len)
         uint8_t encoded[480];
         pb_ostream_t stream = pb_ostream_from_buffer(encoded, sizeof(encoded));
         if (!pb_encode(&stream, toothpaste_HandshakePacket_fields, &fragment)) {
-            ESP_LOGE(TAG, "Handshake encode failed: %s", PB_GET_ERROR(&stream));
+            BLE_LOGE(TAG, "Handshake encode failed: %s", PB_GET_ERROR(&stream));
             return false;
         }
         if (!notifyHandshakePlain(encoded, stream.bytes_written)) {
             // The peer never received this fragment: it cannot reply, so
             // waiting for the next handshake message would only burn the 15 s
             // timeout. Failing here makes the cause visible in the log.
-            ESP_LOGE(TAG, "Fragment %lu/%lu (type %u) not delivered",
+            BLE_LOGE(TAG, "Fragment %lu/%lu (type %u) not delivered",
                      static_cast<unsigned long>(i + 1),
                      static_cast<unsigned long>(fragCount),
                      static_cast<unsigned>(type));
@@ -186,11 +186,11 @@ bool verifyClientIdentity(SecureSession* session, const uint8_t* data, size_t le
 {
     IdentityPackageView view;
     if (!identityPackageParse(data, len, view)) {
-        ESP_LOGE(TAG, "CLIENT_IDENTITY package malformed");
+        BLE_LOGE(TAG, "CLIENT_IDENTITY package malformed");
         return false;
     }
     if (view.publicKeyLen != kIdPkLen) {
-        ESP_LOGE(TAG, "CLIENT_IDENTITY key length %u != %u",
+        BLE_LOGE(TAG, "CLIENT_IDENTITY key length %u != %u",
                  static_cast<unsigned>(view.publicKeyLen),
                  static_cast<unsigned>(kIdPkLen));
         return false;
@@ -198,15 +198,15 @@ bool verifyClientIdentity(SecureSession* session, const uint8_t* data, size_t le
 
     char label[kPairingLabelHexLen + 1];
     if (!identityPackageLabel(data, len, label)) {
-        ESP_LOGE(TAG, "CLIENT_IDENTITY label derivation failed");
+        BLE_LOGE(TAG, "CLIENT_IDENTITY label derivation failed");
         return false;
     }
     if (strncmp(label, s_authLabel, kPairingLabelHexLen) != 0) {
-        ESP_LOGE(TAG, "CLIENT_IDENTITY label does not match AUTH");
+        BLE_LOGE(TAG, "CLIENT_IDENTITY label does not match AUTH");
         return false;
     }
     if (!s_pairing && !session->isLabelEnrolled(label)) {
-        ESP_LOGE(TAG, "CLIENT_IDENTITY label is not enrolled");
+        BLE_LOGE(TAG, "CLIENT_IDENTITY label is not enrolled");
         return false;
     }
 
@@ -220,7 +220,7 @@ bool sendKemPubAndSignature(SecureSession* session)
 {
     int64_t t0 = esp_timer_get_time();
     if (pqc_kem1024_keypair(s_kemPk, s_kemSk) != 0) {
-        ESP_LOGE(TAG, "ML-KEM-1024 key generation failed");
+        BLE_LOGE(TAG, "ML-KEM-1024 key generation failed");
         return false;
     }
     const int64_t keygenUs = esp_timer_get_time() - t0;
@@ -228,7 +228,7 @@ bool sendKemPubAndSignature(SecureSession* session)
     size_t boardPackageLen = 0;
     const uint8_t* boardPackage = pqcIdentityPackage(boardPackageLen);
     if (boardPackage == nullptr || boardPackageLen == 0) {
-        ESP_LOGE(TAG, "Board identity package unavailable");
+        BLE_LOGE(TAG, "Board identity package unavailable");
         return false;
     }
 
@@ -247,20 +247,20 @@ bool sendKemPubAndSignature(SecureSession* session)
         s_kemPk, sizeof(s_kemPk),
         s_sigData, sizeof(s_sigData));
     if (dataLen == 0) {
-        ESP_LOGE(TAG, "BOARD_SIG payload encoding failed");
+        BLE_LOGE(TAG, "BOARD_SIG payload encoding failed");
         return false;
     }
     uint8_t sig[kSigLen];
     size_t sigLen = 0;
     if (!pqcIdentitySign(s_sigData, dataLen, sig, &sigLen) || sigLen != kSigLen) {
-        ESP_LOGE(TAG, "BOARD_SIG signing failed");
+        BLE_LOGE(TAG, "BOARD_SIG signing failed");
         return false;
     }
     const bool sent = sendBoardMessage(kTypeBoardSig, sig, sigLen);
     secureZero(sig, sizeof(sig));
     if (!sent) return false;
 
-    ESP_LOGI(TAG,
+    BLE_LOGI(TAG,
              "Suite-2 offer: keygen=%lldus send=%lldus (MTU fragments), waiting KEM_CT",
              keygenUs, esp_timer_get_time() - t0);
     return true;
@@ -280,7 +280,7 @@ bool completeHandshake(SecureSession* session, const uint8_t* sig, size_t sigLen
         s_kemCt, sizeof(s_kemCt),
         s_sigData, sizeof(s_sigData));
     if (dataLen == 0) {
-        ESP_LOGE(TAG, "CLIENT_SIG payload encoding failed");
+        BLE_LOGE(TAG, "CLIENT_SIG payload encoding failed");
         return false;
     }
 
@@ -291,7 +291,7 @@ bool completeHandshake(SecureSession* session, const uint8_t* sig, size_t sigLen
 
     int64_t t0 = esp_timer_get_time();
     if (pqcWorkerMldsaVerify(sig, sigLen, s_sigData, dataLen, view.publicKey) != 0) {
-        ESP_LOGE(TAG, "CLIENT_SIG verification failed");
+        BLE_LOGE(TAG, "CLIENT_SIG verification failed");
         return false;
     }
     const int64_t verifyUs = esp_timer_get_time() - t0;
@@ -305,7 +305,7 @@ bool completeHandshake(SecureSession* session, const uint8_t* sig, size_t sigLen
         s_kemCt, sizeof(s_kemCt),
         s_sigData, sizeof(s_sigData));
     if (transcriptLen == 0) {
-        ESP_LOGE(TAG, "Transcript encoding failed");
+        BLE_LOGE(TAG, "Transcript encoding failed");
         return false;
     }
 
@@ -321,7 +321,7 @@ bool completeHandshake(SecureSession* session, const uint8_t* sig, size_t sigLen
     uint8_t kSess[SecureSession::ENC_KEYSIZE];
     if (session->hkdfSha256(salt, sizeof(salt), s_ss, sizeof(s_ss),
                             kV3AeadInfo, kSess, sizeof(kSess)) != 0) {
-        ESP_LOGE(TAG, "Suite-2 session key derivation failed");
+        BLE_LOGE(TAG, "Suite-2 session key derivation failed");
         secureZero(salt, sizeof(salt));
         return false;
     }
@@ -331,18 +331,18 @@ bool completeHandshake(SecureSession* session, const uint8_t* sig, size_t sigLen
         // Enrollment happens only after the transmitter proved possession of
         // its ML-DSA key. A stripped or interrupted handshake leaves nothing.
         if (session->enrollPeerLabel(s_authLabel) != 0) {
-            ESP_LOGE(TAG, "Suite-2 enrollment failed");
+            BLE_LOGE(TAG, "Suite-2 enrollment failed");
             secureZero(kSess, sizeof(kSess));
             return false;
         }
     } else if (!session->isLabelEnrolled(s_authLabel)) {
-        ESP_LOGE(TAG, "Suite-2 label vanished during the handshake");
+        BLE_LOGE(TAG, "Suite-2 label vanished during the handshake");
         secureZero(kSess, sizeof(kSess));
         return false;
     }
 
     if (session->setSessionKey(kSess) != 0) {
-        ESP_LOGE(TAG, "Suite-2 setSessionKey failed");
+        BLE_LOGE(TAG, "Suite-2 setSessionKey failed");
         secureZero(kSess, sizeof(kSess));
         return false;
     }
@@ -353,7 +353,7 @@ bool completeHandshake(SecureSession* session, const uint8_t* sig, size_t sigLen
     secureZero(s_ss, sizeof(s_ss));
     s_state = V3State::kActive;
 
-    ESP_LOGI(TAG,
+    BLE_LOGI(TAG,
              "Suite-2 active: verify=%lldus total=%lldus, K_sess installed",
              verifyUs, esp_timer_get_time() - t0);
     return true;
@@ -380,7 +380,7 @@ void enterPqcPairingMode(SecureSession* session)
 {
     if (session == nullptr) return;
     if (!pqcIdentityReady()) {
-        ESP_LOGE(TAG, "PQC identity unavailable; cannot start suite-2 pairing");
+        BLE_LOGE(TAG, "PQC identity unavailable; cannot start suite-2 pairing");
         return;
     }
     session->enterPairingMode(pqcIdentityCommitment());
@@ -425,7 +425,7 @@ bool v3Begin(SecureSession* session, const char* authLabel, bool pairing)
 {
     if (!v3Supported() || session == nullptr || authLabel == nullptr) return false;
     if (strlen(authLabel) != kPairingLabelHexLen) {
-        ESP_LOGE(TAG, "Suite-2 AUTH label must be 32 hex characters");
+        BLE_LOGE(TAG, "Suite-2 AUTH label must be 32 hex characters");
         return false;
     }
 
@@ -441,7 +441,7 @@ bool v3Begin(SecureSession* session, const char* authLabel, bool pairing)
                          s_salt, sizeof(s_salt));
     s_startedMs = static_cast<uint32_t>(esp_timer_get_time() / 1000);
     s_state = V3State::kWaitIdentity;
-    ESP_LOGI(TAG, "Suite-2 begin: pairing=%d label=%s", pairing ? 1 : 0, s_authLabel);
+    BLE_LOGI(TAG, "Suite-2 begin: pairing=%d label=%s", pairing ? 1 : 0, s_authLabel);
     return true;
 }
 
@@ -453,7 +453,7 @@ bool v3HandleMessage(SecureSession* session, uint8_t type,
     switch (s_state) {
     case V3State::kWaitIdentity:
         if (type != kTypeClientIdentity) {
-            ESP_LOGW(TAG, "Expected CLIENT_IDENTITY, got type=%u", type);
+            BLE_LOGW(TAG, "Expected CLIENT_IDENTITY, got type=%u", type);
             return failV3(session);
         }
         if (!verifyClientIdentity(session, data, len)) return failV3(session);
@@ -463,23 +463,23 @@ bool v3HandleMessage(SecureSession* session, uint8_t type,
 
     case V3State::kWaitKemCt:
         if (type != kTypeKemCt || len != kKemCtLen) {
-            ESP_LOGW(TAG, "Expected KEM_CT (%u B), got type=%u len=%u",
+            BLE_LOGW(TAG, "Expected KEM_CT (%u B), got type=%u len=%u",
                      static_cast<unsigned>(kKemCtLen), type,
                      static_cast<unsigned>(len));
             return failV3(session);
         }
         if (pqc_kem1024_decaps(s_ss, data, s_kemSk) != 0) {
-            ESP_LOGE(TAG, "ML-KEM-1024 decapsulation failed");
+            BLE_LOGE(TAG, "ML-KEM-1024 decapsulation failed");
             return failV3(session);
         }
         memcpy(s_kemCt, data, sizeof(s_kemCt));
         s_state = V3State::kWaitClientSig;
-        ESP_LOGI(TAG, "KEM_CT accepted, waiting CLIENT_SIG");
+        BLE_LOGI(TAG, "KEM_CT accepted, waiting CLIENT_SIG");
         return true;
 
     case V3State::kWaitClientSig:
         if (type != kTypeClientSig || len != kSigLen) {
-            ESP_LOGW(TAG, "Expected CLIENT_SIG (%u B), got type=%u len=%u",
+            BLE_LOGW(TAG, "Expected CLIENT_SIG (%u B), got type=%u len=%u",
                      static_cast<unsigned>(kSigLen), type,
                      static_cast<unsigned>(len));
             return failV3(session);
@@ -491,7 +491,7 @@ bool v3HandleMessage(SecureSession* session, uint8_t type,
     case V3State::kActive:
     case V3State::kFailed:
     default:
-        ESP_LOGW(TAG, "Suite-2 message type=%u ignored in state %u", type,
+        BLE_LOGW(TAG, "Suite-2 message type=%u ignored in state %u", type,
                  static_cast<unsigned>(s_state));
         return false;
     }
@@ -508,7 +508,7 @@ bool v3Poll(uint32_t nowMs)
     if (!v3HandshakeActive()) return false;
     if (nowMs - s_startedMs <= kHandshakeTimeoutMs) return false;
 
-    ESP_LOGW(TAG, "Suite-2 handshake timeout (%u ms), aborting",
+    BLE_LOGW(TAG, "Suite-2 handshake timeout (%u ms), aborting",
              static_cast<unsigned>(kHandshakeTimeoutMs));
     failV3(nullptr);
     return true;

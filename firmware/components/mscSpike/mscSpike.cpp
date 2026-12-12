@@ -1,6 +1,29 @@
 #include "mscSpike.h"
 #include "sdkconfig.h"
 
+#include <cstdint>
+#include <cstdio>
+
+// Log correlation for the connection that drives the transfer. Defined outside
+// the CONFIG_TOOTHPASTE_MSC_SPIKE guard: the BLE layer calls the setter in both
+// builds, and the stub build has no transfer lines to prefix.
+static char s_logSession[24] = "-";
+
+const char* mscSpikeLogSession()
+{
+  return s_logSession;
+}
+
+void mscSpikeSetLogSession(uint64_t id)
+{
+  if (id == 0) {
+    s_logSession[0] = '-';
+    s_logSession[1] = '\0';
+    return;
+  }
+  snprintf(s_logSession, sizeof(s_logSession), "%llu", (unsigned long long)id);
+}
+
 #if CONFIG_TOOTHPASTE_MSC_SPIKE
 
 #include <cctype>
@@ -81,13 +104,13 @@ static bool mscSpikeMkfs(void*, storage::StorageManager* manager)
 
   void* work = heap_caps_malloc(8192, MALLOC_CAP_8BIT);
   if (work == nullptr) {
-    ESP_LOGE(TAG, "no memory for mkfs work buffer");
+    MSC_LOGE(TAG, "no memory for mkfs work buffer");
     return false;
   }
   FRESULT fr = f_mkfs(mscdisk::drive(), &opt, work, 8192);
   free(work);
   if (fr != FR_OK) {
-    ESP_LOGE(TAG, "f_mkfs failed: %d", (int)fr);
+    MSC_LOGE(TAG, "f_mkfs failed: %d", (int)fr);
     return false;
   }
 
@@ -102,18 +125,18 @@ static bool mscSpikeMkfs(void*, storage::StorageManager* manager)
   // clean state, and s_fat_mounted stays false.
   const FRESULT mr = f_mount(&s_fs, mscdisk::drive(), 1);
   if (mr != FR_OK) {
-    ESP_LOGW(TAG, "cannot mount the new volume to label it: %d", (int)mr);
+    MSC_LOGW(TAG, "cannot mount the new volume to label it: %d", (int)mr);
   } else {
     char label[16];
     snprintf(label, sizeof(label), "%sTOOTHBRIDGE", mscdisk::drive());
     const FRESULT lr = f_setlabel(label);
     if (lr != FR_OK) {
-      ESP_LOGW(TAG, "f_setlabel failed: %d", (int)lr);
+      MSC_LOGW(TAG, "f_setlabel failed: %d", (int)lr);
     }
     f_mount(nullptr, mscdisk::drive(), 0);
   }
 
-  ESP_LOGI(TAG, "formatted %s as FAT", mscdisk::drive());
+  MSC_LOGI(TAG, "formatted %s as FAT", mscdisk::drive());
   return true;
 }
 
@@ -188,12 +211,12 @@ static bool bringUpVolume()
     case storage::kStorageErrForeign:
       // kForeign still gets a loud line: it means the flash carries a volume
       // this device key cannot open, which is different from a blank one.
-      ESP_LOGW(TAG, "rebuilding internal volume (%s)",
+      MSC_LOGW(TAG, "rebuilding internal volume (%s)",
                storage::StorageErrorName(err));
       err = s_storage->format(storage::StorageTarget::kInternal,
                               /*confirmed=*/true, &mscSpikeMkfs, nullptr);
       if (err != storage::kStorageOk) {
-        ESP_LOGE(TAG, "rebuild failed: %s", storage::StorageErrorName(err));
+        MSC_LOGE(TAG, "rebuild failed: %s", storage::StorageErrorName(err));
         return false;
       }
       break;
@@ -201,13 +224,13 @@ static bool bringUpVolume()
       // Not fixable by formatting: no partition, an unreadable medium, or no
       // master key. Formatting over any of those destroys a volume the right
       // hardware would still open.
-      ESP_LOGE(TAG, "storage open failed: %s; MSC stays not ready",
+      MSC_LOGE(TAG, "storage open failed: %s; MSC stays not ready",
                storage::StorageErrorName(err));
       return false;
   }
 
   if (s_storage->volumeSectors() == 0) {
-    ESP_LOGE(TAG, "volume reports zero sectors");
+    MSC_LOGE(TAG, "volume reports zero sectors");
     return false;
   }
 
@@ -215,22 +238,22 @@ static bool bringUpVolume()
   if (fr == FR_OK && s_fs.fs_type == FS_FAT12) {
     // A 2.4 MB volume with 512 B clusters can land on FAT12, which some hosts
     // handle badly. Force FAT16 by rebuilding.
-    ESP_LOGW(TAG, "volume is FAT12; rebuilding as FAT16");
+    MSC_LOGW(TAG, "volume is FAT12; rebuilding as FAT16");
     f_mount(nullptr, mscdisk::drive(), 0);
     fr = FR_NO_FILESYSTEM;
   }
 
   if (fr != FR_OK) {
-    ESP_LOGW(TAG, "mount failed (%d), rebuilding the volume", (int)fr);
+    MSC_LOGW(TAG, "mount failed (%d), rebuilding the volume", (int)fr);
     err = s_storage->format(storage::StorageTarget::kInternal,
                             /*confirmed=*/true, &mscSpikeMkfs, nullptr);
     if (err != storage::kStorageOk) {
-      ESP_LOGE(TAG, "rebuild failed: %s", storage::StorageErrorName(err));
+      MSC_LOGE(TAG, "rebuild failed: %s", storage::StorageErrorName(err));
       return false;
     }
     fr = f_mount(&s_fs, mscdisk::drive(), 1);
     if (fr != FR_OK) {
-      ESP_LOGE(TAG, "mount after rebuild failed: %d", (int)fr);
+      MSC_LOGE(TAG, "mount after rebuild failed: %d", (int)fr);
       return false;
     }
   }
@@ -399,7 +422,7 @@ static bool storeFile(const char* name, const uint8_t* data, size_t size,
   ok = true;
   // The path ends in the user's file name, so the log keeps the size and the
   // duration only. The id and success flag come from the end-transfer line.
-  ESP_LOGI(TAG, "stored %u bytes in %lld ms", (unsigned)size,
+  MSC_LOGI(TAG, "stored %u bytes in %lld ms", (unsigned)size,
            (esp_timer_get_time() - t0) / 1000);
 
 done:
@@ -432,15 +455,15 @@ void mscSpikeInit()
   {
     char err[96] = {};
     if (!storage::runCryptoSelfTest(err, sizeof(err))) {
-      ESP_LOGE(TAG, "storage crypto self-test FAILED: %s", err);
-      ESP_LOGE(TAG, "storage disabled; not mounting or formatting any volume");
+      MSC_LOGE(TAG, "storage crypto self-test FAILED: %s", err);
+      MSC_LOGE(TAG, "storage disabled; not mounting or formatting any volume");
       s_ready = false;
       return;
     }
-    ESP_LOGI(TAG, "storage crypto self-test: pass");
+    MSC_LOGI(TAG, "storage crypto self-test: pass");
   }
 
-  ESP_LOGI(TAG, "PSRAM total=%u free=%u",
+  MSC_LOGI(TAG, "PSRAM total=%u free=%u",
            (unsigned)heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
@@ -458,7 +481,7 @@ void mscSpikeInit()
         break;
       }
     }
-    ESP_LOGI(TAG, "file staging buffer: %u bytes", (unsigned)s_file_buf_size);
+    MSC_LOGI(TAG, "file staging buffer: %u bytes", (unsigned)s_file_buf_size);
   }
 
   // The volume: the internal flash partition behind an A/B volume header and
@@ -485,7 +508,7 @@ void mscSpikeInit()
   }
 
   uint32_t volume_sectors = s_storage->volumeSectors();
-  ESP_LOGI(TAG, "mounted %s, fs_type=%u, sectors=%lu, cluster=%u",
+  MSC_LOGI(TAG, "mounted %s, fs_type=%u, sectors=%lu, cluster=%u",
            mscdisk::drive(), (unsigned)s_fs.fs_type,
            (unsigned long)volume_sectors, (unsigned)s_fs.csize);
 
@@ -495,10 +518,10 @@ void mscSpikeInit()
   }
 
   if (!ensureUploads(nullptr, 0)) {
-    ESP_LOGW(TAG, "UPLOADS directory unavailable; file transfers will fail");
+    MSC_LOGW(TAG, "UPLOADS directory unavailable; file transfers will fail");
   }
   updateFreeBytes();
-  ESP_LOGI(TAG, "free bytes after init: %u", (unsigned)s_free_bytes);
+  MSC_LOGI(TAG, "free bytes after init: %u", (unsigned)s_free_bytes);
 
   // Unmount FatFS but keep the diskio driver registered: the MSC callbacks read
   // the volume directly through the manager, and a file write mounts it again
@@ -508,7 +531,7 @@ void mscSpikeInit()
   unmountFatAfterWrite();
 
   s_ready = true;
-  ESP_LOGI(TAG, "MSC ready: %lu blocks x %lu bytes (read-only), staging=%u",
+  MSC_LOGI(TAG, "MSC ready: %lu blocks x %lu bytes (read-only), staging=%u",
            (unsigned long)volume_sectors, (unsigned long)kBlockSize,
            (unsigned)s_file_buf_size);
 }
@@ -579,7 +602,7 @@ bool mscSpikeBeginTransfer(uint32_t id, const char* name, uint32_t size,
   mbedtls_sha256_init(&s_sha);
   mbedtls_sha256_starts(&s_sha, 0);
 
-  ESP_LOGI(TAG, "begin transfer id=%lu name_len=%u size=%lu",
+  MSC_LOGI(TAG, "begin transfer id=%lu name_len=%u size=%lu",
            (unsigned long)id, (unsigned)strlen(s_xfer_name), (unsigned long)size);
   return true;
 }
@@ -636,7 +659,7 @@ bool mscSpikeEndTransfer(uint32_t id, char* err, size_t errlen)
   resetTransfer();
 
   bool ok = storeFile(name, s_file_buf, size, err, errlen);
-  ESP_LOGI(TAG, "end transfer id=%lu stored=%d", (unsigned long)id, ok ? 1 : 0);
+  MSC_LOGI(TAG, "end transfer id=%lu stored=%d", (unsigned long)id, ok ? 1 : 0);
   return ok;
 }
 
@@ -645,7 +668,7 @@ bool mscSpikeAbortTransfer(uint32_t id)
   if (!s_xfer_active || id != s_xfer_id) return false;
   mbedtls_sha256_free(&s_sha);
   resetTransfer();
-  ESP_LOGW(TAG, "transfer id=%lu aborted", (unsigned long)id);
+  MSC_LOGW(TAG, "transfer id=%lu aborted", (unsigned long)id);
   return true;
 }
 
@@ -657,7 +680,7 @@ bool mscSpikeAbortTransfer(uint32_t id)
 void mscSpikeAbortActive()
 {
   if (!s_xfer_active) return;
-  ESP_LOGW(TAG, "transfer id=%lu aborted on disconnect", (unsigned long)s_xfer_id);
+  MSC_LOGW(TAG, "transfer id=%lu aborted on disconnect", (unsigned long)s_xfer_id);
   resetTransfer();
 }
 
@@ -711,7 +734,7 @@ uint8_t mscSpikeClearUploads(char* err, size_t errlen)
       char msg[72];
       snprintf(msg, sizeof(msg), "clear uploads: %s failed (FRESULT %d)",
                firstOp, (int)firstErr);
-      ESP_LOGW(TAG, "%s", msg);
+      MSC_LOGW(TAG, "%s", msg);
       setErr(err, errlen, msg);
     } else {
       updateFreeBytes();

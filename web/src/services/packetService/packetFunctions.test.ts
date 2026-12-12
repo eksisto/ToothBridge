@@ -7,6 +7,7 @@ import {
     createVerifyPacket,
     createKeyboardStream,
     createMouseStream,
+    createUnencryptedPacket,
     isVersionCompatible,
     VERIFY_MIN_FIRMWARE_VERSION,
 } from "./packetFunctions";
@@ -188,5 +189,35 @@ describe("createMouseStream click states", () => {
         expect(packet.mClick).toBe(0);
         expect(packet.wheel).toBe(5);
         expect(packet.frames).toHaveLength(1);
+    });
+});
+
+describe("createUnencryptedPacket (AUTH) session id", () => {
+    const auth = (
+        input: string,
+        cryptoSuite: number,
+        clientSessionId?: number,
+    ) => fromBinary(
+        ToothPacketPB.DataPacketSchema,
+        createUnencryptedPacket(input, cryptoSuite, clientSessionId),
+    );
+
+    it("carries the connection's log id so the board can print s=<id>", () => {
+        const packet = auth("a".repeat(32), 2, 3);
+        expect(packet.clientSessionId).toBe(3n);
+    });
+
+    it("leaves the field at its default when no id exists", () => {
+        // Pre-connect / pairing label writes still work; the board prints s=-.
+        const packet = auth("a".repeat(32), 2);
+        expect(packet.clientSessionId).toBe(0n);
+        expect(auth("a".repeat(32), 2, 0).clientSessionId).toBe(0n);
+    });
+
+    it("keeps AUTH well under the 514-byte packet bound", () => {
+        // The largest id a session can reach in one run is far below 2^53; the
+        // 10-byte varint case is the wire bound the board must still accept.
+        const bytes = createUnencryptedPacket("a".repeat(32), 2, Number.MAX_SAFE_INTEGER);
+        expect(bytes.length).toBeLessThan(514);
     });
 });

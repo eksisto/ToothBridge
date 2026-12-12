@@ -110,6 +110,11 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 SERVICE_UUID = "19b10000-e8f2-537e-4f6c-d104768a1214"
 TX_CHAR      = "6856e119-2c7b-455a-bf42-cf7ddd2c5907"   # DataPacket 写入(WRITE_NR)
+
+# AUTH 的 clientSessionId 只用于日志关联:固件把它打到本连接每条第一方日志的
+# `s=` 上(docs/OBSERVABILITY.md)。固定值让串口日志可以直接 grep `s=9001`,
+# 不参与鉴权,也不影响握手结果。
+PROBE_SESSION_ID = 9001
 RESP_CHAR    = "6856e119-2c7b-455a-bf42-cf7ddd2c5908"   # ResponsePacket 通知
 
 CONFIG_DIR       = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "toothpaste-ble-probe"
@@ -247,11 +252,16 @@ def _ld(field: int, data: bytes) -> bytes:
 def _vi(field: int, n: int) -> bytes:
     return _tag(field, 0) + _varint(n)
 
-def build_auth_packet(pub_b64_ascii: bytes, crypto_suite: int = 0) -> bytes:
+def build_auth_packet(pub_b64_ascii: bytes, crypto_suite: int = 0,
+                      client_session_id: int = 0) -> bytes:
     """未加密 AUTH 包:encryptedData=自身公钥 base64 或 suite-2 标签,dataLen 等于其长度。
 
     cryptoSuite 在 AUTH 上表示握手意图:0 = v1,1 = 请求 v2 混合握手,
     2 = 请求 suite 2(载荷是 32 字符十六进制身份标签)。
+
+    clientSessionId:日志关联号。固件把它打到本连接每条第一方日志的 `s=`
+    上(见 docs/OBSERVABILITY.md),脚本固定用 PROBE_SESSION_ID 便于 grep。
+    它不参与鉴权,固件只写日志。
     """
     p  = _vi(1, 1)                    # packetID = AUTH_PACKET
     p += _vi(2, 1)                    # packetNumber
@@ -262,6 +272,8 @@ def build_auth_packet(pub_b64_ascii: bytes, crypto_suite: int = 0) -> bytes:
     p += _ld(8, b"\x00" * 16)         # tag 占位
     if crypto_suite:
         p += _vi(9, crypto_suite)
+    if client_session_id:
+        p += _vi(10, client_session_id)  # clientSessionId:仅日志
     return p
 
 def build_encrypted_packet(iv: bytes, ct: bytes, tag: bytes,
@@ -1209,11 +1221,13 @@ async def run(args) -> int:
                         v3_identity = (seed, v3_priv, client_package, v3_label)
                         log(f"suite-2 配对码校验通过,新身份 label={v3_label}")
                         log(f"设备身份包已保存到 {BOARD_IDENTITY}")
-                    auth_pkt = build_auth_packet(v3_label.encode(), V3_SUITE)
+                    auth_pkt = build_auth_packet(v3_label.encode(), V3_SUITE,
+                                                 PROBE_SESSION_ID)
                 else:
                     # AUTH 的 cryptoSuite 是握手意图:默认请求 v2,旧固件忽略后回 v1。
                     auth_pkt = build_auth_packet(base64.b64encode(my_pub65),
-                                                 0 if args.v1 else V2_SUITE)
+                                                 0 if args.v1 else V2_SUITE,
+                                                 PROBE_SESSION_ID)
 
                 # 限速握手循环:每 5 秒最多写一个 AUTH(严禁提速,见脚本头部说明)
                 salt = None

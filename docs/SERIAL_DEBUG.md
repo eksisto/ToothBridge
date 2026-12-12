@@ -57,8 +57,10 @@ groups | grep dialout
 落盘的行格式：
 
 ```text
-2026-12-11T10:15:02.140Z [fw] I (1234) BLE: conn=1 connected
+2026-12-11T10:15:02.140Z [fw] I (1234) BLE: s=- conn=1 connected
 ```
+
+`BLE:` 后面的 `s=-` 表示这次连接还没收到带会话编号的 AUTH。客户端发过 AUTH 之后，第一方行会变成 `s=3`（见 [OBSERVABILITY.md](OBSERVABILITY.md)「会话编号」）。
 
 时间戳来自宿主机，板子重启不会让时间倒流。`--reset` 只在适配器的 DTR/RTS 接到 EN 时有效，见开头的接线说明。
 
@@ -110,7 +112,7 @@ EOF
 
 默认合并 `.debug/latest.log` 与 `.debug/uart_latest.log`，按时间输出到终端。`--host`、`--uart`、`--out` 可改路径。
 
-USB 转串口芯片会缓冲字节，两行相差约 5 ms 以内时顺序可能相反。判断因果时用 `[web s<n>]` / `[ble s<n>]` 的会话编号和协议序号，不要只看毫秒末位。
+USB 转串口芯片会缓冲字节，两行相差约 5 ms 以内时顺序可能相反。判断因果时用 `[web s<n>]` / `[ble s<n>]` 的会话编号、固件行里的 `s=<id>` 和协议序号，不要只看毫秒末位。
 
 ## 日常监视
 

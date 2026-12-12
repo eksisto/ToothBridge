@@ -54,7 +54,7 @@ void handshakeTransportInit()
   if (s_handshakeLock == nullptr) {
     s_handshakeLock = xSemaphoreCreateMutex();
     if (s_handshakeLock == nullptr) {
-      ESP_LOGE(TAG, "Handshake mutex allocation failed");
+      BLE_LOGE(TAG, "Handshake mutex allocation failed");
     }
   }
   if (lockHandshake()) {
@@ -96,7 +96,7 @@ void handshakeTransportReset()
     xSemaphoreGive(s_handshakeLock);
   }
   else {
-    ESP_LOGW(TAG, "Handshake reset skipped: reassembly lock busy");
+    BLE_LOGW(TAG, "Handshake reset skipped: reassembly lock busy");
   }
 }
 
@@ -167,12 +167,12 @@ static bool sendResponse(toothpaste_ResponsePacket_ResponseType responseType,
   }
 
   if (!pb_encode(&stream, toothpaste_ResponsePacket_fields, &responsePacket)) {
-    ESP_LOGE(TAG, "Encoding response packet failed: %s", PB_GET_ERROR(&stream));
+    BLE_LOGE(TAG, "Encoding response packet failed: %s", PB_GET_ERROR(&stream));
     return false;
   }
 
   if (responseCharacteristic == nullptr) {
-    ESP_LOGE(TAG, "Response characteristic not initialized");
+    BLE_LOGE(TAG, "Response characteristic not initialized");
     return false;
   }
 
@@ -180,7 +180,7 @@ static bool sendResponse(toothpaste_ResponsePacket_ResponseType responseType,
   responseCharacteristic->setValue(buffer, stream.bytes_written);
   responseCharacteristic->notify();
   if (responseNotifyFailed) {
-    ESP_LOGE(TAG, "Response notify failed: type=%d len=%u", (int)responseType,
+    BLE_LOGE(TAG, "Response notify failed: type=%d len=%u", (int)responseType,
              (unsigned)stream.bytes_written);
     return false;
   }
@@ -214,7 +214,7 @@ static bool notifyMtuTooSmall(uint16_t mtu)
 
 void reportMtuTooSmall(uint16_t mtu)
 {
-  ESP_LOGE(TAG, "Handshake cannot fit the link (MTU %u, max %u fragments)",
+  BLE_LOGE(TAG, "Handshake cannot fit the link (MTU %u, max %u fragments)",
            (unsigned)mtu, (unsigned)toothpaste::kMaxHandshakeFragments);
   notifyMtuTooSmall(mtu);
   stateManager->setState(DROP);
@@ -225,7 +225,7 @@ bool notifyHandshakeFragment(const uint8_t* iv, const uint8_t* ciphertext,
 {
   if (iv == nullptr || ciphertext == nullptr || tag == nullptr) return false;
   if (ciphertextLen > 430) {
-    ESP_LOGE(TAG, "Handshake fragment ciphertext too large: %u", (unsigned)ciphertextLen);
+    BLE_LOGE(TAG, "Handshake fragment ciphertext too large: %u", (unsigned)ciphertextLen);
     return false;
   }
 
@@ -247,7 +247,7 @@ bool notifyHandshakePlain(const uint8_t* fragment, size_t fragmentLen)
 {
   if (fragment == nullptr || fragmentLen == 0) return false;
   if (fragmentLen > 480) {
-    ESP_LOGE(TAG, "Plain handshake fragment too large: %u", (unsigned)fragmentLen);
+    BLE_LOGE(TAG, "Plain handshake fragment too large: %u", (unsigned)fragmentLen);
     return false;
   }
   return sendResponse(toothpaste_ResponsePacket_ResponseType_HANDSHAKE_FRAGMENT,
@@ -315,7 +315,7 @@ static void sendFileCaps()
   put32le(d + 14, caps.buffer_bytes);
   put32le(d + 18, caps.total_bytes);
 
-  ESP_LOGI(TAG, "FILE_CAPS mtu=%u phy=%u maxChunk=%u free=%lu maxFile=%lu buffer=%lu",
+  BLE_LOGI(TAG, "FILE_CAPS mtu=%u phy=%u maxChunk=%u free=%lu maxFile=%lu buffer=%lu",
            mtu, d[1], maxChunk, (unsigned long)caps.free_bytes,
            (unsigned long)caps.max_file, (unsigned long)caps.buffer_bytes);
   notifyFileResponse(toothpaste_ResponsePacket_ResponseType_FILE_CAPS, d, sizeof(d));
@@ -325,7 +325,7 @@ static void sendFileCaps()
 // Notify once per connection and drop the packet — never downgrade silently.
 static void reportUnsupportedSuite(uint32_t suite)
 {
-  ESP_LOGE(TAG, "Unsupported cryptoSuite=%lu, packet dropped",
+  BLE_LOGE(TAG, "Unsupported cryptoSuite=%lu, packet dropped",
            (unsigned long)suite);
   if (!unsupportedSuiteNotified) {
     unsupportedSuiteNotified = true;
@@ -344,11 +344,11 @@ static void discardPartialHandshake()
   if (!lockHandshake()) {
     // Only possible when the mutex was never created; feed() cannot have run
     // either, so there is no partial message to clear.
-    ESP_LOGE(TAG, "HANDSHAKE reassembly lock unavailable; partial message kept");
+    BLE_LOGE(TAG, "HANDSHAKE reassembly lock unavailable; partial message kept");
     return;
   }
   if (s_handshake.active()) {
-    ESP_LOGW(TAG, "HANDSHAKE partial message discarded");
+    BLE_LOGW(TAG, "HANDSHAKE partial message discarded");
   }
   s_handshake.reset();
   unlockHandshake();
@@ -360,7 +360,7 @@ static void discardPartialHandshake()
 static void handleHandshakeFragment(toothpaste_DataPacket* packet, SecureSession* session)
 {
   if (!toothpaste::v2Offered()) {
-    ESP_LOGW(TAG, "HANDSHAKE_PACKET ignored: no v2 handshake in progress");
+    BLE_LOGW(TAG, "HANDSHAKE_PACKET ignored: no v2 handshake in progress");
     return;
   }
   if (packet->cryptoSuite != 0) {
@@ -372,7 +372,7 @@ static void handleHandshakeFragment(toothpaste_DataPacket* packet, SecureSession
   // dataLen is sender-controlled. Decryption uses encryptedData.size, so a
   // larger dataLen would make pb_decode read past the decrypted bytes.
   if (packet->dataLen > packet->encryptedData.size) {
-    ESP_LOGW(TAG, "HANDSHAKE dataLen=%lu exceeds ciphertext=%u, dropped",
+    BLE_LOGW(TAG, "HANDSHAKE dataLen=%lu exceeds ciphertext=%u, dropped",
              (unsigned long)packet->dataLen, (unsigned)packet->encryptedData.size);
     discardPartialHandshake();
     return;
@@ -382,7 +382,7 @@ static void handleHandshakeFragment(toothpaste_DataPacket* packet, SecureSession
   // 480 B leaves headroom for the largest allowed ciphertext.
   uint8_t plaintext[480];
   if (!toothpaste::v2DecryptFragment(session, packet, plaintext, sizeof(plaintext))) {
-    ESP_LOGE(TAG, "HANDSHAKE fragment decryption failed");
+    BLE_LOGE(TAG, "HANDSHAKE fragment decryption failed");
     discardPartialHandshake();
     if (!decryptFailedNotified) {
       decryptFailedNotified = true;
@@ -399,13 +399,13 @@ static void handleHandshakeFragment(toothpaste_DataPacket* packet, SecureSession
   pb_istream_t stream = pb_istream_from_buffer(plaintext,
                                                packet->encryptedData.size);
   if (!pb_decode(&stream, toothpaste_HandshakePacket_fields, &fragment)) {
-    ESP_LOGE(TAG, "HANDSHAKE protobuf decode failed: %s", PB_GET_ERROR(&stream));
+    BLE_LOGE(TAG, "HANDSHAKE protobuf decode failed: %s", PB_GET_ERROR(&stream));
     discardPartialHandshake();
     return;
   }
 
   if (fragment.type > 0xFF) {
-    ESP_LOGW(TAG, "HANDSHAKE type=%lu out of range, dropped",
+    BLE_LOGW(TAG, "HANDSHAKE type=%lu out of range, dropped",
              (unsigned long)fragment.type);
     discardPartialHandshake();
     return;
@@ -413,7 +413,7 @@ static void handleHandshakeFragment(toothpaste_DataPacket* packet, SecureSession
 
   uint32_t now = handshakeNowMs();
   if (!lockHandshake()) {
-    ESP_LOGE(TAG, "HANDSHAKE reassembly lock unavailable, fragment dropped");
+    BLE_LOGE(TAG, "HANDSHAKE reassembly lock unavailable, fragment dropped");
     return;
   }
 
@@ -422,24 +422,24 @@ static void handleHandshakeFragment(toothpaste_DataPacket* packet, SecureSession
     fragment.data.bytes, fragment.data.size, now);
 
   if (result == toothpaste::HandshakeReassembler::Result::kComplete) {
-    ESP_LOGI(TAG, "HANDSHAKE complete type=%u bytes=%u fragments=%u",
+    BLE_LOGI(TAG, "HANDSHAKE complete type=%u bytes=%u fragments=%u",
              (unsigned)fragment.type, (unsigned)s_handshake.messageSize(),
              (unsigned)fragment.fragCount);
     if (!toothpaste::v2HandleMessage(session, (uint8_t)fragment.type,
                                      s_handshake.messageData(),
                                      s_handshake.messageSize())) {
-      ESP_LOGE(TAG, "v2 handshake message rejected");
+      BLE_LOGE(TAG, "v2 handshake message rejected");
       stateManager->setState(DROP);
     }
     s_handshake.reset();
   }
   else if (result == toothpaste::HandshakeReassembler::Result::kError) {
-    ESP_LOGW(TAG, "HANDSHAKE fragment rejected type=%u frag=%lu/%lu len=%u",
+    BLE_LOGW(TAG, "HANDSHAKE fragment rejected type=%u frag=%lu/%lu len=%u",
              (unsigned)fragment.type, (unsigned long)fragment.fragIndex,
              (unsigned long)fragment.fragCount, (unsigned)fragment.data.size);
   }
   else {
-    ESP_LOGD(TAG, "HANDSHAKE fragment type=%u frag=%lu/%lu len=%u buffered=%u",
+    BLE_LOGD(TAG, "HANDSHAKE fragment type=%u frag=%lu/%lu len=%u buffered=%u",
              (unsigned)fragment.type, (unsigned long)fragment.fragIndex,
              (unsigned long)fragment.fragCount, (unsigned)fragment.data.size,
              (unsigned)s_handshake.messageSize());
@@ -453,7 +453,7 @@ static void handleHandshakeFragment(toothpaste_DataPacket* packet, SecureSession
 static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* session)
 {
   if (packet->cryptoSuite != 2) {
-    ESP_LOGW(TAG, "Suite-2 handshake fragment with cryptoSuite=%lu dropped",
+    BLE_LOGW(TAG, "Suite-2 handshake fragment with cryptoSuite=%lu dropped",
              (unsigned long)packet->cryptoSuite);
     discardPartialHandshake();
     stateManager->setState(DROP);
@@ -461,7 +461,7 @@ static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* sessi
   }
 
   if (packet->dataLen > packet->encryptedData.size) {
-    ESP_LOGW(TAG, "Suite-2 dataLen=%lu exceeds payload=%u, dropped",
+    BLE_LOGW(TAG, "Suite-2 dataLen=%lu exceeds payload=%u, dropped",
              (unsigned long)packet->dataLen, (unsigned)packet->encryptedData.size);
     discardPartialHandshake();
     return;
@@ -471,13 +471,13 @@ static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* sessi
   pb_istream_t stream = pb_istream_from_buffer(packet->encryptedData.bytes,
                                                packet->encryptedData.size);
   if (!pb_decode(&stream, toothpaste_HandshakePacket_fields, &fragment)) {
-    ESP_LOGE(TAG, "Suite-2 handshake decode failed: %s", PB_GET_ERROR(&stream));
+    BLE_LOGE(TAG, "Suite-2 handshake decode failed: %s", PB_GET_ERROR(&stream));
     discardPartialHandshake();
     return;
   }
 
   if (fragment.type > 0xFF) {
-    ESP_LOGW(TAG, "Suite-2 handshake type=%lu out of range, dropped",
+    BLE_LOGW(TAG, "Suite-2 handshake type=%lu out of range, dropped",
              (unsigned long)fragment.type);
     discardPartialHandshake();
     return;
@@ -485,7 +485,7 @@ static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* sessi
 
   uint32_t now = handshakeNowMs();
   if (!lockHandshake()) {
-    ESP_LOGE(TAG, "Suite-2 reassembly lock unavailable, fragment dropped");
+    BLE_LOGE(TAG, "Suite-2 reassembly lock unavailable, fragment dropped");
     return;
   }
 
@@ -504,7 +504,7 @@ static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* sessi
     static uint8_t s_v3Message[toothpaste::kV3MaxMessageBytes];
     const size_t messageLen = s_handshake.messageSize();
     if (messageLen > sizeof(s_v3Message)) {
-      ESP_LOGE(TAG, "Suite-2 message %u B exceeds %u B copy buffer, dropped",
+      BLE_LOGE(TAG, "Suite-2 message %u B exceeds %u B copy buffer, dropped",
                (unsigned)messageLen, (unsigned)sizeof(s_v3Message));
       s_handshake.reset();
       unlockHandshake();
@@ -515,12 +515,12 @@ static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* sessi
     s_handshake.reset();
     unlockHandshake();
 
-    ESP_LOGI(TAG, "Suite-2 handshake complete type=%u bytes=%u fragments=%u",
+    BLE_LOGI(TAG, "Suite-2 handshake complete type=%u bytes=%u fragments=%u",
              (unsigned)fragment.type, (unsigned)messageLen,
              (unsigned)fragment.fragCount);
     if (!toothpaste::v3HandleMessage(session, (uint8_t)fragment.type,
                                      s_v3Message, messageLen)) {
-      ESP_LOGE(TAG, "Suite-2 handshake message rejected");
+      BLE_LOGE(TAG, "Suite-2 handshake message rejected");
       stateManager->setState(DROP);
     }
     else if (toothpaste::v3Active()) {
@@ -531,12 +531,12 @@ static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* sessi
     return;
   }
   else if (result == toothpaste::HandshakeReassembler::Result::kError) {
-    ESP_LOGW(TAG, "Suite-2 fragment rejected type=%u frag=%lu/%lu len=%u",
+    BLE_LOGW(TAG, "Suite-2 fragment rejected type=%u frag=%lu/%lu len=%u",
              (unsigned)fragment.type, (unsigned long)fragment.fragIndex,
              (unsigned long)fragment.fragCount, (unsigned)fragment.data.size);
   }
   else {
-    ESP_LOGD(TAG, "Suite-2 fragment type=%u frag=%lu/%lu len=%u buffered=%u",
+    BLE_LOGD(TAG, "Suite-2 fragment type=%u frag=%lu/%lu len=%u buffered=%u",
              (unsigned)fragment.type, (unsigned long)fragment.fragIndex,
              (unsigned long)fragment.fragCount, (unsigned)fragment.data.size,
              (unsigned)s_handshake.messageSize());
@@ -575,7 +575,7 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
   int64_t decryptUs = esp_timer_get_time() - t0;
 
   if (ret != 0) {
-    ESP_LOGE(TAG, "Decryption failed (err %d)", ret);
+    BLE_LOGE(TAG, "Decryption failed (err %d)", ret);
     // Tell the client its key doesn't match ours; only notify once per
     // connection, key-mismatch traffic comes in bursts when keys disagree
     if (!decryptFailedNotified) {
@@ -592,7 +592,7 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
   pb_istream_t stream = pb_istream_from_buffer(decrypted_bytes,
                                                packet->encryptedData.size);
   if (!pb_decode(&stream, toothpaste_EncryptedData_fields, &decrypted)) {
-    ESP_LOGE(TAG, "Protobuf decode failed: %s", PB_GET_ERROR(&stream));
+    BLE_LOGE(TAG, "Protobuf decode failed: %s", PB_GET_ERROR(&stream));
     return;
   }
 
@@ -621,7 +621,7 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
   }
   if (toothpaste::payloadGate(session->sessionVerified(), currentSessionSuite(session),
                               payloadClass) != toothpaste::DataGate::kAccept) {
-    ESP_LOGW(TAG, "Payload dropped: session key not verified (tag=%d)",
+    BLE_LOGW(TAG, "Payload dropped: session key not verified (tag=%d)",
              (int)decrypted.which_packetData);
     stateManager->setState(DROP);
     return;
@@ -635,7 +635,7 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
       auto& kp = decrypted.packetData.keyboardPacket;
       // The message is user input. Keep its length for flow checks; the
       // contents never belong in a log that may be handed to an assistant.
-      ESP_LOGD(TAG, "KEYBOARD  decrypt=%lldus  len=%lu  slow=%d",
+      BLE_LOGD(TAG, "KEYBOARD  decrypt=%lldus  len=%lu  slow=%d",
         decryptUs, (unsigned long)kp.length, packet->slowMode);
       sendString(kp.message, kp.length, packet->slowMode);
       break;
@@ -645,7 +645,7 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
     {
       auto& kc = decrypted.packetData.keycodePacket;
       // Same rule as KEYBOARD: the codes are the user's keystrokes.
-      ESP_LOGD(TAG, "KEYCODE   decrypt=%lldus  slow=%d", decryptUs, packet->slowMode);
+      BLE_LOGD(TAG, "KEYCODE   decrypt=%lldus  slow=%d", decryptUs, packet->slowMode);
       sendKeycode(kc.code.bytes, packet->slowMode, true);
       break;
     }
@@ -658,12 +658,12 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
       // it indexes past the array (HIGH bound) and, at >= 256, keeps an 8-bit
       // loop counter inside the array forever. Reject inconsistent packets.
       if (!toothpaste::mouseFramesUsable(mp.num_frames, mp.frames_count, &frames)) {
-        ESP_LOGW(TAG, "MOUSE     rejected: num_frames=%lu frames_count=%u",
+        BLE_LOGW(TAG, "MOUSE     rejected: num_frames=%lu frames_count=%u",
                  (unsigned long)mp.num_frames, (unsigned)mp.frames_count);
         stateManager->setState(DROP);
         break;
       }
-      ESP_LOGD(TAG, "MOUSE     decrypt=%lldus  frames=%u  L=%ld R=%ld M=%ld wheel=%ld",
+      BLE_LOGD(TAG, "MOUSE     decrypt=%lldus  frames=%u  L=%ld R=%ld M=%ld wheel=%ld",
         decryptUs, (unsigned)frames, mp.l_click, mp.r_click, mp.m_click, mp.wheel);
       moveMouse(mp);
       break;
@@ -676,7 +676,7 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
       int cpos = 0;
       for (size_t i = 0; i < cp.length && cpos < (int)sizeof(codebuf) - 7; i++)
         cpos += snprintf(codebuf + cpos, sizeof(codebuf) - cpos, "0x%04lX ", (unsigned long)cp.code[i]);
-      ESP_LOGD(TAG, "CONSUMER  decrypt=%lldus  count=%lu  codes=%s", decryptUs, cp.length, codebuf);
+      BLE_LOGD(TAG, "CONSUMER  decrypt=%lldus  count=%lu  codes=%s", decryptUs, cp.length, codebuf);
       consumerControlPress(cp);
       break;
     }
@@ -684,7 +684,7 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
     case toothpaste_EncryptedData_mouseJigglePacket_tag:
     {
       bool enable = decrypted.packetData.mouseJigglePacket.enable;
-      ESP_LOGD(TAG, "JIGGLE    decrypt=%lldus  state=%s", decryptUs, enable ? "ON" : "OFF");
+      BLE_LOGD(TAG, "JIGGLE    decrypt=%lldus  state=%s", decryptUs, enable ? "ON" : "OFF");
       enable ? startJiggle() : stopJiggle();
       break;
     }
@@ -692,7 +692,7 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
     case toothpaste_EncryptedData_verifyPacket_tag:
     {
       auto& vp = decrypted.packetData.verifyPacket;
-      ESP_LOGD(TAG, "VERIFY    decrypt=%lldus  nonce=%ub  transcript=%ub",
+      BLE_LOGD(TAG, "VERIFY    decrypt=%lldus  nonce=%ub  transcript=%ub",
                decryptUs, (unsigned)vp.nonce.size, (unsigned)vp.transcriptHash.size);
       // v3/v2 bind VERIFY to the handshake transcript; a mismatch means the
       // two sides saw different messages. Stay silent: the client's VERIFY
@@ -700,7 +700,7 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
       if (toothpaste::v3Active()) {
         if (!toothpaste::v3VerifyTranscript(vp.transcriptHash.bytes,
                                            vp.transcriptHash.size)) {
-          ESP_LOGE(TAG, "VERIFY suite-2 transcript mismatch (len=%u)",
+          BLE_LOGE(TAG, "VERIFY suite-2 transcript mismatch (len=%u)",
                    (unsigned)vp.transcriptHash.size);
           stateManager->setState(DROP);
           break;
@@ -709,14 +709,14 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
       else if (toothpaste::v2Active()) {
         if (!toothpaste::v2VerifyTranscript(vp.transcriptHash.bytes,
                                             vp.transcriptHash.size)) {
-          ESP_LOGE(TAG, "VERIFY transcript mismatch (len=%u)",
+          BLE_LOGE(TAG, "VERIFY transcript mismatch (len=%u)",
                    (unsigned)vp.transcriptHash.size);
           stateManager->setState(DROP);
           break;
         }
       }
       else if (vp.transcriptHash.size != 0) {
-        ESP_LOGW(TAG, "VERIFY carries a transcript hash without an active v2/v3 session");
+        BLE_LOGW(TAG, "VERIFY carries a transcript hash without an active v2/v3 session");
         stateManager->setState(DROP);
         break;
       }
@@ -732,15 +732,15 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
     case toothpaste_EncryptedData_renamePacket_tag:
     {
       auto& rp = decrypted.packetData.renamePacket;
-      ESP_LOGD(TAG, "RENAME    decrypt=%lldus", decryptUs);
+      BLE_LOGD(TAG, "RENAME    decrypt=%lldus", decryptUs);
       String oldName;
       if (!session->getDeviceName(oldName) || oldName.length() == 0) {
         oldName = BLE_DEVICE_DEFAULT_NAME;
       }
       int renameRet = session->setDeviceName(rp.message);
-      ESP_LOGI(TAG, "RENAME old=\"%s\" new=\"%s\" status=%d",
+      BLE_LOGI(TAG, "RENAME old=\"%s\" new=\"%s\" status=%d",
                oldName.c_str(), rp.message, renameRet);
-      ESP_LOGI(TAG, "restart reason=rename");
+      BLE_LOGI(TAG, "restart reason=rename");
       esp_restart();
       break;
     }
@@ -762,7 +762,7 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
       s_fileExpected = fp.size;
       // The name is user data, so it stays out of the log. id and size already
       // let the client's record of the transfer be matched to this line.
-      ESP_LOGI(TAG, "FILE_BEGIN id=%lu name_len=%u size=%lu",
+      BLE_LOGI(TAG, "FILE_BEGIN id=%lu name_len=%u size=%lu",
                (unsigned long)fp.transferId, (unsigned)strlen(fp.name),
                (unsigned long)fp.size);
       sendFileAck(fp.transferId, 0, 1);
@@ -833,7 +833,7 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
     }
 
     default:
-      ESP_LOGW(TAG, "UNKNOWN   decrypt=%lldus  tag=%d", decryptUs, decrypted.which_packetData);
+      BLE_LOGW(TAG, "UNKNOWN   decrypt=%lldus  tag=%d", decryptUs, decrypted.which_packetData);
       break;
   }
 }
@@ -860,11 +860,11 @@ void packetTask(void* params)
       toothpaste_DataPacket toothPacket = toothpaste_DataPacket_init_default;
       pb_istream_t istream = pb_istream_from_buffer(pkt.data, pkt.len);
       if (!pb_decode(&istream, toothpaste_DataPacket_fields, &toothPacket)) {
-        ESP_LOGE(TAG, "Outer decode failed: %s", PB_GET_ERROR(&istream));
+        BLE_LOGE(TAG, "Outer decode failed: %s", PB_GET_ERROR(&istream));
       }
 
       if (toothPacket.packetID == toothpaste_DataPacket_PacketID_DATA_PACKET) {
-        ESP_LOGD(TAG, "DATA  raw=%uB  payload=%luB  slow=%d  suite=%lu  pkt=%ld/%ld",
+        BLE_LOGD(TAG, "DATA  raw=%uB  payload=%luB  slow=%d  suite=%lu  pkt=%ld/%ld",
           pkt.len, (unsigned long)toothPacket.dataLen, toothPacket.slowMode,
           (unsigned long)toothPacket.cryptoSuite,
           toothPacket.packetNumber, toothPacket.totalPackets);
@@ -878,20 +878,20 @@ void packetTask(void* params)
             decryptSendString(&toothPacket, session);
             break;
           case toothpaste::DataGate::kNoSessionKey:
-            ESP_LOGW(TAG, "DATA dropped: no session key on this connection");
+            BLE_LOGW(TAG, "DATA dropped: no session key on this connection");
             stateManager->setState(DROP);
             break;
           case toothpaste::DataGate::kSessionUnverified:
             // Only reachable from payloadGate(); kept for exhaustiveness.
-            ESP_LOGW(TAG, "DATA dropped: session key not verified");
+            BLE_LOGW(TAG, "DATA dropped: session key not verified");
             stateManager->setState(DROP);
             break;
           case toothpaste::DataGate::kHandshakeBlocked:
-            ESP_LOGW(TAG, "PQC handshake incomplete: data packet dropped");
+            BLE_LOGW(TAG, "PQC handshake incomplete: data packet dropped");
             stateManager->setState(DROP);
             break;
           case toothpaste::DataGate::kDowngrade:
-            ESP_LOGW(TAG, "Suite session: suite=%lu data dropped (downgrade attempt)",
+            BLE_LOGW(TAG, "Suite session: suite=%lu data dropped (downgrade attempt)",
                      (unsigned long)toothPacket.cryptoSuite);
             stateManager->setState(DROP);
             break;
@@ -901,6 +901,11 @@ void packetTask(void* params)
         }
       }
       else if (toothPacket.packetID == toothpaste_DataPacket_PacketID_AUTH_PACKET) {
+        // Log correlation only: the client's `s<n>` id for this connection,
+        // printed on every first-party line from here to the disconnect line.
+        // It is not authenticated and no branch below may read it
+        // (docs/OBSERVABILITY.md). 0 means the client sent none -> `s=-`.
+        bleSetLogSession(toothPacket.clientSessionId);
         // cryptoSuite on AUTH is the client's handshake intent:
         //   0 = legacy session, 1 = request the v2 hybrid handshake,
         //   2 = request the suite-2 pure-PQC handshake.
@@ -911,7 +916,7 @@ void packetTask(void* params)
           toothpaste::v2Reset();
           toothpaste::v3Reset();
           handshakeTransportReset();
-          ESP_LOGD(TAG, "AUTH  raw=%uB  mode=suite-2  pairing=%d",
+          BLE_LOGD(TAG, "AUTH  raw=%uB  mode=suite-2  pairing=%d",
                    pkt.len, stateManager->getState() == PAIRING);
           beginSuite2Auth(&toothPacket, session);
         }
@@ -924,25 +929,25 @@ void packetTask(void* params)
             // Batch 5 retires ECDH pairing: new registrations require suite 2.
             // Existing v1/v2 registrations still reconnect through the other
             // branch below.
-            ESP_LOGW(TAG, "v1/v2 pairing retired; re-pair with a suite-2 client");
+            BLE_LOGW(TAG, "v1/v2 pairing retired; re-pair with a suite-2 client");
             notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_PEER_UNKNOWN,
                                  nullptr, 0);
             stateManager->setState(UNPAIRED);
           }
           else {
-            ESP_LOGD(TAG, "AUTH  raw=%uB  mode=RECONNECT  wantV2=%d",
+            BLE_LOGD(TAG, "AUTH  raw=%uB  mode=RECONNECT  wantV2=%d",
                      pkt.len, wantV2);
             bool ok = authenticateClient(&toothPacket, session);
             if (ok && wantV2) {
               if (!toothpaste::v2Offer(session)) {
-                ESP_LOGE(TAG, "v2 handshake offer failed; this connection will not accept data");
+                BLE_LOGE(TAG, "v2 handshake offer failed; this connection will not accept data");
               }
             }
           }
         }
       }
       else if (toothPacket.packetID == toothpaste_DataPacket_PacketID_HANDSHAKE_PACKET) {
-        ESP_LOGD(TAG, "HANDSHAKE raw=%uB frag=%lu/%lu suite=%lu",
+        BLE_LOGD(TAG, "HANDSHAKE raw=%uB frag=%lu/%lu suite=%lu",
           pkt.len, (unsigned long)toothPacket.packetNumber,
           (unsigned long)toothPacket.totalPackets,
           (unsigned long)toothPacket.cryptoSuite);
@@ -950,7 +955,7 @@ void packetTask(void* params)
           handleV3Fragment(&toothPacket, session);
         }
         else if (toothpaste::v3Active()) {
-          ESP_LOGW(TAG, "HANDSHAKE_PACKET after suite-2 completion, dropped");
+          BLE_LOGW(TAG, "HANDSHAKE_PACKET after suite-2 completion, dropped");
           discardPartialHandshake();
           stateManager->setState(DROP);
         }
@@ -960,16 +965,16 @@ void packetTask(void* params)
       }
       else {
         // Future packet IDs are expected to be ignored, matching old firmware.
-        ESP_LOGD(TAG, "UNKNOWN packetID=%d, ignored", (int)toothPacket.packetID);
+        BLE_LOGD(TAG, "UNKNOWN packetID=%d, ignored", (int)toothPacket.packetID);
       }
 
-      ESP_LOGD(TAG, "Task cycle: %lld us", esp_timer_get_time() - t0);
+      BLE_LOGD(TAG, "Task cycle: %lld us", esp_timer_get_time() - t0);
     }
 
     // Release a handshake message that never completed within the deadline.
     if (lockHandshake()) {
       if (s_handshake.poll(handshakeNowMs())) {
-        ESP_LOGW(TAG, "HANDSHAKE reassembly timeout (%u ms), partial message dropped",
+        BLE_LOGW(TAG, "HANDSHAKE reassembly timeout (%u ms), partial message dropped",
                  (unsigned)toothpaste::HandshakeReassembler::kTimeoutMs);
       }
       unlockHandshake();

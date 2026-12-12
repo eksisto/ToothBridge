@@ -287,6 +287,11 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     }, []);
 
     const transportRef = useRef<Transport | null>(null);
+    // `s<n>` Rust assigned to this link. AUTH carries it so the board's UART
+    // lines can be filtered by the same key as [ble] and [web]
+    // (docs/OBSERVABILITY.md). It is a log correlation id: no protocol branch
+    // may read it. Lives as long as the link and is cleared with it.
+    const sessionIdRef = useRef<number | null>(null);
     // Two connect clicks in the same tick both read `disconnected` from the
     // render that created them; without this the second opened a second
     // transport and stacked a second set of listeners.
@@ -379,7 +384,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             // 1 = request v2, 2 = request suite 2.
             if (cryptoSuite === 1) v2IntentRef.current = true;
             if (cryptoSuite === 2) v3IntentRef.current = true;
-            const packetData = createUnencryptedPacket(inputString, cryptoSuite);
+            const packetData = createUnencryptedPacket(inputString, cryptoSuite, sessionIdRef.current ?? 0);
             await transportRef.current!.write(PACKET_CHARACTERISTIC_UUID, packetData);
         } catch (error) {
             // At ATT MTU 23..156 the AUTH packet itself does not fit. Report
@@ -1736,6 +1741,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         // A failed attempt must not keep writing the previous link's session
         // id into the log; a successful connect publishes the new one below.
         setDiagnosticSession(null);
+        sessionIdRef.current = null;
         transportRef.current = tp;
         // A new link starts without an attribution: the previous failure
         // described a session that no longer exists.
@@ -1753,6 +1759,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             if (reason === "lost") diag("warn", "ble", "link lost");
             else diag("info", "ble", "link closed on request");
             setDiagnosticSession(null);
+            sessionIdRef.current = null;
             connectionGenerationRef.current++;
             clearVerifyTimer(); // Cancel any in-flight VERIFY exchange
             verifyTranscriptRef.current = null;
@@ -1784,6 +1791,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         // of this link carries it, so the client log joins them without a
         // second counter.
         setDiagnosticSession(connected.sessionId);
+        sessionIdRef.current = connected.sessionId;
         const effectiveMtu = tp.mtu() ?? connected.mtu;
         diag("info", "ble", "link up", effectiveMtu ? { mtu: effectiveMtu } : {});
         if (effectiveMtu) {
@@ -1931,6 +1939,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         const tp = transportRef.current;
         diag("info", "ble", "disconnect requested");
         setDiagnosticSession(null);
+        sessionIdRef.current = null;
         if (!tp) {
             // No live transport, but leave no terminal status behind: the
             // handshakeFailed banner offers this button, and connectToDevice()

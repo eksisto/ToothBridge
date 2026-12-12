@@ -51,3 +51,15 @@ void mscSpikeAbortActive();
 // Delete all files in UPLOADS/ (the spike test files at the root stay).
 // Returns 0 on success, 1 on failure.
 uint8_t mscSpikeClearUploads(char* err, size_t errlen);
+
+// Log correlation only: the BLE layer passes the client's `s<n>` log id on AUTH
+// so transfer lines carry the same key as the connection lines
+// (docs/OBSERVABILITY.md). 0 means none and prints `s=-`; nothing branches on
+// this value.
+void mscSpikeSetLogSession(uint64_t id);
+const char* mscSpikeLogSession();
+
+// Same as ESP_LOGx with the session id in front.
+#define MSC_LOGE(tag, fmt, ...) ESP_LOGE(tag, "s=%s " fmt, mscSpikeLogSession(), ##__VA_ARGS__)
+#define MSC_LOGW(tag, fmt, ...) ESP_LOGW(tag, "s=%s " fmt, mscSpikeLogSession(), ##__VA_ARGS__)
+#define MSC_LOGI(tag, fmt, ...) ESP_LOGI(tag, "s=%s " fmt, mscSpikeLogSession(), ##__VA_ARGS__)

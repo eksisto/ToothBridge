@@ -89,12 +89,12 @@ bool buildTranscript(SecureSession* session, const uint8_t* kemCt, size_t kemCtL
     size_t authLen = 0;
     const uint8_t* authPub = session->peerPublicKeyBytes(authLen);
     if (authPub == nullptr || authLen != 65) {
-        ESP_LOGE(TAG, "Transcript: peer public key unavailable (len=%u)",
+        BLE_LOGE(TAG, "Transcript: peer public key unavailable (len=%u)",
                  static_cast<unsigned>(authLen));
         return false;
     }
     if (kemCtLen != kKemCtLen) {
-        ESP_LOGE(TAG, "Transcript: KEM ciphertext length %u != %u",
+        BLE_LOGE(TAG, "Transcript: KEM ciphertext length %u != %u",
                  static_cast<unsigned>(kemCtLen), static_cast<unsigned>(kKemCtLen));
         return false;
     }
@@ -107,7 +107,7 @@ bool buildTranscript(SecureSession* session, const uint8_t* kemCt, size_t kemCtL
         kemCt, kemCtLen,
         encoded, sizeof(encoded));
     if (len == 0) {
-        ESP_LOGE(TAG, "Transcript encoding failed");
+        BLE_LOGE(TAG, "Transcript encoding failed");
         return false;
     }
     return mbedtls_sha256(encoded, len, out, 0) == 0;
@@ -146,15 +146,15 @@ void v2Reset()
 bool v2Offer(SecureSession* session)
 {
     if (!v2Supported() || session == nullptr) {
-        ESP_LOGW(TAG, "v2 not supported on this build");
+        BLE_LOGW(TAG, "v2 not supported on this build");
         return false;
     }
     if (!session->sharedSecretInRam()) {
-        ESP_LOGE(TAG, "v2 requires the ECDH shared secret in RAM");
+        BLE_LOGE(TAG, "v2 requires the ECDH shared secret in RAM");
         return failV2(session);
     }
     if (!session->isSharedSecretReady()) {
-        ESP_LOGE(TAG, "v2 offered before the shared secret is ready");
+        BLE_LOGE(TAG, "v2 offered before the shared secret is ready");
         return failV2(session);
     }
 
@@ -162,7 +162,7 @@ bool v2Offer(SecureSession* session)
 
     int64_t t0 = esp_timer_get_time();
     if (pqc_keypair(s_kemPk, s_kemSk) != 0) {
-        ESP_LOGE(TAG, "ML-KEM keygen failed");
+        BLE_LOGE(TAG, "ML-KEM keygen failed");
         return failV2(session);
     }
     int64_t keygenUs = esp_timer_get_time() - t0;
@@ -170,14 +170,14 @@ bool v2Offer(SecureSession* session)
     if (session->hkdfSha256(session->sessionSalt, sizeof(session->sessionSalt),
                             session->sharedSecretBytes(), SecureSession::ENC_KEYSIZE,
                             kKexInfo, s_k0, sizeof(s_k0)) != 0) {
-        ESP_LOGE(TAG, "K0 derivation failed");
+        BLE_LOGE(TAG, "K0 derivation failed");
         return failV2(session);
     }
 
     uint16_t mtu = (bleConnId != 0) ? ble_att_mtu(bleConnId) : 0;
     const size_t payload = fragmentPayloadForMtu(mtu);
     if (payload < kMinFragmentPayload) {
-        ESP_LOGE(TAG, "ATT MTU %u too small for KEM_PUB fragments", mtu);
+        BLE_LOGE(TAG, "ATT MTU %u too small for KEM_PUB fragments", mtu);
         // Nothing is sent below, so the transmitter would wait for KEM_PUB
         // until its own timeout. Report the real cause instead.
         reportMtuTooSmall(mtu);
@@ -185,7 +185,7 @@ bool v2Offer(SecureSession* session)
     }
     const uint32_t fragCount = handshakeFragmentCount(kKemPkLen, payload);
     if (fragCount > kMaxHandshakeFragments) {
-        ESP_LOGE(TAG, "KEM_PUB needs %lu fragments (max %u)",
+        BLE_LOGE(TAG, "KEM_PUB needs %lu fragments (max %u)",
                  static_cast<unsigned long>(fragCount),
                  static_cast<unsigned>(kMaxHandshakeFragments));
         reportMtuTooSmall(mtu);
@@ -208,7 +208,7 @@ bool v2Offer(SecureSession* session)
         uint8_t plaintext[480];
         pb_ostream_t stream = pb_ostream_from_buffer(plaintext, sizeof(plaintext));
         if (!pb_encode(&stream, toothpaste_HandshakePacket_fields, &fragment)) {
-            ESP_LOGE(TAG, "KEM_PUB fragment encode failed: %s", PB_GET_ERROR(&stream));
+            BLE_LOGE(TAG, "KEM_PUB fragment encode failed: %s", PB_GET_ERROR(&stream));
             return failV2(session);
         }
 
@@ -217,7 +217,7 @@ bool v2Offer(SecureSession* session)
         uint8_t tag[SecureSession::TAG_SIZE];
         if (session->encryptWithKey(s_k0, plaintext, stream.bytes_written,
                                     ciphertext, iv, tag) != 0) {
-            ESP_LOGE(TAG, "KEM_PUB fragment encryption failed");
+            BLE_LOGE(TAG, "KEM_PUB fragment encryption failed");
             return failV2(session);
         }
 
@@ -225,7 +225,7 @@ bool v2Offer(SecureSession* session)
             // No subscriber or a GATT error: retrying the remaining fragments
             // cannot succeed, and the client would wait for a KEM_PUB that
             // never arrives. Fail the offer with a log line instead (B02-O5).
-            ESP_LOGE(TAG, "KEM_PUB fragment %lu/%lu not delivered",
+            BLE_LOGE(TAG, "KEM_PUB fragment %lu/%lu not delivered",
                      static_cast<unsigned long>(i + 1),
                      static_cast<unsigned long>(fragCount));
             return failV2(session);
@@ -238,11 +238,11 @@ bool v2Offer(SecureSession* session)
 
     s_state = V2State::kOffered;
     s_offeredAtMs = static_cast<uint32_t>(esp_timer_get_time() / 1000);
-    ESP_LOGI(TAG,
+    BLE_LOGI(TAG,
              "v2 offered: keygen=%lldus send=%lldus frag=%uB x %lu (MTU=%u), waiting KEM_CT",
              keygenUs, sendUs, static_cast<unsigned>(payload),
              static_cast<unsigned long>(fragCount), mtu);
-    ESP_LOGI(TAG, "v2 stack headroom after keygen: %u bytes",
+    BLE_LOGI(TAG, "v2 stack headroom after keygen: %u bytes",
              static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
     return true;
 }
@@ -254,7 +254,7 @@ bool v2DecryptFragment(SecureSession* session, toothpaste_DataPacket* packet,
         return false;
     }
     if (packet->cryptoSuite != 0) {
-        ESP_LOGW(TAG, "KEM_CT fragment with cryptoSuite=%lu (expected 0)",
+        BLE_LOGW(TAG, "KEM_CT fragment with cryptoSuite=%lu (expected 0)",
                  static_cast<unsigned long>(packet->cryptoSuite));
         return false;
     }
@@ -269,7 +269,7 @@ bool v2HandleMessage(SecureSession* session, uint8_t type,
         return false;
     }
     if (type != kHandshakeKemCt || len != kKemCtLen) {
-        ESP_LOGW(TAG, "unexpected v2 message type=%u len=%u",
+        BLE_LOGW(TAG, "unexpected v2 message type=%u len=%u",
                  static_cast<unsigned>(type), static_cast<unsigned>(len));
         return failV2(session);
     }
@@ -277,7 +277,7 @@ bool v2HandleMessage(SecureSession* session, uint8_t type,
     int64_t t0 = esp_timer_get_time();
     uint8_t ssKem[kSsLen];
     if (pqc_decaps(ssKem, data, s_kemSk) != 0) {
-        ESP_LOGE(TAG, "ML-KEM decapsulation failed");
+        BLE_LOGE(TAG, "ML-KEM decapsulation failed");
         return failV2(session);
     }
     int64_t decapsUs = esp_timer_get_time() - t0;
@@ -303,7 +303,7 @@ bool v2HandleMessage(SecureSession* session, uint8_t type,
     secureZero(salt, sizeof(salt));
 
     if (!ok) {
-        ESP_LOGE(TAG, "v2 session key derivation failed");
+        BLE_LOGE(TAG, "v2 session key derivation failed");
         secureZero(kSess, sizeof(kSess));
         return failV2(session);
     }
@@ -311,13 +311,13 @@ bool v2HandleMessage(SecureSession* session, uint8_t type,
     // A new pairing is enrolled only now, after the hybrid handshake proved
     // that both sides completed it. v1 reconnects have nothing pending.
     if (!session->commitDeferredPairing()) {
-        ESP_LOGE(TAG, "v2 pairing registration failed");
+        BLE_LOGE(TAG, "v2 pairing registration failed");
         secureZero(kSess, sizeof(kSess));
         return failV2(session);
     }
 
     if (session->setSessionKey(kSess) != 0) {
-        ESP_LOGE(TAG, "v2 setSessionKey failed");
+        BLE_LOGE(TAG, "v2 setSessionKey failed");
         secureZero(kSess, sizeof(kSess));
         return failV2(session);
     }
@@ -326,7 +326,7 @@ bool v2HandleMessage(SecureSession* session, uint8_t type,
     memcpy(s_transcript, transcript, sizeof(s_transcript));
     s_state = V2State::kActive;
 
-    ESP_LOGI(TAG,
+    BLE_LOGI(TAG,
              "v2 active: decaps=%lldus total=%lldus, K_sess installed (stack headroom %u B)",
              decapsUs, esp_timer_get_time() - t0,
              static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
@@ -338,7 +338,7 @@ bool v2Poll(SecureSession* session, uint32_t nowMs)
     if (s_state != V2State::kOffered) return false;
     if (nowMs - s_offeredAtMs <= kHandshakeTimeoutMs) return false;
 
-    ESP_LOGW(TAG, "v2 handshake timeout (%u ms), aborting",
+    BLE_LOGW(TAG, "v2 handshake timeout (%u ms), aborting",
              static_cast<unsigned>(kHandshakeTimeoutMs));
     failV2(session);
     return true;

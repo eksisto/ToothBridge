@@ -10,7 +10,8 @@
 2026-12-11T10:15:02.134Z [ble s3] [info] connect device=<id>
 2026-12-11T10:15:02.140Z [web s3 t2] [warn] transport: LINK_LOST
 2026-12-11T10:15:02.141Z [web s3] [info] ble: link up mtu=247
-2026-12-11T10:15:02.142Z [fw] I (1234) BLE: conn=1 connected
+2026-12-11T10:15:02.142Z [fw] I (1234) BLE: s=- conn=1 connected
+2026-12-11T10:15:02.600Z [fw] I (1692) BLE_V3: s=3 Suite-2 AUTH accepted
 ```
 
 | 段 | 含义 |
@@ -18,7 +19,7 @@
 | 时间戳 | 宿主机时钟，ISO-8601 UTC，毫秒精度。板子重启只影响固件自己的 RTOS 计数，不影响这列。页面送来的时间戳会被 Rust 换成自己的，所以它决定不了行的排序 |
 | `[ble s<n>]` | Rust 侧。`s<n>` 是这次连接的会话编号，没有活跃链路时不带 |
 | `[web s<n> t<m>]` | WebView 侧。`s<n>` 同上，`t<m>` 是传输层实例编号（每次 `new TauriTransport()` 递增） |
-| `[fw]` | 固件串口。时间戳由 `tools/uart_capture.py` 在收到整行时打上，板子的 RTOS 计数留在行内 |
+| `[fw]` | 固件串口。时间戳由 `tools/uart_capture.py` 在收到整行时打上，板子的 RTOS 计数留在行内。AUTH 之后的第一方行带 `s=<id>`，其余不带 |
 | `[info]` / `[warn]` / `[error]` | 级别。`error` 表示功能已经失败，`warn` 表示需要看一眼 |
 | `tag: message` | 来源模块与事件。字段跟在后面，形如 `mtu=247` |
 
@@ -35,6 +36,19 @@ grep "device=<id>" .debug/latest.log
 ```
 
 Rust 的 `connect device=<id>` 与前端的 `connect started device=<id>` 用同一个值。失败尝试也会消耗一个编号，所以日志里 `s<n>` 缺号本身表示有一次失败的连接。
+
+固件不分配编号。AUTH 包带着 `DataPacket.clientSessionId`（见 [PROTOCOL.md](PROTOCOL.md)），固件把它写进本连接后续第一方日志行的 `s=`。规则如下：
+
+- 连接建立到 AUTH 之间是 `s=-`。客户端没提供也是 `s=-`。
+- 断开行保留编号，之后回到 `s=-`。所以一条断链能归到会话。
+- 只有 `BLE`、`BLE_TASK`、`BLE_AUTH`、`BLE_V2`、`BLE_V3`、`MSC_SPIKE` 六个 tag 带这个前缀。NimBLE 自己的行（`NimBLE`、`host` 等）不带。
+- 旧固件整段没有 `s=`，旧客户端不发这个字段。三层同号只在两端都升级后成立。
+
+按会话过滤三层日志：
+
+```bash
+.venv/bin/python tools/merge_logs.py | grep -E '\[(ble|web) s3\]|s=3 '
+```
 
 ## 落盘位置
 

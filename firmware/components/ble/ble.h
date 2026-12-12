@@ -81,6 +81,25 @@ extern bool               decryptFailedNotified; // DECRYPT_FAILED notify thrott
 extern bool               unsupportedSuiteNotified; // UNSUPPORTED_SUITE throttle: one per connection
 extern uint16_t           bleConnId;              // NimBLE connection handle, 0 when disconnected
 
+// ------------------------------------------------------------ log scope ---
+// The transmitter assigns its `s<n>` log id to this connection and sends it in
+// DataPacket.clientSessionId on AUTH. Every first-party line of this component
+// then prints it as `s=<id>`, so a UART capture can be filtered by the same key
+// as the WebView and Rust logs (docs/OBSERVABILITY.md). The value is only a
+// correlation key: it is not authenticated and no code path may branch on it.
+// 0 means the client sent none (before AUTH, or a client that predates the
+// field); those lines print `s=-`.
+void bleSetLogSession(uint64_t id);
+// Current id as text for the log prefix; `-` when the client sent none.
+const char* bleLogSession();
+
+// First-party log macros: same as ESP_LOGx with the session id in front. The
+// NimBLE host logs its own lines; those stay unprefixed.
+#define BLE_LOGE(tag, fmt, ...) ESP_LOGE(tag, "s=%s " fmt, bleLogSession(), ##__VA_ARGS__)
+#define BLE_LOGW(tag, fmt, ...) ESP_LOGW(tag, "s=%s " fmt, bleLogSession(), ##__VA_ARGS__)
+#define BLE_LOGI(tag, fmt, ...) ESP_LOGI(tag, "s=%s " fmt, bleLogSession(), ##__VA_ARGS__)
+#define BLE_LOGD(tag, fmt, ...) ESP_LOGD(tag, "s=%s " fmt, bleLogSession(), ##__VA_ARGS__)
+
 enum NotificationType : uint8_t {
     KEEPALIVE,
     RECV_READY,

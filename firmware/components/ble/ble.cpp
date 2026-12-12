@@ -9,6 +9,8 @@
 #include "pqc_worker.h"
 #include "esp_log.h"
 
+#include <cstdio>
+
 #include "host/ble_att.h"
 #include "host/ble_gap.h"
 #include "services/gap/ble_svc_gap.h"
@@ -38,6 +40,33 @@ bool unsupportedSuiteNotified = false;
 // deliver the packet. Read by sendResponse() right after notify() returns.
 bool responseNotifyFailed = false;
 
+// Text form of the client's `s<n>` log id. Written only when a connection starts
+// (none), when AUTH carries one, and when the connection ends; every first-party
+// line reads it. The buffer always holds a terminated string, so a reader never
+// runs past the NUL. A line printed while one of those transitions is being
+// written can show a mix of the old and new digits. Only the connect and
+// disconnect callbacks and packetTask write it, so that touches the boundary
+// lines of a connection and nothing in the middle of a session.
+static char bleLogSessionValue[24] = "-";
+
+const char* bleLogSession()
+{
+  return bleLogSessionValue;
+}
+
+void bleSetLogSession(uint64_t id)
+{
+  if (id == 0) {
+    bleLogSessionValue[0] = '-';
+    bleLogSessionValue[1] = '\0';
+  } else {
+    snprintf(bleLogSessionValue, sizeof(bleLogSessionValue), "%llu",
+             (unsigned long long)id);
+  }
+  // The file-transfer lines are part of the same session.
+  mscSpikeSetLogSession(id);
+}
+
 static const char* TAG = "BLE";
 
 // The BLEServer callback has no disconnect reason. A GAP listener is the only
@@ -48,7 +77,7 @@ static int logGapDisconnect(struct ble_gap_event* event, void* arg)
 {
   (void)arg;
   if (event->type == BLE_GAP_EVENT_DISCONNECT) {
-    ESP_LOGI(TAG, "disconnect conn=%u reason=%d",
+    BLE_LOGI(TAG, "disconnect conn=%u reason=%d",
              event->disconnect.conn.conn_handle,
              event->disconnect.reason);
   }
@@ -86,14 +115,14 @@ static void identityInitTask(void* arg) {
 
 static bool initPqcIdentity() {
   if (!toothpaste::pqcWorkerInit()) {
-    ESP_LOGE(TAG, "PQC worker task creation failed");
+    BLE_LOGE(TAG, "PQC worker task creation failed");
     return false;
   }
 
   IdentityInitCtx ctx = {xSemaphoreCreateBinary(), false};
   if (ctx.done == nullptr) return false;
   if (xTaskCreate(identityInitTask, "PqcIdentity", 24576, &ctx, 2, nullptr) != pdPASS) {
-    ESP_LOGE(TAG, "PqcIdentity task creation failed");
+    BLE_LOGE(TAG, "PqcIdentity task creation failed");
     vSemaphoreDelete(ctx.done);
     return false;
   }
@@ -112,11 +141,15 @@ void DeviceServerCallbacks::onConnect(BLEServer* bluServer)
     bleConnId = bluServer->getConnId();
     int phyRc = ble_gap_set_prefered_le_phy(bleConnId, BLE_GAP_LE_PHY_2M_MASK,
                                             BLE_GAP_LE_PHY_2M_MASK, 0);
+    // No AUTH has arrived yet, so the id is unknown and the lines of this
+    // connection print `s=-` until it does. Cleared before the first line so it
+    // can never inherit the id of the connection that just ended.
+    bleSetLogSession(0);
     // ble_att_mtu() is the local maximum until the peer completes the MTU
     // exchange, so this line is the preference, not the negotiated value. The
     // figures that matter (fragment size, fragment count) are logged by the
     // handshake itself once the exchange has finished.
-    ESP_LOGI(TAG, "conn=%u connected, local MTU max=%u (exchange pending), 2M PHY request rc=%d",
+    BLE_LOGI(TAG, "conn=%u connected, local MTU max=%u (exchange pending), 2M PHY request rc=%d",
              bleConnId, ble_att_mtu(bleConnId), phyRc);
     // A fresh connection starts with no in-flight handshake and no throttles.
     // packetTask applies the reset before it decodes the next packet.
@@ -138,7 +171,7 @@ void DeviceServerCallbacks::onDisconnect(BLEServer* bluServer)
   // getConnectedCount() hasn't decremented yet when this fires, so still shows 1 at true disconnect
   const uint16_t closingConn = bleConnId;
   if (bluServer->getConnectedCount() <= 1) {
-    ESP_LOGI(TAG, "conn=%u disconnected", closingConn);
+    BLE_LOGI(TAG, "conn=%u disconnected", closingConn);
     bleConnId = 0;
     decryptFailedNotified = false; // re-arm the per-connection DECRYPT_FAILED throttle
     unsupportedSuiteNotified = false;
@@ -159,11 +192,16 @@ void DeviceServerCallbacks::onDisconnect(BLEServer* bluServer)
     fileTransferReset();
     if (manualDisconnect) {
       manualDisconnect = false;
+      // Both disconnect lines are already out (the GAP reason line runs from a
+      // NimBLE listener before this callback), so the id may leave the log now:
+      // it belongs to the link that just ended.
+      bleSetLogSession(0);
       stateManager->setState(NOT_CONNECTED);
       return;
     }
     stateManager->setState(DISCONNECTED);
     bluServer->startAdvertising();
+    bleSetLogSession(0);
   }
 }
 
@@ -180,21 +218,21 @@ void InputCharacteristicCallbacks::onWrite(BLECharacteristic* inputCharacteristi
   if (bleLen == 0 || session == nullptr) return;
 
   if (bleLen < SecureSession::IV_SIZE + SecureSession::TAG_SIZE + SecureSession::HEADER_SIZE) {
-    ESP_LOGW(TAG, "Characteristic too short! Received length: %d", bleLen);
+    BLE_LOGW(TAG, "Characteristic too short! Received length: %d", bleLen);
     stateManager->setState(DROP);
     return;
   }
 
-  ESP_LOGD(TAG, "Received %d bytes on input characteristic", bleLen);
+  BLE_LOGD(TAG, "Received %d bytes on input characteristic", bleLen);
 
   RawPacket pkt;
   pkt.len = (bleLen < BLE_MAX_RAW_PACKET) ? (uint16_t)bleLen : (uint16_t)BLE_MAX_RAW_PACKET;
   memcpy(pkt.data, bleData, pkt.len);
 
-  ESP_LOGD(TAG, "Packet queuing took %lld us", esp_timer_get_time() - t0);
+  BLE_LOGD(TAG, "Packet queuing took %lld us", esp_timer_get_time() - t0);
 
   if (xQueueSend(packetQueue, &pkt, 0) != pdTRUE) {
-    ESP_LOGW(TAG, "Packet queue full, dropping packet");
+    BLE_LOGW(TAG, "Packet queue full, dropping packet");
     stateManager->setState(DROP);
   }
 }
@@ -213,19 +251,19 @@ void ResponseCharacteristicCallbacks::onStatus(BLECharacteristic* characteristic
     responseNotifyFailed = true;
     return;
   case ERROR_NO_SUBSCRIBER:
-    ESP_LOGW(TAG, "Response notify dropped: client has not subscribed");
+    BLE_LOGW(TAG, "Response notify dropped: client has not subscribed");
     responseNotifyFailed = true;
     return;
   case ERROR_NOTIFY_DISABLED:
-    ESP_LOGW(TAG, "Response notify dropped: notification not enabled");
+    BLE_LOGW(TAG, "Response notify dropped: notification not enabled");
     responseNotifyFailed = true;
     return;
   case ERROR_GATT:
-    ESP_LOGE(TAG, "Response notify failed: GATT rc=%lu", (unsigned long)code);
+    BLE_LOGE(TAG, "Response notify failed: GATT rc=%lu", (unsigned long)code);
     responseNotifyFailed = true;
     return;
   default:
-    ESP_LOGW(TAG, "Response notify status %d code=%lu", (int)status, (unsigned long)code);
+    BLE_LOGW(TAG, "Response notify status %d code=%lu", (int)status, (unsigned long)code);
     responseNotifyFailed = true;
     return;
   }
@@ -241,12 +279,12 @@ void bleSetup(SecureSession* session)
   // Suite-2 identity package must exist before advertising: clients read it
   // from the read-only identity chunks during pairing.
   if (!initPqcIdentity()) {
-    ESP_LOGE(TAG, "PQC identity initialization failed; suite 2 pairing unavailable");
+    BLE_LOGE(TAG, "PQC identity initialization failed; suite 2 pairing unavailable");
   }
 
   String deviceName;
   session->getDeviceName(deviceName);
-  ESP_LOGI(TAG, "Device name: %s", deviceName.c_str());
+  BLE_LOGI(TAG, "Device name: %s", deviceName.c_str());
 
   const char* gapName = deviceName.length() > 0 ? deviceName.c_str()
                                                 : BLE_DEVICE_DEFAULT_NAME;
@@ -256,7 +294,7 @@ void bleSetup(SecureSession* session)
   BLEDevice::setCustomGapHandler(logGapDisconnect);
   // Ask for MTU 517 so the app can send ~420 B file chunks in one write.
   esp_err_t mtuErr = BLEDevice::setMTU(517);
-  ESP_LOGI(TAG, "preferred ATT MTU 517 (setMTU rc=%d)", mtuErr);
+  BLE_LOGI(TAG, "preferred ATT MTU 517 (setMTU rc=%d)", mtuErr);
 
   bluServer = BLEDevice::createServer();
   // createServer() runs ble_gatts_reset() and ble_svc_gap_init(), and this IDF
@@ -268,7 +306,7 @@ void bleSetup(SecureSession* session)
   // reset so both sources agree, including after a rename + reboot.
   int nameRc = ble_svc_gap_device_name_set(gapName);
   if (nameRc != 0) {
-    ESP_LOGW(TAG, "ble_svc_gap_device_name_set rc=%d", nameRc);
+    BLE_LOGW(TAG, "ble_svc_gap_device_name_set rc=%d", nameRc);
   }
   bluServer->setCallbacks(new DeviceServerCallbacks(session));
 

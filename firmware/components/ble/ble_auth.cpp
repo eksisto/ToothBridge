@@ -25,7 +25,7 @@ bool beginSuite2Auth(toothpaste_DataPacket* packet, SecureSession* session)
   // reservation would survive into a session that never completes.
   session->abortDeferredPairing();
   if (packet->dataLen != 32 || packet->encryptedData.size < 32) {
-    ESP_LOGE(TAG, "Suite-2 AUTH payload must be a 32-byte label (dataLen=%lu size=%u)",
+    BLE_LOGE(TAG, "Suite-2 AUTH payload must be a 32-byte label (dataLen=%lu size=%u)",
              (unsigned long)packet->dataLen, (unsigned)packet->encryptedData.size);
     notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_PEER_UNKNOWN, nullptr, 0);
     return false;
@@ -35,14 +35,14 @@ bool beginSuite2Auth(toothpaste_DataPacket* packet, SecureSession* session)
   memcpy(label, packet->encryptedData.bytes, 32);
   label[32] = '\0';
   if (!isLowerHex(label, 32)) {
-    ESP_LOGE(TAG, "Suite-2 AUTH label is not lowercase hex");
+    BLE_LOGE(TAG, "Suite-2 AUTH label is not lowercase hex");
     notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_PEER_UNKNOWN, nullptr, 0);
     return false;
   }
 
   const bool pairing = (stateManager->getState() == PAIRING);
   if (!pairing && !session->isLabelEnrolled(label)) {
-    ESP_LOGW(TAG, "Suite-2 label is not enrolled: %s", label);
+    BLE_LOGW(TAG, "Suite-2 label is not enrolled: %s", label);
     notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_PEER_UNKNOWN, nullptr, 0);
     stateManager->setState(UNPAIRED);
     return false;
@@ -54,13 +54,13 @@ bool beginSuite2Auth(toothpaste_DataPacket* packet, SecureSession* session)
   // Without this the board sends nothing and the client waits out its 20 s
   // timeout with a generic "handshake failed".
   if (!toothpaste::v3FragmentsFitLink(toothpaste::kV3MaxMessageBytes)) {
-    ESP_LOGE(TAG, "Suite-2 signature does not fit the link; refusing AUTH");
+    BLE_LOGE(TAG, "Suite-2 signature does not fit the link; refusing AUTH");
     toothpaste::v3ReportMtuTooSmall();
     return false;
   }
 
   if (!toothpaste::v3Begin(session, label, pairing)) {
-    ESP_LOGE(TAG, "Suite-2 handshake start failed");
+    BLE_LOGE(TAG, "Suite-2 handshake start failed");
     notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_PEER_UNKNOWN, nullptr, 0);
     stateManager->setState(ERROR);
     return false;
@@ -71,7 +71,7 @@ bool beginSuite2Auth(toothpaste_DataPacket* packet, SecureSession* session)
     // attempt can be retried without another long-press.
     stateManager->setState(READY);
   }
-  ESP_LOGI(TAG, "Suite-2 AUTH accepted (%s), waiting for identity",
+  BLE_LOGI(TAG, "Suite-2 AUTH accepted (%s), waiting for identity",
            pairing ? "PAIRING" : "RECONNECT");
   return true;
 }
@@ -99,30 +99,30 @@ bool generateSharedSecret(toothpaste_DataPacket* packet, SecureSession* session)
     base64InputLen);
 
   if (ret != 0) {
-    ESP_LOGE(TAG, "Base64 decode failed, err %d", ret);
+    BLE_LOGE(TAG, "Base64 decode failed, err %d", ret);
     stateManager->setState(ERROR);
     return false;
   }
-  ESP_LOGD(TAG, "Base64 decoded, peer public key, length: %d", peerKeyLen);
+  BLE_LOGD(TAG, "Base64 decoded, peer public key, length: %d", peerKeyLen);
 
   // A new pairing over v2 is enrolled only after KEM_CT is accepted (batch 3).
   // v1-only clients and ATECC builds keep the immediate-commit behavior.
   const bool deferCommit = (packet->cryptoSuite == 1) && toothpaste::v2Supported();
   if (session->computeSharedSecret(peerKeyArray, peerKeyLen, base64Input,
                                    deferCommit) != 0) {
-    ESP_LOGE(TAG, "Shared secret computation failed");
+    BLE_LOGE(TAG, "Shared secret computation failed");
     stateManager->setState(ERROR);
     return false;
   }
 
-  ESP_LOGI(TAG, "Shared secret computed, AES key derived");
+  BLE_LOGI(TAG, "Shared secret computed, AES key derived");
   memcpy(clientPubKey, base64Input, copyLen + 1);
   clientPubKeyLen = copyLen;
   notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_CHALLENGE,
                        session->sessionSalt, sizeof(session->sessionSalt));
 
   stateManager->setState(READY);
-  ESP_LOGI(TAG, "Pairing mode disabled");
+  BLE_LOGI(TAG, "Pairing mode disabled");
   return true;
 }
 
@@ -130,7 +130,7 @@ bool generateSharedSecret(toothpaste_DataPacket* packet, SecureSession* session)
 // Returns true when CHALLENGE was sent and the session is ready for data.
 bool authenticateClient(toothpaste_DataPacket* packet, SecureSession* session)
 {
-  ESP_LOGD(TAG, "Entered authenticateClient");
+  BLE_LOGD(TAG, "Entered authenticateClient");
 
   // Reconnecting supersedes any pairing that never completed v2. Its
   // registration and ephemeral key must not survive into this session.
@@ -147,12 +147,12 @@ bool authenticateClient(toothpaste_DataPacket* packet, SecureSession* session)
     packet->encryptedData.size);
 
   if (ret != 0) {
-    ESP_LOGE(TAG, "Base64 decode failed, err %d", ret);
+    BLE_LOGE(TAG, "Base64 decode failed, err %d", ret);
     notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_PEER_UNKNOWN, nullptr, 0);
     stateManager->setState(ERROR);
     return false;
   }
-  ESP_LOGD(TAG, "Base64 decoded peer public key, length: %zu", peerKeyLen);
+  BLE_LOGD(TAG, "Base64 decoded peer public key, length: %zu", peerKeyLen);
 
   // Store the base64 key for reference
   clientPubKeyLen = (packet->encryptedData.size < sizeof(clientPubKey) - 1)
@@ -162,13 +162,13 @@ bool authenticateClient(toothpaste_DataPacket* packet, SecureSession* session)
 
   // Load the enrolled client and compute shared secret on-the-fly
   if (!session->loadIfEnrolled(peerKeyArray, peerKeyLen, clientPubKey)) {
-    ESP_LOGW(TAG, "Client not enrolled or shared secret computation failed");
+    BLE_LOGW(TAG, "Client not enrolled or shared secret computation failed");
     notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_PEER_UNKNOWN, nullptr, 0);
     stateManager->setState(UNPAIRED);
     return false;
   }
 
-  ESP_LOGI(TAG, "Client authenticated and shared secret computed");
+  BLE_LOGI(TAG, "Client authenticated and shared secret computed");
 
   notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_CHALLENGE,
                        session->sessionSalt, sizeof(session->sessionSalt));

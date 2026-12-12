@@ -31,6 +31,13 @@ message DataPacket{
     // with ResponseType.UNSUPPORTED_SUITE, never downgraded.
     uint32 cryptoSuite = 9; // 1 - 5 bytes; absent means 0
 
+    // Log correlation id the transmitter assigns to this connection. AUTH only:
+    // the board prints it as `s=<id>` on its own UART lines so one session can
+    // be filtered across WebView, Rust and firmware (docs/OBSERVABILITY.md).
+    // Not authenticated and never an input to a decision; 0 or absent means
+    // the client sent none and the board prints `s=-`.
+    uint64 clientSessionId = 10; // 1 - 10 bytes; absent means 0
+
 }
 
 message EncryptedData{

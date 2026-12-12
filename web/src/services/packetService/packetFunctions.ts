@@ -23,7 +23,14 @@ function toInt32(value: number | undefined | null): number {
 
 // Create an unencrypted DataPacket from an input string.
 // cryptoSuite is the handshake intent on AUTH: 0 = legacy, 1 = request v2.
-export function createUnencryptedPacket(inputString: string, cryptoSuite = 0): Uint8Array<ArrayBuffer> {
+// clientSessionId is this connection's `s<n>` log id; the board prints it as
+// `s=<id>` on its own lines so one session can be filtered across all three
+// layers. It is not authenticated (PROTOCOL.md, DataPacket).
+export function createUnencryptedPacket(
+    inputString: string,
+    cryptoSuite = 0,
+    clientSessionId = 0,
+): Uint8Array<ArrayBuffer> {
     const encoder = new TextEncoder();
     const textData = encoder.encode(inputString); // Encode the input string into a byte array
 
@@ -37,6 +44,9 @@ export function createUnencryptedPacket(inputString: string, cryptoSuite = 0): U
     unencryptedPacket.tag = new Uint8Array(16); // Empty tag for unencrypted packet
     unencryptedPacket.iv = new Uint8Array(12); // Empty IV for unencrypted packet
     unencryptedPacket.cryptoSuite = cryptoSuite;
+    // protoc-gen-es maps uint64 to bigint. 0/absent is the same wire state here:
+    // the board prints `s=-` either way.
+    if (clientSessionId > 0) unencryptedPacket.clientSessionId = BigInt(clientSessionId);
 
     return toBinary(ToothPacketPB.DataPacketSchema, unencryptedPacket);
 }

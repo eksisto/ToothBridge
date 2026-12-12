@@ -77,14 +77,28 @@ export declare type DataPacket = Message<"toothpaste.DataPacket"> & {
 
   /**
    * Identifies how this packet is protected. 0 = legacy P-256 ECDH session
-   * key + AES-256-GCM (the only suite implemented so far). Unknown values
-   * must be rejected with ResponseType.UNSUPPORTED_SUITE, never downgraded.
+   * key + AES-256-GCM, 1 = v2 hybrid ML-KEM-768 + ECDH, 2 = suite 2 pure
+   * PQC (ML-KEM-1024 + ML-DSA-65 identity). Unknown values must be rejected
+   * with ResponseType.UNSUPPORTED_SUITE, never downgraded.
    *
    * 1 - 5 bytes; absent means 0
    *
    * @generated from field: uint32 cryptoSuite = 9;
    */
   cryptoSuite: number;
+
+  /**
+   * Log correlation id the transmitter assigns to this connection. AUTH only:
+   * the board prints it as `s=<id>` on its own UART lines so one session can
+   * be filtered across WebView, Rust and firmware (docs/OBSERVABILITY.md).
+   * Not authenticated and never an input to a decision; 0 or absent means
+   * the client sent none and the board prints `s=-`.
+   *
+   * 1 - 10 bytes; absent means 0
+   *
+   * @generated from field: uint64 clientSessionId = 10;
+   */
+  clientSessionId: bigint;
 };
 
 /**
@@ -417,8 +431,11 @@ export enum ResponsePacket_ResponseType {
   HANDSHAKE_FRAGMENT = 12,
 
   /**
-   * The requested handshake cannot be carried on this link: the negotiated
-   * ATT MTU would need more fragments than the transport allows (32).
+   * The requested handshake cannot be carried on this link. Sent right
+   * after AUTH when the negotiated ATT MTU would need more fragments
+   * than the transport allows (max 32), because truncating the messages
+   * to fit leaves the transmitter waiting for a signature that was
+   * never sent. Transmitter answers by telling the user, not by retrying.
    *
    * @generated from enum value: HANDSHAKE_MTU_TOO_SMALL = 13;
    */
@@ -441,7 +458,11 @@ export declare const ResponsePacket_ResponseTypeSchema: GenEnum<ResponsePacket_R
 export declare type HandshakePacket = Message<"toothpaste.HandshakePacket"> & {
   /**
    * 0 is reserved/invalid. 1 = KEM_PUB (receiver -> transmitter),
-   * 2 = KEM_CT (transmitter -> receiver). Batch 2 defines the payloads.
+   * 2 = KEM_CT (transmitter -> receiver), 3 = CLIENT_IDENTITY
+   * (transmitter -> receiver, suite 2), 4 = BOARD_SIG (receiver ->
+   * transmitter, suite 2), 5 = CLIENT_SIG (transmitter -> receiver,
+   * suite 2). Suite 1 fragments are K0-encrypted; suite 2 fragments are
+   * plaintext and covered by salt + signatures.
    *
    * @generated from field: uint32 type = 1;
    */
@@ -718,7 +739,7 @@ export declare type FileBeginPacket = Message<"toothpaste.FileBeginPacket"> & {
   transferId: number;
 
   /**
-   * 120 bytes, UTF-8
+   * 120 bytes of UTF-8 content (array is 121 with the NUL)
    *
    * @generated from field: string name = 2;
    */
@@ -739,7 +760,7 @@ export declare type FileBeginPacket = Message<"toothpaste.FileBeginPacket"> & {
   sha256: Uint8Array;
 
   /**
-   * 40 bytes, optional
+   * 40 bytes of content, optional (array is 41)
    *
    * @generated from field: string mime = 5;
    */
