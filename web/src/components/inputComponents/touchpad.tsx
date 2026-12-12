@@ -135,7 +135,7 @@ export default function Touchpad({
     }, [captureMouse, onTouchStart, onTouchMove, onTouchEnd, onSendScroll]);
 
     return (
-        <div className="xl:hidden flex flex-col flex-1 my-4 rounded-xl transition-all border border-ash bg-ink relative group overflow-hidden">
+        <div className="xl:hidden flex flex-col flex-1 my-4 min-h-[15rem] rounded-xl transition-all border border-ash bg-ink relative group overflow-hidden">
             <div className="absolute top-2 left-2 z-30">
                 {leftButtonColumn}
             </div>
@@ -144,7 +144,10 @@ export default function Touchpad({
                 {rightButtonColumn}
             </div>
 
-            <div className="pointer-events-none absolute left-0 right-0 top-1/2 z-10 flex w-full -translate-y-1/2 flex-col items-center justify-center gap-2 px-16 text-center select-none">
+            {/* Status panel owns the space between the corner chrome and the
+                bottom dock. It is in flow, so a shrinking window squeezes it
+                instead of letting it slide under the passthrough hint. */}
+            <div className="pointer-events-none relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-hidden px-16 py-2 text-center select-none">
                 {ready ? (
                     <>
                         <span className={`flex h-12 w-12 items-center justify-center rounded-full border ${
@@ -187,14 +190,14 @@ export default function Touchpad({
                 className={`absolute inset-0 rounded-t-xl z-5 touch-none top-0 bottom-16 ${captureMouse ? "bg-background" : ""}`}
             />
 
-            {/* Key Composer */}
+            {/* Bottom dock: key composer or the passthrough hint, stacked in
+                flow above the click buttons instead of overlapping them. */}
             {commandPassthrough ? (
-                <div className="absolute bottom-16 left-0 right-0 z-20">
+                <div className="relative z-20 shrink-0">
                     <KeyComposer onSendKeyboardShortcut={onSendKeyboardShortcut} />
                 </div>
             ) : (
-                <div className="flex flex-col items-center justify-center text-center opacity-70 pointer-events-none select-none text-text px-2 py-1 absolute bottom-16 left-2 right-2 z-20 mb-2 gap-1"
-                    >
+                <div className="relative z-20 flex shrink-0 flex-col items-center justify-center gap-1 px-2 py-1 mb-2 text-center text-text opacity-70 pointer-events-none select-none">
                     <ArrowUpOnSquareStackIcon className="h-5 w-5 opacity-70 flex-shrink-0" />
                     <Typography
                         type="small"
@@ -205,6 +208,10 @@ export default function Touchpad({
                     </Typography>
                 </div>
             )}
+
+            {/* The click buttons are absolutely positioned on the bottom edge;
+                this spacer reserves their strip so the dock never runs into them. */}
+            <div className="h-16 shrink-0" aria-hidden="true" />
 
             {/* Mobile Click Buttons - 2:1:2 ratio */}
             <ClickButtonGroup
