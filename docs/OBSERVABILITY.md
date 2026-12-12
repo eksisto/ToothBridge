@@ -77,7 +77,7 @@ grep -F 'device={"object_path":"/org/bluez/hci0/dev_' .debug/latest.log
 - 文件不缓冲：`tail -f .debug/latest.log` 能实时看到新行。改成正缓冲的代价是这条用法失效。
 - 运行 `src-tauri` 时工作目录通常是 `src-tauri/`，`logging.rs` 会向上找到同时含 `src-tauri/` 与 `web/` 的目录作为仓库根。
 
-串口抓包默认写到 `.debug/uart_latest.log`，每次启动覆盖，不做轮转。
+串口抓包默认写到 `.debug/uart_latest.log`，每次启动覆盖。单文件写满 5 MiB 时改名为 `.debug/uart_prev.log`，再开新文件继续写（见 [SERIAL_DEBUG.md](SERIAL_DEBUG.md)）。
 
 ## 合并串口抓包
 
@@ -87,7 +87,7 @@ grep -F 'device={"object_path":"/org/bluez/hci0/dev_' .debug/latest.log
 .venv/bin/python tools/merge_logs.py
 ```
 
-默认读取 `.debug/latest.log` 与 `.debug/uart_latest.log`，`--host`、`--uart`、`--out` 可改路径。两边时间范围不重叠时，脚本在 stderr 警告：这多半是两次不同的运行，合并出来的顺序没有意义。USB 转串口芯片会缓冲字节，两行相差约 5 ms 以内时顺序可能相反。判断因果时用会话编号与协议序号，不要只看毫秒末位。
+默认读取 `.debug/latest.log` 与 `.debug/uart_latest.log`，`--host`、`--uart`、`--out` 可改路径。抓包轮转过时前半段在 `.debug/uart_prev.log`，合并前先按 [SERIAL_DEBUG.md](SERIAL_DEBUG.md) 的合并一节把两段接起来。两边时间范围不重叠时，脚本在 stderr 警告：这多半是两次不同的运行，合并出来的顺序没有意义。USB 转串口芯片会缓冲字节，两行相差约 5 ms 以内时顺序可能相反。判断因果时用会话编号与协议序号，不要只看毫秒末位。
 
 ## 环境变量
 

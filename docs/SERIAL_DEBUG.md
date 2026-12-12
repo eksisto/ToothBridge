@@ -58,6 +58,8 @@ groups | grep dialout
 
 `--port` 按实际情况替换，默认 `/dev/ttyUSB0`。`--quiet` 只写文件、不打印到终端，`--no-file` 只打印，`--out` 改落盘路径。
 
+文件写满 5 MiB 时轮转：先改名为 `uart_prev.log`（覆盖上一份），再新建一个空的 `uart_latest.log`，新文件第一行是 `[capture] rotated at ...`。这样两个文件就是一次抓包的全部磁盘占用。`--max-bytes` 改阈值，`0` 表示不轮转，小于 4096 的值在启动时报错。轮转后最早的日志会被下一次轮转覆盖，所以要长期保留某一段，运行前先复制一份。
+
 落盘的行格式：
 
 ```text
@@ -111,12 +113,15 @@ EOF
 - 端口不提供 DTR/RTS 控制：打印一次 `warning: cannot control DTR/RTS ... continuing without them`，抓包继续。`--reset` 在这种情况下被忽略并给出警告。
 - 端口打不开（被另一个抓包进程占用、设备不在）：打印 `cannot open <port>: <原因>` 并以退出码 1 结束。原因里含 `multiple access` 或 `busy` 时会多一句“先停掉另一个抓包进程”。
 - 读到一半适配器掉线：打印 `serial read failed: <原因>`，关闭文件并以退出码 1 结束。出错前已经写入的行保留在 `.debug/uart_latest.log` 里，不会回滚。
+- 轮转时改名失败（权限、挂载点只读）：打印一次 `warning: cannot move ...; continuing in the current file`，继续写当前文件。已抓的行不丢，文件会超过 `--max-bytes`，每条记录都会重试改名。
 
-三种情况都不打印 traceback。主机侧可以用 `tools/test_uart_capture.py` 自检（pty 模拟串口，不需要硬件，Linux 之外跳过）：
+这四种情况都不打印 traceback。主机侧可以用 `tools/test_uart_capture.py` 自检（pty 模拟串口，不需要硬件，Linux 之外跳过）：
 
 ```bash
 .venv/bin/python tools/test_uart_capture.py
 ```
+
+测试覆盖七项：无 DTR/RTS 仍能抓包、8192 字符切分、跨 read 的 UTF-8 重组、端口掉线保留已写行、超 `--max-bytes` 轮转到 `uart_prev.log` 且不丢行、改名失败时不丢行、`--max-bytes` 小于一条记录时报错。
 
 ## 合并客户端与串口日志
 
@@ -127,6 +132,15 @@ EOF
 ```
 
 默认合并 `.debug/latest.log` 与 `.debug/uart_latest.log`，按时间输出到终端。`--host`、`--uart`、`--out` 可改路径。
+
+抓包轮转过就有两份文件：`uart_prev.log` 是前半段，`uart_latest.log` 是后半段。合并前先按时间把两段接起来：
+
+```bash
+cat .debug/uart_prev.log .debug/uart_latest.log > /tmp/uart.log 2>/dev/null
+.venv/bin/python tools/merge_logs.py --uart /tmp/uart.log
+```
+
+没有轮转过时 `uart_prev.log` 不存在，这条命令会跳过它（`2>/dev/null` 吞掉那一句报错），`/tmp/uart.log` 仍是完整的 `uart_latest.log`。
 
 USB 转串口芯片会缓冲字节，两行相差约 5 ms 以内时顺序可能相反。判断因果时用 `[web s<n>]` / `[ble s<n>]` 的会话编号、固件行里的 `s=<id>` 和协议序号，不要只看毫秒末位。
 

@@ -8,7 +8,12 @@ against a real port:
   - a run without a newline is split at 8192 characters and the tail is kept;
   - a UTF-8 character split across two read() calls is reassembled;
   - losing the port exits non-zero, keeps the lines already written and names
-    the cause instead of printing a traceback.
+    the cause instead of printing a traceback;
+  - a file that reaches --max-bytes rotates to uart_prev.log and the capture
+    keeps writing;
+  - a rename that fails leaves the capture running instead of dropping the
+    lines it already wrote;
+  - a --max-bytes too small to hold one record is refused at startup.
 
     .venv/bin/python tools/test_uart_capture.py
 
@@ -209,6 +214,101 @@ def check_lost_port_keeps_partial_output() -> None:
         assert "before the failure" in captured_lines(out_path)
 
 
+def check_cap_rotation(module) -> None:
+    """A long capture rotates instead of filling the disk."""
+    max_bytes = 512
+    with tempfile.TemporaryDirectory() as tmp:
+        out_path = pathlib.Path(tmp) / "uart_latest.log"
+        sink = module.CappedSink(out_path, max_bytes)
+        try:
+            for i in range(40):
+                sink.write(f"line {i}")
+        finally:
+            sink.close()
+
+        prev_path = pathlib.Path(tmp) / "uart_prev.log"
+        assert sink.rotations > 0, "a 40-line capture must exceed a 512 B cap"
+        assert prev_path.exists(), "rotation must leave the earlier lines in uart_prev.log"
+        assert sink.bytes_written <= max_bytes, sink.bytes_written
+        # The newest line is the one a failure report needs, so it must stay in
+        # the current file, not in the rotated-away one.
+        latest = captured_lines(out_path)
+        assert any(line.endswith("line 39") for line in latest), latest[-3:]
+        # The marker is deliberately not an `[fw]` line: it is written by the
+        # host, not the board, and must not read as firmware output.
+        first_line = out_path.read_text(encoding="utf-8").splitlines()[0]
+        assert " [capture] rotated at " in first_line, first_line
+        assert "[fw]" not in first_line, first_line
+        # Every line written anywhere is still readable and the two files join
+        # without a gap: rotation renames, it does not drop.
+        previous = captured_lines(prev_path)
+        assert previous, "uart_prev.log must hold the earlier lines"
+        first_kept = latest[0]
+        assert previous[-1].split()[-1] == str(int(first_kept.split()[-1]) - 1), (
+            previous[-1], first_kept,
+        )
+
+    # A cap of 0 means "do not rotate", not "rotate before every line".
+    with tempfile.TemporaryDirectory() as tmp:
+        out_path = pathlib.Path(tmp) / "uart_latest.log"
+        sink = module.CappedSink(out_path, 0)
+        try:
+            for i in range(5):
+                sink.write(f"line {i}")
+        finally:
+            sink.close()
+        assert sink.rotations == 0, sink.rotations
+        assert not (pathlib.Path(tmp) / "uart_prev.log").exists()
+
+
+def check_previous_path(module) -> None:
+    assert module.previous_path(pathlib.Path("/x/uart_latest.log")).name == "uart_prev.log"
+    assert module.previous_path(pathlib.Path("/x/capture.log")).name == "capture.prev.log"
+
+
+def check_rotation_failure_keeps_lines(module) -> None:
+    """A rename that fails must not throw away the capture."""
+    max_bytes = 512
+    with tempfile.TemporaryDirectory() as tmp:
+        out_path = pathlib.Path(tmp) / "uart_latest.log"
+        warnings: list[str] = []
+        sink = module.CappedSink(out_path, max_bytes, announce=warnings.append)
+        real_replace = module.os.replace
+
+        def failing_replace(src, dst):
+            raise OSError(13, "Permission denied")
+
+        module.os.replace = failing_replace
+        try:
+            for i in range(40):
+                sink.write(f"line {i}")
+        finally:
+            module.os.replace = real_replace
+            sink.close()
+
+        # No rotation happened, so nothing may claim one did.
+        assert sink.rotations == 0, sink.rotations
+        assert not (pathlib.Path(tmp) / "uart_prev.log").exists()
+        # Every record is still there, in order: the file grew past the cap
+        # instead of being truncated.
+        lines = captured_lines(out_path)
+        assert [line.split()[-1] for line in lines] == [str(i) for i in range(40)], lines[-3:]
+        # One warning, not one per record: the capture is still running and the
+        # rename is retried on every later record.
+        assert len(warnings) == 1, warnings
+        assert "continuing in the current file" in warnings[0], warnings[0]
+
+
+def check_max_bytes_floor() -> None:
+    """A cap smaller than a record is refused, not silently applied."""
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--max-bytes", "10", "--port", "/dev/nonexistent"],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 2, (result.returncode, result.stderr)
+    assert "--max-bytes" in result.stderr, result.stderr
+
+
 def main() -> int:
     if not sys.platform.startswith("linux"):
         print(f"SKIP: pty capture test is Linux-only (host is {sys.platform})")
@@ -219,6 +319,14 @@ def main() -> int:
     print("PASS DTR/RTS unavailable is a warning, not an exit")
     check_open_error_hint(module)
     print("PASS open/read hint names the other capture process")
+    check_previous_path(module)
+    print("PASS rotation target is uart_prev.log")
+    check_cap_rotation(module)
+    print("PASS a file over --max-bytes rotates and keeps the newest lines")
+    check_rotation_failure_keeps_lines(module)
+    print("PASS a failed rename keeps writing instead of dropping lines")
+    check_max_bytes_floor()
+    print("PASS a --max-bytes below one record is refused")
     check_pty_capture(module)
     print("PASS pty capture: split at 8192 and UTF-8 across reads")
     check_lost_port_keeps_partial_output()
