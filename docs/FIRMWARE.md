@@ -145,6 +145,8 @@ tools/test_storage.sh                      # 主机侧交叉验证
 
 新增日志放在状态迁移与消息完成点，不要放进分片收发循环。BLE 空口有时间预算，DEBUG 构建下每片一行日志会拖慢握手。
 
+握手分片行有一个例外：`ble_taskexec.cpp` 的 `shouldLogFragment()` 让 `HANDSHAKE fragment` 与 `Suite-2 fragment` 两条 DEBUG 行只打首个分片和每第 8 片。测量值：一次 suite-2 握手（19 + 16 + 32 片）原来写 64 行进度日志，占握手窗口 7.6 s 里的 0.61 s UART 时间（115200 8N1）；节流后是 9 行、约 0.09 s。代价是一行丢失时看不出卡在第几片，`HANDSHAKE reassembly timeout` 行仍然报告超时。消息完成行（`HANDSHAKE complete` / `Suite-2 handshake complete`）和拒绝行不受节流。`packetTask` 的 `HANDSHAKE raw=` 外层包日志仍是每包一行，它记录的是 ATT 写入大小与 suite，不是重组进度。
+
 ## 日志里的会话编号
 
 固件不分配 `s<n>`。发射端把编号放在 AUTH 的 `DataPacket.clientSessionId` 里（见 [PROTOCOL.md](PROTOCOL.md)），固件收到后写进本连接后续第一方日志行：`s=3 conn=1 disconnected`。规则如下：

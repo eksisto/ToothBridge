@@ -38,6 +38,22 @@ static uint32_t handshakeNowMs()
   return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
+// One DEBUG line per accepted handshake fragment was the only log volume that
+// grew with the message: one suite-2 handshake (1964 B identity + 1568 B
+// KEM_PUB + 3309 B signature at 104 B per fragment) wrote 64 progress lines,
+// 0.61 s of the handshake window's UART time at 115200. The completion and
+// rejection lines already report the total; what a partial message needs is
+// "how far did it get". Keep the first fragment of each message and every 8th
+// after it, so a stall still shows a position without the per-fragment wall.
+// docs/FIRMWARE.md, "日志级别".
+static constexpr uint32_t kFragmentLogStride = 8;
+static_assert(kFragmentLogStride > 0, "fragment log stride must be non-zero");
+
+static bool shouldLogFragment(uint32_t fragIndex)
+{
+  return fragIndex % kFragmentLogStride == 0;
+}
+
 static bool lockHandshake()
 {
   return s_handshakeLock != nullptr &&
@@ -439,10 +455,12 @@ static void handleHandshakeFragment(toothpaste_DataPacket* packet, SecureSession
              (unsigned long)fragment.fragCount, (unsigned)fragment.data.size);
   }
   else {
-    BLE_LOGD(TAG, "HANDSHAKE fragment type=%u frag=%lu/%lu len=%u buffered=%u",
-             (unsigned)fragment.type, (unsigned long)fragment.fragIndex,
-             (unsigned long)fragment.fragCount, (unsigned)fragment.data.size,
-             (unsigned)s_handshake.messageSize());
+    if (shouldLogFragment(fragment.fragIndex)) {
+      BLE_LOGD(TAG, "HANDSHAKE fragment type=%u frag=%lu/%lu len=%u buffered=%u",
+               (unsigned)fragment.type, (unsigned long)fragment.fragIndex,
+               (unsigned long)fragment.fragCount, (unsigned)fragment.data.size,
+               (unsigned)s_handshake.messageSize());
+    }
   }
 
   unlockHandshake();
@@ -536,10 +554,12 @@ static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* sessi
              (unsigned long)fragment.fragCount, (unsigned)fragment.data.size);
   }
   else {
-    BLE_LOGD(TAG, "Suite-2 fragment type=%u frag=%lu/%lu len=%u buffered=%u",
-             (unsigned)fragment.type, (unsigned long)fragment.fragIndex,
-             (unsigned long)fragment.fragCount, (unsigned)fragment.data.size,
-             (unsigned)s_handshake.messageSize());
+    if (shouldLogFragment(fragment.fragIndex)) {
+      BLE_LOGD(TAG, "Suite-2 fragment type=%u frag=%lu/%lu len=%u buffered=%u",
+               (unsigned)fragment.type, (unsigned long)fragment.fragIndex,
+               (unsigned long)fragment.fragCount, (unsigned)fragment.data.size,
+               (unsigned)s_handshake.messageSize());
+    }
   }
 
   unlockHandshake();
