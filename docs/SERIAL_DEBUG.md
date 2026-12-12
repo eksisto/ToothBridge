@@ -19,7 +19,11 @@ SuperMini 这类不带转串口芯片的板卡必须外接适配器；DevKitC �
 
 ## 验证步骤
 
-前提：适配器和板子都能被系统识别，串口设备存在，当前用户在 `dialout` 组。系统已装 pyserial（3.5）。
+前提：适配器和板子都能被系统识别，串口设备存在，当前用户在 `dialout` 组。抓包脚本需要 pyserial，装法和版本下限见 `tools/uart-capture-requirements.txt`：
+
+```bash
+.venv/bin/pip install -r tools/uart-capture-requirements.txt
+```
 
 ### 第 1 步：确认设备
 
@@ -101,6 +105,18 @@ EOF
 | 看到 BLE / STATE / NimBLE 等日志 | 通信正常，可以调试 |
 | 看到 ROM 横幅，之后无输出 | 通信正常，应用日志要等事件 |
 | 全程 0 字节 | 依次查：TX/RX 是否交叉、杜邦线接触、适配器丝印可能印反（对调两根信号线再试） |
+
+## 抓包出错时
+
+- 端口不提供 DTR/RTS 控制：打印一次 `warning: cannot control DTR/RTS ... continuing without them`，抓包继续。`--reset` 在这种情况下被忽略并给出警告。
+- 端口打不开（被另一个抓包进程占用、设备不在）：打印 `cannot open <port>: <原因>` 并以退出码 1 结束。原因里含 `multiple access` 或 `busy` 时会多一句“先停掉另一个抓包进程”。
+- 读到一半适配器掉线：打印 `serial read failed: <原因>`，关闭文件并以退出码 1 结束。出错前已经写入的行保留在 `.debug/uart_latest.log` 里，不会回滚。
+
+三种情况都不打印 traceback。主机侧可以用 `tools/test_uart_capture.py` 自检（pty 模拟串口，不需要硬件，Linux 之外跳过）：
+
+```bash
+.venv/bin/python tools/test_uart_capture.py
+```
 
 ## 合并客户端与串口日志
 

@@ -1,0 +1,3 @@
+# Capture-side tools (tools/uart_capture.py) and the pty tests that drive them
+# (tools/test_uart_capture.py). pyserial is the only import either needs.
+pyserial>=3.5

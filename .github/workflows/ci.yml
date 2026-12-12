@@ -139,7 +139,7 @@ jobs:
           tools/test_storage.sh
 
   python-probe:
-    name: Python probe transport selftest
+    name: Python probe and UART capture tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -148,9 +148,15 @@ jobs:
           python-version: "3.12"
       - name: Install probe dependencies
         run: pip install -r tools/ble-probe-requirements.txt
+      - name: Install capture dependencies
+        run: pip install -r tools/uart-capture-requirements.txt
       # Fragmentation/reassembly/timeout/bounds self-test; no BLE hardware.
       - name: Run transport selftest
         run: python tools/ble_probe.py --selftest
+      # pty stands in for the adapter: no DTR/RTS, the 8192 split, a UTF-8
+      # character across two reads, and a lost port that keeps written lines.
+      - name: UART capture pty test
+        run: python tools/test_uart_capture.py
 
   web:
     name: Web typecheck and tests

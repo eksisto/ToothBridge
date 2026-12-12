@@ -46,6 +46,34 @@ def host_timestamp() -> str:
     return now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def open_error_hint(message: str) -> str:
+    """A next step for the two errors a second capture hits most often."""
+    text = message.lower()
+    if "multiple access" in text or "busy" in text:
+        return " (another capture process may still hold this port; stop it and retry)"
+    return ""
+
+
+def deassert_modem_lines(port: serial.Serial) -> bool:
+    """Leave DTR/RTS low so the board is not held in reset.
+
+    Not every tty exposes modem control: a bare pty or an adapter whose control
+    lines are not wired can raise OSError here. Capture only needs RX, so a
+    failure is a warning, never a reason to exit.
+    """
+    try:
+        port.dtr = False
+        port.rts = False
+    except (OSError, serial.SerialException) as exc:
+        print(
+            f"warning: cannot control DTR/RTS on {port.port}: {exc}; "
+            "continuing without them",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -71,19 +99,28 @@ def main() -> int:
     try:
         port = serial.Serial(args.port, args.baud, timeout=0.2)
     except serial.SerialException as exc:
-        print(f"cannot open {args.port}: {exc}", file=sys.stderr)
+        print(
+            f"cannot open {args.port}: {exc}{open_error_hint(str(exc))}",
+            file=sys.stderr,
+        )
         return 1
 
-    # Leave both lines deasserted so the chip is not held in reset and GPIO0
-    # stays high. TinyUSB owns the USB PHY, so nothing else drives these.
-    port.dtr = False
-    port.rts = False
+    lines_usable = deassert_modem_lines(port)
 
     if args.reset:
-        line = port.rts if args.line == "rts" else port.dtr
-        setattr(port, args.line, True)
-        time.sleep(0.15)
-        setattr(port, args.line, False)
+        if not lines_usable:
+            print(
+                "warning: --reset ignored: this port cannot drive DTR/RTS",
+                file=sys.stderr,
+            )
+        else:
+            try:
+                line = port.rts if args.line == "rts" else port.dtr
+                setattr(port, args.line, True)
+                time.sleep(0.15)
+                setattr(port, args.line, False)
+            except (OSError, serial.SerialException) as exc:
+                print(f"warning: reset pulse failed: {exc}", file=sys.stderr)
 
     sink = None
     if not args.no_file:
@@ -104,6 +141,7 @@ def main() -> int:
             sys.stdout.flush()
 
     deadline = time.monotonic() + args.seconds
+    failure = 0
     if sink is not None:
         print(f"capturing {args.seconds:g}s to {args.out} (Ctrl-C to stop early)",
               file=sys.stderr)
@@ -127,6 +165,14 @@ def main() -> int:
                 pending = pending[MAX_LINE:]
     except KeyboardInterrupt:
         pass
+    except (serial.SerialException, OSError) as exc:
+        # Keep the lines already written; report the loss and exit non-zero so
+        # a wrapper script does not mistake a dead capture for a clean run.
+        print(
+            f"serial read failed: {exc}{open_error_hint(str(exc))}",
+            file=sys.stderr,
+        )
+        failure = 1
     finally:
         pending += decoder.decode(b"", final=True)
         remainder = pending.rstrip("\r")
@@ -137,7 +183,7 @@ def main() -> int:
             sink.close()
         destination = f" -> {args.out}" if sink is not None else ""
         print(f"{total} bytes{destination}", file=sys.stderr)
-    return 0
+    return failure
 
 
 if __name__ == "__main__":
