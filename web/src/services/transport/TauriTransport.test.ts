@@ -143,12 +143,39 @@ describe("TauriTransport listener lifecycle", () => {
 
     it("does not close the Rust session when only scan() ran", async () => {
         // cancelDeviceSelection() disconnects a parked transport that never
-        // connected. ble_disconnect is global, so firing it late could close
-        // the next connection.
+        // connected, so it has no session id to name. Firing a close anyway
+        // could land after the next ble_connect.
         const transport = new TauriTransport();
         await transport.scan("svc");
         h.invoke.mockClear();
         await transport.disconnect();
+        expect(h.invoke).not.toHaveBeenCalled();
+    });
+
+    it("closes only the session it owns", async () => {
+        // A superseded transport's disconnect used to close whatever link was
+        // current. Naming the session keeps it aimed at its own link.
+        h.sessionId = 7;
+        const transport = new TauriTransport();
+        await transport.connect("dev-1");
+        h.invoke.mockClear();
+
+        await transport.disconnect();
+
+        expect(h.invoke).toHaveBeenCalledWith("ble_disconnect", { expectedSessionId: 7 });
+    });
+
+    it("does not send a close when connect never returned an id", async () => {
+        h.invoke.mockImplementationOnce(async (command: string) => {
+            if (command === "ble_connect") throw new Error("connect failed");
+            return undefined;
+        });
+        const transport = new TauriTransport();
+        await expect(transport.connect("dev-1")).rejects.toThrow("connect failed");
+        h.invoke.mockClear();
+
+        await transport.disconnect();
+
         expect(h.invoke).not.toHaveBeenCalled();
     });
 

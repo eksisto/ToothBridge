@@ -135,6 +135,8 @@ grep -F 'device={"object_path":"/org/bluez/hci0/dev_' .debug/latest.log
 - 用户主动断开：WebView 在清理会话作用域之前写 `[web s<n>] ... link closed on request`。这条生命周期行带会话号，能和三层的其余行一起过滤。只有开过链路才写：设备选择阶段那个已扫描但未连接的 transport，以及握手失败横幅上根本没有 transport 的情况，只写 `disconnect requested`。
 - 意外断链：Rust 写 `[ble s<n>] link lost; notifying the frontend`，WebView 收到事件后写 `[web s<n>] ... LINK_LOST`。两条都带会话号。
 
+`ble_disconnect` 的 Rust 命令参数是 `expectedSessionId`（必填）：只有当前会话号等于它时才关闭，旧 transport 迟到的断开不会关掉新链路。前端没有会话号（只扫描过，或连接在拿到编号前失败）时不调用它；下一次 `ble_connect` 会清理遗留状态。命令层不接受“关掉当前链路”的无参调用，清理只发生在 `ble_connect` 自己内部。
+
 ## 断链后的失败提示
 
 失败发生时，导航栏先显示失败分类和 `step`。链路随即断开时，`failure` 会被清掉，但同一份归因会保留成「上次连接失败」条：分类文案、`step`、以及失败所在设备的名称。

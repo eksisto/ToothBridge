@@ -74,7 +74,7 @@ struct BleState {
     // start_notify again after a reconnect registers a second handler, so
     // every value is delivered twice and the receiver mistakes the duplicate
     // last fragment for an out-of-order one. Keep the set so subscribe() is
-    // idempotent and close_session() can stop them explicitly.
+    // idempotent and teardown() can stop them explicitly.
     subscribed: HashSet<Uuid>,
     // Notification forwarder and link watcher for this session. They are
     // aborted before a new connect() and on disconnect(); without this every
@@ -106,12 +106,54 @@ fn log(session: Option<u64>, level: &str, message: &str) {
 }
 
 // Drop the current session: stop its tasks and disconnect the peripheral.
-// Called before a new connect (a stale session would keep the board's single
-// connection slot and duplicate every notification) and from ble_disconnect.
-async fn close_session() {
-    let old = state().lock().await.take();
+// Called before a new connect, whose contract is "start from a clean slate"
+// rather than "close this one link": a stale session would keep the board's
+// single connection slot and duplicate every notification.
+async fn close_current_session() {
     SESSION.fetch_add(1, Ordering::SeqCst);
-    let Some(mut old) = old else { return };
+    let old = state().lock().await.take();
+    if let Some(old) = old {
+        teardown(old).await;
+    }
+}
+
+// Close the link only when it is the one the caller names. A transport that was
+// superseded while its request was in flight names the old id and must not tear
+// down the newer link.
+async fn close_session(expected: u64) {
+    let (closed, current) = {
+        let mut guard = state().lock().await;
+        let current = guard.as_ref().map(|s| s.session);
+        // Compare and take under one lock: a connect that slipped in between
+        // would otherwise be closed by a request aimed at the old link.
+        let closed = if requests_current_session(current, expected) {
+            guard.take()
+        } else {
+            None
+        };
+        (closed, current)
+    };
+    let Some(old) = closed else {
+        // Log outside the state lock: the sink writes to stdout and a file.
+        log(
+            None,
+            "info",
+            &format!(
+                "ignoring disconnect for session {expected} (current {})",
+                current
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| "none".into())
+            ),
+        );
+        return;
+    };
+    SESSION.fetch_add(1, Ordering::SeqCst);
+    teardown(old).await;
+}
+
+/// Stop the tasks of a session already removed from the state and drop its
+/// peripheral link, so the board can advertise again.
+async fn teardown(mut old: BleState) {
     log(Some(old.session), "info", "session closed");
     for task in old.tasks.drain(..) {
         task.abort();
@@ -124,6 +166,12 @@ async fn close_session() {
         }
         let _ = peripheral.disconnect().await;
     }
+}
+
+/// A disconnect may only close the link it names. `None` is a state without a
+/// link, which no request matches.
+fn requests_current_session(current: Option<u64>, expected: u64) -> bool {
+    current == Some(expected)
 }
 
 /// Drop links that a previous process left behind.
@@ -253,11 +301,12 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
     // A connect while a session is already open used to spawn a second
     // notification forwarder + watcher and overwrite the state, so every
     // notification was delivered N times and a stale watcher could tear down
-    // the new session. Tear the old one down first.
-    close_session().await;
+    // the new session. Tear the old one down first, whatever its id: this call
+    // is the cleanup, not a request aimed at one link.
+    close_current_session().await;
     let session = SESSION_ID.fetch_add(1, Ordering::SeqCst) + 1;
-    // Captured after close_session(), so tasks spawned below stop as soon as a
-    // later close bumps the generation.
+    // Captured after close_current_session(), so tasks spawned below stop as
+    // soon as a later close bumps the generation.
     let generation = SESSION.load(Ordering::SeqCst);
     log(Some(session), "info", &format!("connect device={device_id}"));
 
@@ -511,8 +560,27 @@ pub async fn ble_write(
 }
 
 #[tauri::command]
-pub async fn ble_disconnect() -> Result<(), String> {
-    close_session().await;
+pub async fn ble_disconnect(expected_session_id: u64) -> Result<(), String> {
+    close_session(expected_session_id).await;
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::requests_current_session;
+
+    #[test]
+    fn a_close_only_matches_the_link_it_names() {
+        assert!(requests_current_session(Some(3), 3));
+        assert!(!requests_current_session(Some(4), 3));
+        // Nothing open is not the link the request names.
+        assert!(!requests_current_session(None, 3));
+    }
+
+    #[test]
+    fn a_request_for_a_superseded_link_leaves_the_newer_one_open() {
+        // The state moved on to session 4 while session 3's disconnect was in
+        // flight; the guard is what keeps 4 alive.
+        assert!(!requests_current_session(Some(4), 3));
+    }
+}

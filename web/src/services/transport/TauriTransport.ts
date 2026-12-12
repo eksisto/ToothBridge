@@ -110,10 +110,6 @@ export class TauriTransport implements Transport {
     // Keep the value here so a backend that does report it needs no frontend
     // change.
     private connectedMtu: number | null = null;
-    // True once ble_connect was invoked. A transport that only ran scan() has
-    // no Rust session; calling the global ble_disconnect there could land
-    // after the next ble_connect and close the new link.
-    private connectAttempted = false;
 
     constructor() {
         this.diagId = openDiagnosticTransport();
@@ -226,7 +222,6 @@ export class TauriTransport implements Transport {
             throw new Error("connect() called on a released transport");
         }
         await this.ensureListeners();
-        this.connectAttempted = true;
         const connected = await invoke<ConnectedDevice>("ble_connect", { deviceId: id });
         this.connectedMtu = connected.mtu;
         this.sessionId = connected.sessionId ?? null;
@@ -305,12 +300,17 @@ export class TauriTransport implements Transport {
     }
 
     async disconnect(): Promise<void> {
-        const attempted = this.connectAttempted;
-        this.connectAttempted = false;
+        // Read before releaseListeners(), which drops it. This is also the only
+        // "did I open a link" signal needed: Rust returns the id only on a
+        // successful connect, so a scanner-only transport and a connect that
+        // failed both leave it null. Neither may call ble_disconnect: the next
+        // ble_connect closes whatever the failed attempt left behind, and a
+        // late request from this instance would close the newer link.
+        const sessionId = this.sessionId;
         this.connectedMtu = null;
         this.releaseListeners();
-        // A scanner-only transport never opened a backend session; skip the
-        // global close so it cannot race a newer ble_connect.
-        if (attempted) await invoke("ble_disconnect");
+        if (sessionId !== null) {
+            await invoke("ble_disconnect", { expectedSessionId: sessionId });
+        }
     }
 }
