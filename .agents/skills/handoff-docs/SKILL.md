@@ -39,9 +39,9 @@ description: 写或清理跨会话交接文档时必须使用。适用于排查�
 
 ## 第 2 步：放哪里
 
-- 文件路径固定为仓库根目录 `HANDOFF.md`，同一时间只保留一份。
-- 根 `.gitignore` 已排除它。交接文档不进 commit，也不放进 `docs/`。
-- 不新建 `docs/XXX_HANDOFF.md`。`docs/` 只放长期文档，出现在那里的东西要能长期维护。
+- 文件路径固定为 `plans/HANDOFF.md`，同一时间只保留一份。
+- 根 `.gitignore` 已排除整个 `plans/`。交接文档跟计划一起放在这里，不进 commit，也不放进 `docs/`。
+- 不要把交接内容写成 `docs/XXX_HANDOFF.md`。`docs/` 只放长期文档，出现在那里的东西要能长期维护。
 
 ## 第 3 步：写什么
 
@@ -60,8 +60,8 @@ description: 写或清理跨会话交接文档时必须使用。适用于排查�
 
 1. 把本次学到的事实写进永久文档。写实测数字、约束、判据，不写排查过程。
 2. 检查永久文档里有没有指向交接文档的链接，删掉。链接会在删除文件后变成死链。
-3. 删除 `HANDOFF.md`。
-4. 验证：`git status --short` 里没有交接文件，`grep -rn "HANDOFF" docs/` 无输出。
+3. 删除 `plans/HANDOFF.md`。
+4. 验证：`git status --short` 里没有交接文件，`ls plans/` 里没有本轮的交接文件，`grep -rn "HANDOFF" docs/` 无输出。
 
 四步没做完，交接不算结束。中途放弃排查也要做第 1 步和第 3 步：把已确认的半截事实写进永久文档，再删交接文档。
 

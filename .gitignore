@@ -15,9 +15,6 @@ firmware/build*/
 firmware/sdkconfig_*
 firmware/sdkconfig.old
 
-# Temporary handoff document (see .agents/skills/handoff-docs)
-HANDOFF.md
-
 # Machine-specific toolchain paths
 .agents/environment.local.md
 
@@ -35,6 +32,7 @@ src-tauri/gen/
 # Desktop diagnostics sink
 .debug/
 
-# Docs
+# Transient docs
+plans/
 TODO.md
 docs/reports

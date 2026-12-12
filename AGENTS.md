@@ -15,7 +15,9 @@
 - `src-tauri/`：桌面客户端。`ble.rs` 访问 BLE，`secrets.rs` 用系统钥匙串，`input.rs` 是可选全局捕获。
 - `shared/`：Protobuf 线协议唯一来源。
 - `tools/`：BLE 探针、主机回归、烧录与签名脚本。
-- `docs/`：协议、固件、构建、存储与安全的权威文档。`docs/reports/`、`TODO.md` 是本地草稿，已 gitignore。
+- `docs/`：协议、固件、构建、存储与安全的权威文档，只放长期知识。
+- `plans/`：临时文档，已 gitignore。放进行中的实施计划与跨会话交接文档。结论要并入 `docs/`，计划不再需要时删文件。
+- `docs/reports/`、`TODO.md` 是本地草稿，已 gitignore。
 - `hardware/`：PCB 生产文件，无代码。
 
 ## 常用命令
