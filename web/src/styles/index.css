@@ -13,10 +13,95 @@
 @tailwind components;
 @tailwind utilities;
 
-/* The whole app is a dark instrument; declaring it also fixes native form
-   controls (textareas, selects) and scrollbars in both WebView and browser. */
-:root {
+/* Theme tokens.
+
+   Every colour in the UI resolves through these variables: tailwind.config.js
+   reads styles/colors.ts, which maps each palette name to
+   rgb(var(--c-<name>) / <alpha-value>). Two consequences worth keeping:
+
+   - opacity modifiers (bg-ash/60) keep working, because the variables hold
+     space-separated RGB channels rather than a finished colour;
+   - the variables cascade, so a subtree can pin itself to one theme by setting
+     data-theme on its root (the About page's simulated target desktop does).
+
+   Dark is the product's instrument look and the default. Light is opt-in and
+   remembered per install (context/ThemeContext.tsx). Keep the two blocks'
+   key sets identical (ThemeContext.test.ts fails otherwise); color-scheme also
+   fixes native form controls (textareas, selects) and scrollbars in both
+   WebView and browser.
+
+   The dark selectors exclude the light theme by hand instead of relying on
+   source order: `<html data-theme="light">` matches both blocks, and swapping
+   the blocks would otherwise silently drop the light theme. */
+:root:not([data-theme="light"]),
+[data-theme="dark"] {
   color-scheme: dark;
+
+  --c-primary: 0 168 120; /* link ready / verified */
+  --c-secondary: 221 64 88; /* error, key mismatch, destructive actions */
+  --c-text: 231 237 244;
+  --c-background: 11 14 18; /* app well behind the panels */
+  --c-ink: 18 22 29; /* panel surface */
+  --c-face: 21 27 36; /* panel header rails, raised chrome */
+  --c-well: 13 17 23; /* inset surfaces (scope screen, editor bed) */
+  --c-ash: 36 44 54; /* borders, hover fills */
+  --c-orange: 222 98 64; /* attention, pairing required */
+  --c-dust: 139 149 163; /* secondary text, disabled icons */
+  --c-blueish: 111 166 255; /* verifying, scanning */
+  --c-graphite: 64 75 88; /* strong borders, disabled text */
+
+  --grid-line: rgba(231 237 244 / 0.045);
+  --chrome-thumb: #242c36; /* scrollbar thumb, needs a full colour */
+  --selection-bg: rgba(0 168 120 / 0.3);
+  --selection-fg: #ffffff;
+  --focus-ring: #00a878;
+  --spotlight: rgba(255 255 255 / 0.25);
+  --key-lip: rgba(0 0 0 / 0.35); /* the shadow under an on-screen keycap */
+  --panel-shadow: 0 1px 0 rgba(255 255 255 / 0.03) inset, 0 8px 24px rgba(0 0 0 / 0.35);
+  /* Status-dot halos and the connection-progress sweep. Separate from --c-*
+     because they need their own alpha, and the alpha differs per theme: a halo
+     that reads as a hint on a dark well glares on a white panel. */
+  --glow-primary: rgba(0 168 120 / 0.8);
+  --glow-secondary: rgba(221 64 88 / 0.75);
+  --glow-orange: rgba(222 98 64 / 0.75);
+  --glow-blueish: rgba(111 166 255 / 0.75);
+  --progress-fill: rgba(79 172 254 / 0.2);
+}
+
+/* Light theme. The four status hues keep their firmware semantics (ready,
+   mismatch, attention, verifying) but are darkened until they carry body text
+   on a white panel: all four clear 4.5:1 against --c-background. */
+[data-theme="light"] {
+  color-scheme: light;
+
+  --c-primary: 0 117 81;
+  --c-secondary: 188 47 71;
+  --c-text: 15 23 32;
+  --c-background: 231 235 240;
+  --c-ink: 255 255 255;
+  --c-face: 243 246 250;
+  --c-well: 241 244 248;
+  --c-ash: 210 218 227;
+  --c-orange: 169 66 25;
+  --c-dust: 86 96 110;
+  --c-blueish: 42 95 176;
+  --c-graphite: 163 174 188;
+
+  --grid-line: rgba(15 23 32 / 0.06);
+  --chrome-thumb: #c3ccd7;
+  --selection-bg: rgba(0 117 81 / 0.18);
+  --selection-fg: #0f1720;
+  --focus-ring: #007551;
+  --spotlight: rgba(15 23 32 / 0.08);
+  --key-lip: rgba(15 23 32 / 0.18);
+  --panel-shadow: 0 1px 0 rgba(255 255 255 / 0.9) inset, 0 8px 24px rgba(15 23 32 / 0.1);
+  /* Same halos at a lower alpha: on a light panel the dark-status hue at the
+     dark theme's alpha reads as a stain rather than a glow. */
+  --glow-primary: rgba(0 117 81 / 0.45);
+  --glow-secondary: rgba(188 47 71 / 0.45);
+  --glow-orange: rgba(169 66 25 / 0.45);
+  --glow-blueish: rgba(42 95 176 / 0.45);
+  --progress-fill: rgba(42 95 176 / 0.22);
 }
 
 /* Prevent pull-to-refresh and overscroll reload */
@@ -27,21 +112,21 @@ html, body {
 
 @layer base {
   ::selection {
-    background: rgba(0, 168, 120, 0.30);
-    color: #ffffff;
+    background: var(--selection-bg);
+    color: var(--selection-fg);
   }
 
   /* Thin, quiet scrollbars that match the panel chrome */
   * {
     scrollbar-width: thin;
-    scrollbar-color: #242c36 transparent;
+    scrollbar-color: var(--chrome-thumb) transparent;
   }
   *::-webkit-scrollbar {
     width: 8px;
     height: 8px;
   }
   *::-webkit-scrollbar-thumb {
-    background: #242c36;
+    background: var(--chrome-thumb);
     border-radius: 4px;
   }
   *::-webkit-scrollbar-track {
@@ -51,7 +136,7 @@ html, body {
   /* Keyboard navigation: a visible ring on interactive elements.
      Mouse clicks keep their own styling and don't flash a ring. */
   :focus-visible {
-    outline: 2px solid #00a878;
+    outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
     border-radius: 2px;
   }
@@ -65,11 +150,31 @@ html, body {
   }
 }
 
+/* Theme switches cut, they do not fade. Many surfaces carry Tailwind
+   transition-colors, and animating them makes the swap a patchwork where only
+   part of the UI moves. ThemeContext adds this class around the attribute
+   swap and removes it one frame later. */
+.theme-switching,
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+  transition: none !important;
+}
+
 /* The mark's weight sits in its lower half, so a box-centred logo reads as
    sunk against a wordmark. Lift it by 8% of its own height; the fixed
-   percentage scales with the rendered size. */
+   percentage scales with the rendered size.
+
+   Rendered as a mask instead of an <img>: the SVG stays the single source of
+   the shape (and keeps the light fill the desktop icon pipeline reads), while
+   the painted mark takes the surrounding text colour. Without that, a light
+   surface would render the mark nearly invisible. */
 .brand-mark {
+  display: inline-block;
+  background-color: currentColor;
   transform: translateY(-8%);
+  -webkit-mask: url("../assets/ToothBrush.svg") no-repeat center / contain;
+  mask: url("../assets/ToothBrush.svg") no-repeat center / contain;
 }
 
 /* Spotlight card - a mouse-following radial highlight (reactbits.dev/components/spotlight-card) */.card-spotlight {
@@ -86,7 +191,7 @@ html, body {
   border-radius: inherit;
   background: radial-gradient(
     circle 200px at var(--mouse-x, 50%) var(--mouse-y, 50%),
-    var(--spotlight-color, rgba(255, 255, 255, 0.25)),
+    var(--spotlight),
     transparent 80%
   );
   opacity: 0;

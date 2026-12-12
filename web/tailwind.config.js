@@ -26,8 +26,10 @@ export default {
         ...appColors,
       },
       boxShadow: {
-        // Soft panel elevation for cards and floating chips
-        panel: '0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px rgba(0, 0, 0, 0.35)',
+        // Soft panel elevation for cards and floating chips. Per-theme, because
+        // the dark inset highlight is invisible on white and the drop shadow has
+        // to be much lighter there.
+        panel: 'var(--panel-shadow)',
       },
       keyframes: {
         fadeout: {

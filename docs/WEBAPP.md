@@ -112,6 +112,7 @@ python3 tools/firmware_signing_key.py init \
 | `src/lib/diagnostics.ts` | 诊断日志唯一格式：宿主机时间戳、`[web s<n> t<m>]` 前缀、字段白名单、最近 200 条环形缓冲。桌面端无条件转发给 Rust，每次启动新建 `.debug/latest.log`（上一次转 `prev.log`），格式与落盘位置见 [OBSERVABILITY.md](OBSERVABILITY.md) |
 | `src/context/ECDHContext.tsx` | ECDH P-256 密钥对、公钥压缩/解压、HKDF 派生 AES 密钥、加解密、完整握手 |
 | `src/context/DuckyscriptContext.tsx` | 脚本文件管理，数据来自 DuckyscriptService |
+| `src/context/ThemeContext.tsx` | 亮色/暗色主题的存储键与切换。配色值在 `src/styles/index.css`，见下文「主题」 |
 | `src/services/packetService/` | ToothPacket 构造（`packetFunctions.ts`）、生产者-消费者队列（`PacketQueue.ts`） |
 | `src/services/inputHandlers/` | 键盘鼠标事件转 HID 包（`HIDMap`、`keyboardHandler`、`mouseHandler`）、屏上键盘键位解析（`screenKeyboard.ts`）、实时输入 hooks（`liveCaptureHooks.ts`） |
 | `src/services/localSecurity/` | `EncryptedStorage.ts`（IndexedDB 加密）、`AuthStateManager.ts`（认证状态机） |
@@ -120,6 +121,24 @@ python3 tools/firmware_signing_key.py init \
 | `src/services/firmware/` | 发布清单解析、ML-DSA-65 签名验证、二进制哈希比对（`manifest.ts`）；内置公钥 `firmwarePublicKey.json` |
 
 协议常量（服务 UUID、特征 UUID）在 `BLEContext.tsx` 与固件 `ble.h` 各定义了一份，改动协议时两处同步，详见 [PROTOCOL.md](PROTOCOL.md)。
+
+## 主题（亮色 / 暗色）
+
+默认暗色。Navbar 右侧、语言切换器左边的太阳/月亮按钮切换主题，选择存在 `localStorage` 的 `toothpaste.theme`。
+
+颜色只在一处定义：`src/styles/index.css` 给两种主题各写一块 CSS 变量（`--c-<name>`）。`src/styles/colors.ts` 把调色板名映射到这些变量，`tailwind.config.js` 再把它们挂到 `colors`。`bg-ink`、`text-dust/90` 这类类名在两种主题下都成立，不需要 `dark:` 变体。
+
+- 变量存空格分隔的 RGB 通道（`0 168 120`），不是现成的颜色。Tailwind 的透明度修饰符（`bg-ash/60`）靠这个格式拼出 `rgb(var(--c-ash) / 0.6)`。
+- 新增一个颜色：在 index.css 两个主题块里各加一行 `--c-<name>`，再在 colors.ts 加同名映射。`ThemeContext.test.ts` 会校验两个块的键集一致、`--c-*` 与 colors.ts 一一对应，漏一处测试就红。
+- 状态色的底色上不要写 `text-text`。`--c-text` 跟着主题翻（暗色近白、亮色近黑），而四个状态色是按**白色前景**调的：亮色版压暗到 `text-white` 有 5.7–6.3:1，换成 `text-text` 只剩 2.9–3.2:1。写 `bg-primary` 就配 `text-white`，与其余状态色按钮保持一致。
+- 四个状态色（primary / secondary / orange / blueish）在两种主题下含义相同，对应固件 LED 的语义。亮色版是压暗的同色相，作为正文压在白色面板上也不低于 4.5:1。
+- 状态点光晕（`--glow-*`）和连接进度条（`--progress-fill`）是辅助 token：只写在 index.css 两个块里，不进 colors.ts（它们自带透明度，做不成 Tailwind 色板项）。亮色下 alpha 更低，否则在白色面板上看着像污渍。
+- 子树可以单独锁一套配色：根元素加 `data-theme="dark"` 或 `"light"` 即可，变量按 DOM 继承。关于页演示区的「已配对设备」固定在暗色，它画的是目标主机的桌面，不是客户端自己的界面。
+- 两个主题块的先后顺序不影响结果：暗色选择器写成 `:root:not([data-theme="light"])`，不会和 `<html data-theme="light">` 同时命中。别把两条变回普通 `:root` + `[data-theme="light"]`，那样谁在前谁生效。
+- 切换是瞬时的。`applyTheme` 改 `data-theme` 时给 `<html>` 加 `theme-switching`，这两帧内关掉所有 `transition`。不加这一步，带 `transition-colors` 的面板会各自淡出，其余面板直接变色，看起来是半套动画。
+- 主题写入只走一条路径：`ThemeProvider` 里的 `useLayoutEffect` 调 `applyTheme`，切换时 `toggleTheme` 只写 `localStorage`。改成被动 `useEffect` 会让图标比配色早一帧。
+- `index.html` 的内联脚本在首次绘制前把存储的主题写到 `<html>` 上，亮色用户加载时不会先闪一下暗色；同一个脚本把 `theme_color` 也改成亮色背景，否则浏览器/PWA 外框要等到 React 挂载才跟上。这个 key 和亮色背景值都和 `ThemeContext` 重复了一份，`ThemeContext.test.ts` 会对照两边。
+- `vite.config.ts` 的 PWA `theme_color` 是静态值，保持暗色背景。`index.html` 的 `<meta name="theme-color">` 初值同样是暗色，切换主题时由 `applyTheme` 改写。
 
 ## 输入流水线
 

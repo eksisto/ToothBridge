@@ -55,7 +55,8 @@ export interface GridBackgroundProps {
 export default function GridBackground({
   filledSquares = [],
   squareSize = 50,
-  borderColor = 'rgba(255, 255, 255, 0.05)',
+  // Theme token from styles/index.css; the caller passes the same variable.
+  borderColor = 'var(--grid-line)',
   borderWidth = 1,
   backgroundColor = 'transparent',
   onDimensionsChange

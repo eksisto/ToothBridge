@@ -143,10 +143,10 @@ export default function HeroSection() {
                 </div>
 
                 <div className="flex flex-col gap-1.5 max-w-xl">
-                    <Typography type="h5" className="font-body text-white leading-relaxed mb-0">
+                    <Typography type="h5" className="font-body text-text leading-relaxed mb-0">
                         {t('about.hero.line1')}
                     </Typography>
-                    <Typography type="h5" className="font-body text-white leading-relaxed">
+                    <Typography type="h5" className="font-body text-text leading-relaxed">
                         {t('about.hero.line2')}
                     </Typography>
                     <TypingAnimation

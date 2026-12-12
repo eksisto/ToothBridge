@@ -1,6 +1,6 @@
 # 应用图标
 
-桌面端图标由 `web/src/assets/ToothBrush.svg` 生成。它同时是网页界面里的标志，全仓库只维护这一份。填充色用界面文字色 `#E7EDF4`（定义在 `web/src/styles/colors.ts`）。
+桌面端图标由 `web/src/assets/ToothBrush.svg` 生成。它同时是网页界面里的标志，全仓库只维护这一份。文件里的填充色是暗色主题的文字色 `#E7EDF4`（`web/src/styles/index.css` 的 `--c-text`）。网页界面用 CSS mask 取当前主题的文字色渲染这个标志，所以填充色只影响这里生成的桌面图标。
 
 在仓库根目录重新生成：
 

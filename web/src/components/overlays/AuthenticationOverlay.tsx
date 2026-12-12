@@ -194,9 +194,9 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                             // @ts-expect-error
                             loading={isLoading.toString()}
                             disabled={isLoading || !password.trim()}
-                            className='w-full min-h-10 mb-3 bg-primary text-text hover:bg-primary-ash active:bg-primary-active flex flex-wrap items-center justify-center p-2'
+                            className='w-full min-h-10 mb-3 bg-primary text-white hover:bg-primary/85 active:bg-primary/75 flex flex-wrap items-center justify-center p-2'
                         >
-                            <Typography type="h6" className={`text-text font-sans normal-case font-semibold ${isLoading ? "hidden" : ""}`}>
+                            <Typography type="h6" className={`text-white font-sans normal-case font-semibold ${isLoading ? "hidden" : ""}`}>
                                 {t('auth.setPasswordAndContinue')}
                             </Typography>
                         </Button>
@@ -250,9 +250,9 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                             // @ts-expect-error
                             loading={isLoading.toString()}
                             disabled={isLoading || !password.trim()}
-                            className='w-full min-h-10 mb-3 bg-primary text-text hover:bg-primary-ash active:bg-primary-active flex flex-wrap items-center justify-center p-2'
+                            className='w-full min-h-10 mb-3 bg-primary text-white hover:bg-primary/85 active:bg-primary/75 flex flex-wrap items-center justify-center p-2'
                         >
-                            <Typography type="h6" className={`text-text font-sans normal-case font-semibold ${isLoading ? "hidden" : ""}`}>
+                            <Typography type="h6" className={`text-white font-sans normal-case font-semibold ${isLoading ? "hidden" : ""}`}>
                                 {t('auth.unlock')}
                             </Typography>
                         </Button>
@@ -261,7 +261,7 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                             onClick={() => {
                                 setShowForgotPasswordConfirm(true);
                             }}
-                            className="text-sm text-primary hover:text-primary-ash underline mt-2"
+                            className="text-sm text-primary hover:text-primary/85 underline mt-2"
                             disabled={isLoading}
                         >
                             {t('auth.forgotPassword')}
@@ -300,9 +300,9 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                                 // @ts-expect-error
                                 loading={isLoading.toString()}
                                 disabled={isLoading}
-                                className='flex-1 min-h-10 bg-secondary border-none text-text flex flex-wrap items-center justify-center p-2'
+                                className='flex-1 min-h-10 bg-secondary border-none text-white flex flex-wrap items-center justify-center p-2'
                             >
-                                <Typography type="h6" className={`text-text font-header font-semibold ${isLoading ? "hidden" : ""}`}>
+                                <Typography type="h6" className={`text-white font-header font-semibold ${isLoading ? "hidden" : ""}`}>
                                     {t('auth.resetEverything')}
                                 </Typography>
                             </Button>
@@ -326,9 +326,9 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                             // @ts-expect-error
                             loading={isLoading.toString()}
                             disabled={isLoading}
-                            className='w-full min-h-10 flex flex-wrap items-center justify-center bg-primary text-text hover:bg-primary-ash border-none p-2'
+                            className='w-full min-h-10 flex flex-wrap items-center justify-center bg-primary text-white hover:bg-primary/85 border-none p-2'
                         >
-                            <Typography type="h6" className={`text-text normal-case font-semibold ${isLoading ? "hidden" : ""}`}>
+                            <Typography type="h6" className={`text-white normal-case font-semibold ${isLoading ? "hidden" : ""}`}>
                                 {t('auth.unlock')}
                             </Typography>
                         </Button>
@@ -359,9 +359,9 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                             // @ts-expect-error
                             loading={isLoading.toString()}
                             disabled={isLoading}
-                            className='w-full min-h-10 bg-primary text-text hover:bg-primary-ash active:bg-primary-active flex flex-wrap items-center justify-center p-2'
+                            className='w-full min-h-10 bg-primary text-white hover:bg-primary/85 active:bg-primary/75 flex flex-wrap items-center justify-center p-2'
                         >
-                            <Typography type="h6" className={`text-text normal-case font-semibold ${isLoading ? "hidden" : ""}`}>
+                            <Typography type="h6" className={`text-white normal-case font-semibold ${isLoading ? "hidden" : ""}`}>
                                 {t('auth.resetFresh')}
                             </Typography>
                         </Button>

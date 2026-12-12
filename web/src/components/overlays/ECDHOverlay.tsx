@@ -160,7 +160,7 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
                     onKeyDown={handleKeyDown}
                     onKeyUp={handleKeyUp}
                     className='w-full h-10 opacity-1 text-text bg-ink border border-3 border-ash rounded-md p-2 my-4 font-body
-                    focus:outline-none focus:border-primary focus:ring-primary-ash'
+                    focus:outline-none focus:border-primary'
                 />
 
                 <Typography variant="small" className="text-dust text-xs text-center -mt-2 mb-2">
@@ -204,7 +204,7 @@ const ECDHOverlay = ({ onChangeOverlay }: ECDHOverlayProps) => {
                     // @ts-expect-error
                     loading={isLoading.toString()}
                     disabled={keyInput.trim().length < 44 || !pktCharacteristic || isLoading}
-                    className='w-full h-10 my-4 bg-primary text-text hover:bg-primary-ash focus:bg-primary-focus active:bg-primary-active
+                    className='w-full h-10 my-4 bg-primary text-white hover:bg-primary/85 active:bg-primary/75
                      border-none flex items-center justify-center size-sm'>
 
                     <KeyIcon className={`h-7 w-7 mr-2  ${isLoading? "hidden":""}`} />

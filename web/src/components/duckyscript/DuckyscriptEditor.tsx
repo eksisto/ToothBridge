@@ -139,7 +139,7 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                                 size="md"
                                 onClick={handleSave}
                                 disabled={isLoading || !editingContent.trim() || !scriptName.trim() || !isUnlocked}
-                                className="bg-primary text-text hover:bg-primary-ash px-3 py-1 disabled:bg-ash border-none flex items-center gap-2"
+                                className="bg-primary text-white hover:bg-primary/85 px-3 py-1 disabled:bg-ash disabled:text-dust border-none flex items-center gap-2"
                             >
                                 <CheckIcon className="h-5 w-5" />
                                 <Typography type="small" className="font-semibold">
@@ -151,7 +151,7 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                                 size="sm"
                                 onClick={() => setShowDeleteConfirm(true)}
                                 disabled={isLoading || !currentScript || !isUnlocked}
-                                className="bg-secondary border-secondary text-text p-2 disabled:bg-ash "
+                                className="bg-secondary border-secondary text-white p-2 disabled:bg-ash disabled:text-dust"
                             >
                                 <TrashIcon className="h-5 w-5" />
                             </Button>
@@ -255,7 +255,7 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                                     size="sm"
                                     onClick={handleDelete}
                                     disabled={isLoading}
-                                    className="flex-1 bg-secondary text-text"
+                                    className="flex-1 bg-secondary text-white"
                                 >
                                     <Typography type="small">{t('editor.delete')}</Typography>
                                 </Button>
@@ -270,7 +270,7 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                         <Button
                             onClick={handleNewScript}
                             disabled={isLoading || !isUnlocked}
-                            className="flex-1 bg-primary border-none text-text hover:bg-primary-ash py-2 disabled:bg-ash"
+                            className="flex-1 bg-primary border-none text-white hover:bg-primary/85 py-2 disabled:bg-ash disabled:text-dust"
                         >
                             <DocumentPlusIcon className="h-5 w-5 mr-2 border-none" />
                             <Typography type="small" className="font-semibold">{t('editor.newScript')}</Typography>
@@ -278,7 +278,7 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                         <Button
                             onClick={() => fileInputRef.current?.click()}
                             disabled={isLoading || !isUnlocked}
-                            className="flex-1 bg-orange border-none text-text hover:bg-orange py-2 disabled:bg-ash"
+                            className="flex-1 bg-orange border-none text-white hover:bg-orange/85 py-2 disabled:bg-ash disabled:text-dust"
                         >
                             <DocumentArrowUpIcon className="h-5 w-5 mr-2 " />
                             <Typography type="small" className="font-semibold">{t('editor.importTxt')}</Typography>

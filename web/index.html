@@ -37,6 +37,27 @@
          and the configured scope/display_override/theme_color never applied. -->
 
     <title>ToothBrush</title>
+
+    <!-- Theme before first paint. The stylesheet defaults to the dark theme, so
+         without this a user who picked light sees a dark frame on every load.
+         Key and values mirror src/context/ThemeContext.tsx; only the one
+         branch that differs from the CSS default needs to run. The theme-color
+         meta moves with it for the same reason: it is the browser/PWA chrome,
+         and ThemeContext only corrects it once the app has mounted. -->
+    <script>
+      (function () {
+        try {
+          if (localStorage.getItem('toothpaste.theme') !== 'light') return;
+          document.documentElement.setAttribute('data-theme', 'light');
+          // --c-background of the light block; ThemeContext.test.ts keeps the
+          // two values equal.
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', '#E7EBF0');
+        } catch (e) {
+          // Storage blocked: the app keeps the dark default
+        }
+      })();
+    </script>
   </head>
 
   <body>
@@ -56,9 +77,9 @@
          Stays inline: a module or separate file has the same load problem it
          reports. A CSP in tauri.conf.json would need 'unsafe-inline' or this
          tag's hash. React clears the container when it mounts, so a late mount
-         removes the notice by itself. Colors are copied from
-         src/styles/colors.ts on purpose: the stylesheet ships inside the bundle
-         that may be the thing that failed. -->
+         removes the notice by itself. Colors are copied from the token blocks
+         in src/styles/index.css on purpose: the stylesheet ships inside the
+         bundle that may be the thing that failed. -->
     <script>
       (function () {
         var DEV = location.port === '1420'; // tauri devUrl / vite dev server
@@ -66,6 +87,12 @@
         var RENDER_MS = 4000; // entry chunk ran, mount still pending
 
         var zh = navigator.language && navigator.language.toLowerCase().indexOf('zh') === 0;
+        // The stored theme is applied in <head>; an unreadable/absent value means
+        // the dark default, same as the stylesheet.
+        var light = document.documentElement.getAttribute('data-theme') === 'light';
+        var ink = light ? '#0F1720' : '#E7EDF4';
+        var well = light ? '#E7EBF0' : '#0B0E12';
+        var dust = light ? '#56606E' : '#8B95A3';
         var copy = zh
           ? {
               load: '应用资源加载失败',
@@ -87,13 +114,13 @@
           if (!root || root.childElementCount > 0) return;
           var box = document.createElement('div');
           box.setAttribute('role', 'alert');
-          box.style.cssText = 'font:14px/1.6 system-ui,sans-serif;color:#E7EDF4;'
-            + 'background:#0B0E12;padding:24px;height:100%;box-sizing:border-box';
+          box.style.cssText = 'font:14px/1.6 system-ui,sans-serif;color:' + ink + ';'
+            + 'background:' + well + ';padding:24px;height:100%;box-sizing:border-box';
           var title = document.createElement('h1');
           title.style.cssText = 'font-size:16px;margin:0 0 8px';
           title.textContent = text;
           var hint = document.createElement('p');
-          hint.style.cssText = 'margin:0;color:#8B95A3';
+          hint.style.cssText = 'margin:0;color:' + dust;
           hint.textContent = ('__TAURI_INTERNALS__' in window) ? copy.desktop : copy.browser;
           box.appendChild(title);
           box.appendChild(hint);

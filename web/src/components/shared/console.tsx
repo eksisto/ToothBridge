@@ -57,22 +57,22 @@ export function useLinkLabel(status: ConnectionStatus): string {
 
 const TONE_CLASS = {
     ready: {
-        dot: "bg-primary shadow-[0_0_8px_rgba(0,168,120,0.8)]",
+        dot: "bg-primary shadow-[0_0_8px_var(--glow-primary)]",
         label: "text-primary",
         edge: "border-primary/35",
     },
     caution: {
-        dot: "bg-orange shadow-[0_0_8px_rgba(222,98,64,0.75)]",
+        dot: "bg-orange shadow-[0_0_8px_var(--glow-orange)]",
         label: "text-orange",
         edge: "border-orange/35",
     },
     verifying: {
-        dot: "bg-blueish shadow-[0_0_8px_rgba(111,166,255,0.75)]",
+        dot: "bg-blueish shadow-[0_0_8px_var(--glow-blueish)]",
         label: "text-blueish",
         edge: "border-blueish/35",
     },
     mismatch: {
-        dot: "bg-secondary shadow-[0_0_8px_rgba(221,64,88,0.75)]",
+        dot: "bg-secondary shadow-[0_0_8px_var(--glow-secondary)]",
         label: "text-secondary",
         edge: "border-secondary/35",
     },
@@ -149,7 +149,7 @@ export function LinkRail({ status, className = "" }: LinkRailProps) {
             <div className="relative h-px flex-1">
                 <div className={`absolute inset-0 ${lineClass}`} />
                 {ready && (
-                    <span className="absolute -top-[2px] h-[5px] w-[5px] -translate-x-1/2 rounded-full bg-primary shadow-[0_0_6px_rgba(0,168,120,0.9)] animate-linkPulse" />
+                    <span className="absolute -top-[2px] h-[5px] w-[5px] -translate-x-1/2 rounded-full bg-primary shadow-[0_0_6px_var(--glow-primary)] animate-linkPulse" />
                 )}
             </div>
             <span
@@ -165,7 +165,7 @@ export function LinkRail({ status, className = "" }: LinkRailProps) {
                 <div className={`absolute inset-0 ${lineClass}`} />
                 {ready && (
                     <span
-                        className="absolute -top-[2px] h-[5px] w-[5px] -translate-x-1/2 rounded-full bg-primary shadow-[0_0_6px_rgba(0,168,120,0.9)] animate-linkPulse"
+                        className="absolute -top-[2px] h-[5px] w-[5px] -translate-x-1/2 rounded-full bg-primary shadow-[0_0_6px_var(--glow-primary)] animate-linkPulse"
                         style={{ animationDelay: "1.2s" }}
                     />
                 )}

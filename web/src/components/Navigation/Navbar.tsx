@@ -17,6 +17,8 @@ import {
     LanguageIcon,
     CheckIcon,
     FolderIcon,
+    SunIcon,
+    MoonIcon,
 } from "@heroicons/react/24/outline";
 
 import { useBLEContext, ConnectionStatus, isFailureStatus } from "../../context/BLEContext";
@@ -25,8 +27,8 @@ import { FailureNotice } from "../shared/FailureNotice";
 import AuthenticationOverlay from "../overlays/AuthenticationOverlay";
 import { authStateManager, AuthState } from "../../services/localSecurity/AuthStateManager";
 import { persistLanguage, type SupportedLanguage } from "../../i18n";
+import { useTheme } from "../../context/ThemeContext";
 import { isTauriHost } from "../../services/transport";
-import ToothBrushLogo from "../../assets/ToothBrush.svg";
 import { createRenamePacket } from "../../services/packetService/packetFunctions";
 import { StatusDot } from "../shared/console";
 import { CopyDiagnosticsItem } from "./CopyDiagnosticsItem";
@@ -475,7 +477,7 @@ function ConnectionButton({ onConnect }: ConnectionButtonProps) {
             className={`relative flex items-center gap-2.5 w-full h-10 px-3.5 rounded-lg border bg-well/60 transition-colors overflow-hidden min-w-0 cursor-pointer
                 ${borderClass} hover:border-text`}
             style={{
-                backgroundImage: `linear-gradient(to right, rgba(79, 172, 254, 0.2) 0%, rgba(79, 172, 254, 0.2) ${progress}%, transparent ${progress}%, transparent 100%)`,
+                backgroundImage: `linear-gradient(to right, var(--progress-fill) 0%, var(--progress-fill) ${progress}%, transparent ${progress}%, transparent 100%)`,
                 backgroundRepeat: 'no-repeat',
                 transition: 'background-image 0.016s linear'
             }}
@@ -517,6 +519,26 @@ interface NavItemProps {
     onClick: () => void;
     Icon: typeof PlayIcon;
     label: string;
+}
+
+// Theme toggle: one click flips the whole app. The icon is the theme being
+// switched *to*, so the dark instrument offers a sun ("turn the light on").
+function ThemeSwitcher() {
+    const { t } = useTranslation();
+    const { theme, toggleTheme } = useTheme();
+    const label = theme === "dark" ? t('theme.switchToLight') : t('theme.switchToDark');
+
+    return (
+        <button
+            id="theme-switcher"
+            aria-label={label}
+            title={label}
+            onClick={toggleTheme}
+            className="flex items-center p-2 rounded-md text-dust hover:text-text hover:bg-ash/60 transition-colors cursor-pointer"
+        >
+            {theme === "dark" ? <SunIcon className="h-5 w-5" /> : <MoonIcon className="h-5 w-5" />}
+        </button>
+    );
 }
 
 // Primary navigation: view tabs with an underline indicator that meets the
@@ -647,7 +669,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
             <div className="relative flex justify-between h-14 items-stretch px-5">
                 {/* Left: Logo */}
                 <div className="flex items-center gap-2.5 cursor-pointer select-none" onClick={() => setIsOpen(false)}>
-                    <img src={ToothBrushLogo} alt="ToothBrush" className="brand-mark h-8 w-8" />
+                    <span role="img" aria-label="ToothBrush" className="brand-mark h-8 w-8 text-text" />
                     <span className="hidden md:block font-display font-semibold text-[17px] tracking-[0.02em] text-text">
                         ToothBrush
                     </span>
@@ -750,8 +772,9 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                     )}
                 </div>
 
-                {/* Right: Desktop ConnectionButton, language switcher and Mobile Hamburger */}
+                {/* Right: Desktop ConnectionButton, theme and language switchers, and Mobile Hamburger */}
                 <div className="flex items-center gap-2">
+                    <ThemeSwitcher />
                     <LanguageSwitcher />
 
                     {/* Desktop */}

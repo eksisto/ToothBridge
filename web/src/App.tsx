@@ -14,6 +14,7 @@ import DevicePickerOverlay from "./components/overlays/DevicePickerOverlay";
 import GridBackground from './components/shared/GridBackground';
 import { ECDHProvider } from "./context/ECDHContext";
 import { DuckyscriptProvider } from "./context/DuckyscriptContext";
+import { ThemeProvider } from "./context/ThemeContext";
 import About from "./views/about/About";
 
 function App() {
@@ -56,44 +57,44 @@ function App() {
     };
 
     return (
-    <DuckyscriptProvider>
-      <ECDHProvider>
-        <BLEProvider>
-          <div className="flex flex-col h-dvh overflow-hidden bg-background relative">
-            {/* Navbar - top layer */}
-            <Navbar
-              onNavigate={setActiveView}
-              onChangeOverlay={setActiveOverlay}
-              activeOverlay={activeOverlay}
-              activeView={activeView}
-            />
+      <ThemeProvider>
+        <DuckyscriptProvider>
+          <ECDHProvider>
+            <BLEProvider>
+              <div className="flex flex-col h-dvh overflow-hidden bg-background relative">
+                {/* Navbar - top layer */}
+                <Navbar
+                  onNavigate={setActiveView}
+                  onChangeOverlay={setActiveOverlay}
+                  activeOverlay={activeOverlay}
+                  activeView={activeView}
+                />
 
-            {/* Main content area - middle layer */}
-            <main className="flex flex-col flex-1 overflow-auto min-h-0 relative z-0 bg-transparent">
+                {/* Main content area - middle layer */}
+                <main className="flex flex-col flex-1 overflow-auto min-h-0 relative z-0 bg-transparent">
+                  {renderView()}
+                  <GridBackground
+                    filledSquares={[]}
+                    squareSize={32}
+                    borderWidth={1}
+                    className="z-0"
+                  />
+                </main>
 
-              {renderView()}
-                          <GridBackground
-                filledSquares={[]}
-                squareSize={32}
-                borderColor="rgba(231, 237, 244, 0.045)"
-                borderWidth={1}
-                className="z-0"
-              />
-            </main>
-
-            {/* Overlay */}
-            {ActiveOverlay && (
-              <ActiveOverlay
-                {...overlayProps}
-                onChangeOverlay={setActiveOverlay}
-                activeView={activeView}
-              />
-            )}
-          </div>
-          <DevicePickerOverlay />
-        </BLEProvider>
-      </ECDHProvider>
-    </DuckyscriptProvider>
+                {/* Overlay */}
+                {ActiveOverlay && (
+                  <ActiveOverlay
+                    {...overlayProps}
+                    onChangeOverlay={setActiveOverlay}
+                    activeView={activeView}
+                  />
+                )}
+              </div>
+              <DevicePickerOverlay />
+            </BLEProvider>
+          </ECDHProvider>
+        </DuckyscriptProvider>
+      </ThemeProvider>
     );
 }
 

@@ -2,7 +2,6 @@ import { useState, useEffect, useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Typography } from "@material-tailwind/react";
-import ToothBrushLogo from "../../assets/ToothBrush.svg";
 import { useBreakpoint } from "../../services/useBreakpoint";
 import {
     LockClosedIcon,
@@ -41,7 +40,7 @@ function buildStepsMap(t: (key: string) => string): Record<string, TourStep[]> {
         title: (
             <>
                 <div className="inline-flex items-center gap-1 mb-3">
-                    <img src={ToothBrushLogo} alt="ToothBrush" className="brand-mark h-12 w-12 mr-4" />
+                    <span role="img" aria-label="ToothBrush" className="brand-mark h-12 w-12 mr-4 text-text" />
                     <Typography type="h3" className="font-header">{t('quickStart.welcomeTitle')}</Typography>
                 </div>
             </>
@@ -432,14 +431,14 @@ export default function QuickStartOverlay({ onChangeOverlay, activeView = 'live'
                         {currentStep > 0 && (
                             <Button
                                 onClick={handlePrevious}
-                                className="flex-1 min-w-fit h-10 bg-orange border-ash text-text font-header normal-case"
+                                className="flex-1 min-w-fit h-10 bg-orange border-ash text-white font-header normal-case"
                             >
                                 {t('quickStart.previous')}
                             </Button>
                         )}
                         <Button
                             onClick={handleNext}
-                            className="flex-1 min-w-fit h-10 bg-primary text-text font-header normal-case"
+                            className="flex-1 min-w-fit h-10 bg-primary text-white font-header normal-case"
                         >
                             {isLastStep ? t('quickStart.done') : t('quickStart.next')}
                         </Button>

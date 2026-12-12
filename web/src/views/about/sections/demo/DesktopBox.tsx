@@ -77,8 +77,12 @@ export default function DesktopBox({
                 <span className="font-body text-[10px] md:text-xs text-dust">{statusText}</span>
             </div>
 
+            {/* The simulated target screen keeps the dark desktop in either theme:
+                it is the other machine, not our chrome. data-theme pins the colour
+                tokens for this subtree (styles/index.css cascades them). */}
             <div
                 ref={screenRef}
+                data-theme="dark"
                 onMouseEnter={onScreenMouseEnter}
                 onMouseMove={onScreenMouseMove}
                 onMouseLeave={onScreenMouseLeave}

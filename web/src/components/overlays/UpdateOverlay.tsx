@@ -354,11 +354,11 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
             : t('update.stateIdle');
 
   const toneClass = shownError
-    ? "bg-secondary shadow-[0_0_8px_rgba(221,64,88,0.7)]"
+    ? "bg-secondary shadow-[0_0_8px_var(--glow-secondary)]"
     : complete || connected
-      ? "bg-primary shadow-[0_0_8px_rgba(0,168,120,0.7)]"
+      ? "bg-primary shadow-[0_0_8px_var(--glow-primary)]"
       : busy
-        ? "bg-blueish shadow-[0_0_8px_rgba(111,166,255,0.7)]"
+        ? "bg-blueish shadow-[0_0_8px_var(--glow-blueish)]"
         : "bg-graphite";
 
   const canClose = !busy;

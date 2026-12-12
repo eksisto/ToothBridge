@@ -209,7 +209,7 @@ function ScreenKey({
                 // keyboard / assistive activation, which has no pointer detail
                 if (e.detail === 0) activate();
             }}
-            className={`${width} h-12 mx-1 p-0 rounded-md border flex items-center justify-center text-[13px] font-medium tracking-wide select-none touch-none transition-colors duration-100 shadow-[inset_0_-2px_0_rgba(0,0,0,0.35)] ${
+            className={`${width} h-12 mx-1 p-0 rounded-md border flex items-center justify-center text-[13px] font-medium tracking-wide select-none touch-none transition-colors duration-100 shadow-[inset_0_-2px_0_var(--key-lip)] ${
                 extraClassName
             } ${pressed || active ? `${background} border-transparent text-white` : "bg-background hover:border-graphite hover:bg-ash/30"} ${
                 disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"

@@ -281,7 +281,7 @@ export function KeyComposer({ onSendKeyboardShortcut }: { onSendKeyboardShortcut
                         <div
                             key={idx}
                             className={`h-1 w-2 rounded-full transition-colors ${
-                                idx === currentSlide ? "bg-white" : "bg-ash"
+                                idx === currentSlide ? "bg-text" : "bg-ash"
                             }`}
                         />
                     ))}
@@ -622,7 +622,7 @@ export function RightButtonColumn({
                 {isMenuOpen && (
                     <div
                         className="absolute right-0 top-12 rounded-lg z-50 w-48 max-h-80 overflow-y-auto p-2 border border-ash bg-ink shadow-panel"
-                        style={{ scrollbarColor: "#3a434e transparent" }}
+                        style={{ scrollbarColor: "var(--chrome-thumb) transparent" }}
                     >
                         <div className="flex flex-col gap-2">
                             {SHORTCUTS_MENU.map((shortcut, idx) => (
