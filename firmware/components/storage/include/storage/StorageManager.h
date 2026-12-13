@@ -8,8 +8,10 @@
 #include "storage/BlockDevice.h"
 #include "storage/InternalBackend.h"
 #include "storage/KeyStore.h"
+#include "storage/SdBackend.h"
 #include "storage/SecureBlockDevice.h"
 #include "storage/StorageCrypto.h"
+#include "storage/StorageError.h"
 #include "storage/VolumeHeader.h"
 
 namespace storage {
@@ -30,6 +32,13 @@ struct StorageStatus {
   StorageBackend backend = StorageBackend::kNone;
   StorageState state = StorageState::kAbsent;
   bool sd_present = false;
+  // What the last card probe or card format concluded. Independent of `state`,
+  // which describes the volume that is actually active: a present card with a
+  // blank or foreign volume is reported here while the internal volume stays
+  // usable. Only those two operations write it, so a fallback to the internal
+  // volume cannot hide the card's condition. An empty detect pin resets it to
+  // kAbsent: there is then nothing to report.
+  StorageState sd_state = StorageState::kAbsent;
   bool encrypted = false;
   uint32_t volume_sectors = 0;
   uint64_t total_bytes = 0;
@@ -45,30 +54,6 @@ struct StorageStatus {
 // through and leaves a partial file, so max_file keeps this back.
 inline constexpr uint64_t kFatMetadataMarginBytes = 64 * 1024;
 
-// esp_err_t-shaped codes, so mscSpike can return them without this component
-// depending on ESP-IDF. The numeric values deliberately do not collide with
-// ESP_ERR_*.
-enum StorageError {
-  kStorageOk = 0,
-  kStorageErrInvalid = 0x2A01,    // bad argument, or nothing is open
-  kStorageErrNoMedium = 0x2A02,   // no backend of that kind on this board
-  kStorageErrNoVolume = 0x2A03,   // medium present, carries no volume header
-  kStorageErrForeign = 0x2A04,    // header belongs to another device or key
-  kStorageErrNeedsFormat = 0x2A05,
-  kStorageErrIo = 0x2A06,         // medium I/O failed
-  kStorageErrCrypto = 0x2A07,     // master key, KDF or cipher failure
-  kStorageErrUnsupported = 0x2A08,
-  kStorageErrNotReady = 0x2A09,
-  // The sector range is outside the volume. Distinct from kStorageErrIo: a
-  // caller that asked for the wrong LBA has a bug, a caller whose medium
-  // stopped answering has a hardware problem, and the two need different
-  // messages (and different SCSI sense codes).
-  kStorageErrRange = 0x2A0A,
-};
-
-// Human-readable name for a StorageError, used in boot and rebuild log lines.
-const char* StorageErrorName(int err);
-
 // Random values for a fresh volume. A free function so the RNG lives in one
 // place (KeyStore.h -> FillRandom) and a test can pin the bytes.
 void FillHeaderSecrets(HeaderSecrets* out);
@@ -78,11 +63,14 @@ void FillHeaderSecrets(HeaderSecrets* out);
 //   * a FlashRegion to find the internal storage partition,
 //   * factories for the XTS cipher and the key wrapper, because the device uses
 //     mbedTLS and the host tests use OpenSSL,
-//   * a master key source, because NVS is not available on a host.
+//   * a master key source, because NVS is not available on a host,
+//   * the SD card operations and the card-detect level, because SDMMC and GPIO
+//     do not exist on a host.
 //
-// A clock and an event source are deliberately absent: phase 1 has no timed
-// path, and a hook nothing reads rots. Phase 3 adds them together with the card
-// detection state machine that needs them.
+// Card presence is an input, not policy: the manager decides whether a card
+// that answered is the volume to activate. That is what lets a host test drive
+// a present or absent card and a failing init without a board, while the device
+// side only reads a GPIO and calls the SDMMC driver.
 //
 // Plain function pointers, so a host test can build a manager without linking
 // IDF. StorageManagerDevice.cpp provides the device set; the host tests install
@@ -93,19 +81,32 @@ struct StoragePlatform {
   using WrapperFactory = KeyWrapper* (*)(void* ctx,
                                          const uint8_t master_key[kMasterKeyBytes]);
   using MasterKeySource = KeyStoreStatus (*)(void* ctx, uint8_t* out);
+  using CardLevelSource = bool (*)(void* ctx);
 
   void* ctx = nullptr;
   RegionSource region = nullptr;        // nullptr when the partition is absent
   CipherFactory cipher = nullptr;       // returns a new cipher; manager owns it
   WrapperFactory wrapper = nullptr;     // returns a new wrapper; manager owns it
   MasterKeySource master_key = nullptr; // fills kMasterKeyBytes
+
+  // Null `init` means "this board has no card slot"; kSd then reports no
+  // medium. `sync` may stay null when the medium has no write cache.
+  SdCardOps sd;
+
+  // Raw electrical level of the card-detect pin. The manager applies
+  // card_active_level. Null means the board has no detect pin: the manager then
+  // probes the card on every open and lets sdmmc_card_init answer whether a
+  // card is there.
+  CardLevelSource card_level = nullptr;
+  bool card_active_level = true;  // true: high level = card inserted
 };
 
 // Owns the one active volume: backend, header, XTS layer, geometry.
 //
-// Phase 1 scope (docs/SD_STORAGE_HANDOFF.md 3.2): internal volume only. SD is
-// reported as absent; the target-selection code paths exist so phase 2 adds a
-// backend instead of rewriting the manager.
+// Phase 2 scope (docs/SD_STORAGE_PLAN.md 9): the internal volume and the microSD
+// card, chosen once at boot. Hot-plug, debounce and formatting a card from the
+// App arrive in phase 3; until then a card is probed at every open and the
+// active volume does not change while the device runs.
 //
 // Two invariants drive the design:
 //
@@ -122,8 +123,15 @@ class StorageManager {
   StorageManager(const StorageManager&) = delete;
   StorageManager& operator=(const StorageManager&) = delete;
 
-  // Opens `target` and returns a StorageError. kActive means "the volume this
-  // build prefers", which in phase 1 is the internal one.
+  // Opens `target` and returns a StorageError. kActive prefers a card whose
+  // card-detect level says present and whose volume opens. It falls back to the
+  // internal volume when there is no card, the card is blank, foreign, or its
+  // driver fails. A failed card open therefore never hides a usable internal
+  // volume; the card's verdict stays in status().sd_state.
+  //
+  // Every call reads the card-detect pin once. Only kActive and kSd initialize
+  // a card; kInternal does no card I/O at all and keeps the last card verdict,
+  // so a caller that falls back still knows the card needs a format.
   //
   // open() never destroys anything. A medium that reports kNoVolume (blank or
   // never formatted), kNeedsFormat (a format was interrupted) or kForeign (a
@@ -134,6 +142,10 @@ class StorageManager {
   int open(StorageTarget target);
 
   // Drops the volume key and detaches the backend. Safe to call twice.
+  //
+  // The card verdict in status().sd_state survives: it describes the socket,
+  // not the volume, and the caller that closes and falls back to the internal
+  // volume still has to report why the card was not used.
   void close();
 
   StorageStatus status() const;
@@ -179,9 +191,24 @@ class StorageManager {
   // and the next open() reports kNeedsFormat instead of mounting a half-written
   // filesystem.
   //
-  // `confirmed` exists so the SD path (phase 2) can never format without an
-  // explicit user decision. The internal volume is a device cache and is always
-  // rebuilt from the caller's boot path, but the argument is still required.
+  // `confirmed` exists so the SD path can never format without an explicit user
+  // decision. The internal volume is a device cache and is always rebuilt from
+  // the caller's boot path, but the argument is still required.
+  //
+  // kSd formats the card in place: it rewrites the header and the filesystem but
+  // does not erase every sector. Old plaintext from a card that was used
+  // elsewhere therefore survives; docs/SD_STORAGE_PLAN.md 5.9 describes the
+  // secure-erase option that removes it.
+  //
+  // kActive means the volume that is open right now. With nothing open it
+  // returns kStorageErrNotReady rather than guessing: resolving to the internal
+  // partition would rebuild it behind a caller that meant its card, and
+  // resolving to the card would format a medium nobody asked about.
+  //
+  // A request this build cannot honour (no card slot, or an empty socket)
+  // leaves the open volume untouched, so a rejected format never costs a
+  // working volume. Every failure that does drop the volume reports it through
+  // state() and, for a card target, through status().sd_state.
   using MkfsHook = bool (*)(void* ctx, StorageManager* manager);
   int format(StorageTarget target, bool confirmed, MkfsHook mkfs, void* ctx);
 
@@ -196,11 +223,36 @@ class StorageManager {
 
  private:
   int openInternal();
-  // Opens the raw partition without reading or writing a volume header.
+  int openSd();
+  // Opens a backend without reading or writing a volume header.
   int openRawInternal();
-  // Erases the partition and writes a fresh FORMATTING header. Leaves the XTS
-  // layer mounted on the new key so the mkfs hook can write through it.
-  int beginFormatLocked(const HeaderSecrets& secrets);
+  int openRawSd();
+  // Installs the master key, wrapper, header store and geometry for a medium
+  // that is already initialized. Shared by the internal and SD paths.
+  int prepareRawLocked(BlockDevice* medium, uint32_t backend_sectors,
+                       StorageBackend backend);
+  // Reads and validates the volume header on the prepared medium and mounts
+  // the XTS layer. `kind` is only for log messages.
+  int openVolumeLocked(const char* kind);
+  // Whether beginFormatLocked wipes the medium before writing the header. The
+  // internal partition is a device cache and is wiped; a card is not, because
+  // erasing 64 GB takes hours and is not what the user confirmed.
+  enum class MediumErase { kKeep, kWipe };
+  int beginFormatLocked(const HeaderSecrets& secrets, MediumErase erase);
+  // The card half of format(), without the sd_state_ bookkeeping its caller
+  // does once. Assumes the lock is held.
+  int formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx);
+  // Initializes the card and opens its volume header. Sets state_ on every
+  // path; openSd() copies that into sd_state_.
+  int probeSdLocked();
+  // Samples the card-detect pin. False when the board has no detect pin. An
+  // empty socket also clears the card verdict, because there is nothing left to
+  // report about it.
+  bool sampleCardLevelLocked();
+  bool sdConfiguredLocked() const;
+  // True when the card may be there. With a detect pin this is the sampled
+  // level; without one the manager has to let sdmmc_card_init decide.
+  bool sdMayBePresentLocked() const;
   int releaseLocked();
   // Pushes the cached geometry into volume_sectors_. Called whenever the backend
   // is known, so a caller can size a rebuild before a volume exists.
@@ -209,6 +261,9 @@ class StorageManager {
   StoragePlatform platform_;
   std::unique_ptr<FlashRegion> owned_region_;  // platform returns a new region
   std::unique_ptr<InternalBackend> internal_;
+  std::unique_ptr<SdBackend> sd_;
+  // Non-owning: points at internal_ or sd_ while a volume is open.
+  BlockDevice* medium_ = nullptr;
   std::unique_ptr<XtsCipher> cipher_;
   std::unique_ptr<KeyWrapper> wrapper_;
   std::unique_ptr<VolumeHeaderStore> headers_;
@@ -219,6 +274,11 @@ class StorageManager {
 
   StorageBackend backend_ = StorageBackend::kNone;
   StorageState state_ = StorageState::kAbsent;
+  // Last verdict from probing the card, and whether a card answered. Kept apart
+  // from state_/backend_ so the internal fallback does not hide the card's
+  // condition from the caller.
+  StorageState sd_state_ = StorageState::kAbsent;
+  bool sd_present_ = false;
   uint32_t backend_sectors_ = 0;
   uint32_t volume_sectors_ = 0;
   uint64_t free_bytes_ = 0;

@@ -187,6 +187,14 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 - FILE_ACK：`id u32` + `received u32` + `status u8`（1 = BEGIN ready，0 = 分片进度）。
 - FILE_CAPS：`protocol u8` + `phy u8`（0 未知/1 1M/2 2M）+ `mtu u16` + `maxChunk u16` +
   `freeBytes u32` + `maxFile u32` + `bufferBytes u32` + `totalBytes u32`，全部小端，共 22 B。
+
+  `freeBytes`、`totalBytes` 和 `maxFile` 是 32 位字段。卷大于 4 GiB 时（启用 microSD 后很常见）
+  固件填 `UINT32_MAX`（`0xFFFFFFFF`）表示“比这更大”，而不是截断或回绕：
+
+  - App 必须把它显示成下界（例如 `≥ 4.0 GB`）。当成真实容量会告诉用户 64 GB 卡只有 4 GB。
+  - 这仍是 `protocol = 1` 的行为。阶段 3 的 v2 扩展用 `protocol = 2` 追加 64 位字段，
+    旧 App 靠这个窐兵判断“该看扩展字段”。
+  - `maxFile` 也会被饱和，但暂存区上限远小于 4 GiB，实际不会碰到。
 - FILE_ERROR：`id u32` + `code u8` + `len u8` + `message[len]`。code 取值：
 
   | code | 含义 |

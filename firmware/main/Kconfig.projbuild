@@ -42,3 +42,114 @@ menu "ToothBridge"
             the file-transfer protocol is implemented. Not for production.
 
 endmenu
+
+menu "ToothBridge storage"
+    depends on TOOTHPASTE_MSC_SPIKE
+
+    config TOOTHBRIDGE_SD_ENABLE
+        bool "Enable microSD card"
+        default n
+        help
+            Add the SDMMC backend. At boot the firmware opens the card when
+            one is present and falls back to the internal storage partition
+            otherwise. Hot-plug and formatting a card from the App are not
+            part of this build yet.
+
+            The pins below describe the board. There are no defaults that work
+            on every PCB, so set every wired pin in the board's
+            sdkconfig.defaults file. See docs/SD_STORAGE_PLAN.md 6.1/12.1.
+
+    config TOOTHBRIDGE_SD_PIN_CLK
+        int "SDMMC CLK GPIO (-1 = not connected)"
+        depends on TOOTHBRIDGE_SD_ENABLE
+        default -1
+        range -1 48
+
+    config TOOTHBRIDGE_SD_PIN_CMD
+        int "SDMMC CMD GPIO (-1 = not connected)"
+        depends on TOOTHBRIDGE_SD_ENABLE
+        default -1
+        range -1 48
+
+    config TOOTHBRIDGE_SD_PIN_D0
+        int "SDMMC D0 GPIO (-1 = not connected)"
+        depends on TOOTHBRIDGE_SD_ENABLE
+        default -1
+        range -1 48
+
+    config TOOTHBRIDGE_SD_PIN_D1
+        int "SDMMC D1 GPIO (-1 = not connected)"
+        depends on TOOTHBRIDGE_SD_ENABLE
+        default -1
+        range -1 48
+
+    config TOOTHBRIDGE_SD_PIN_D2
+        int "SDMMC D2 GPIO (-1 = not connected)"
+        depends on TOOTHBRIDGE_SD_ENABLE
+        default -1
+        range -1 48
+
+    config TOOTHBRIDGE_SD_PIN_D3
+        int "SDMMC D3 GPIO (-1 = not connected)"
+        depends on TOOTHBRIDGE_SD_ENABLE
+        default -1
+        range -1 48
+
+    config TOOTHBRIDGE_SD_BUS_WIDTH
+        int "SDMMC bus width (1 or 4)"
+        depends on TOOTHBRIDGE_SD_ENABLE
+        default 4
+        range 1 4
+        help
+            4-bit mode requires D1, D2 and D3 to be connected. 1-bit mode
+            only needs CLK, CMD and D0.
+
+    config TOOTHBRIDGE_SD_FREQ_KHZ
+        int "SDMMC clock (kHz)"
+        depends on TOOTHBRIDGE_SD_ENABLE
+        default 20000
+        range 400 40000
+        help
+            20 MHz is the default. 40 MHz needs short traces and good signal
+            integrity, see docs/SD_STORAGE_PLAN.md 6.1.
+
+    config TOOTHBRIDGE_SD_CD_PIN
+        int "SD card-detect GPIO (-1 = no detect pin)"
+        depends on TOOTHBRIDGE_SD_ENABLE
+        default -1
+        range -1 48
+        help
+            Read at boot to decide whether to probe the card. Without this pin
+            the firmware probes on every open and treats an unanswered init as
+            "no card". GPIO0/3/45/46 are strapping pins on ESP32-S3, so check
+            the level at reset before using them here.
+
+    config TOOTHBRIDGE_SD_CD_ACTIVE_LEVEL
+        int "Card-detect active level (0 = low, 1 = high)"
+        depends on TOOTHBRIDGE_SD_ENABLE
+        default 0
+        range 0 1
+        help
+            The level the pin reads when a card is inserted. The TF-123 socket
+            used by the reference board reads high, see
+            docs/SD_STORAGE_PLAN.md 12.2.
+
+    config TOOTHBRIDGE_SD_CD_PULL
+        int "Card-detect pull (0 = none, 1 = up, 2 = down)"
+        depends on TOOTHBRIDGE_SD_ENABLE
+        default 0
+        range 0 2
+        help
+            Use 0 when the board has an external pull resistor. Use 1 or 2 to
+            enable the internal pull when it does not.
+
+    config TOOTHBRIDGE_SD_FORMAT_ON_BOOT
+        bool "Format the SD card at boot (bench only)"
+        depends on TOOTHBRIDGE_SD_ENABLE
+        default n
+        help
+            Destroys every file on the card on every boot. Use it to bring up
+            a new board before the App can send a format request. Never enable
+            this in a release build.
+
+endmenu

@@ -18,8 +18,11 @@
 | `sdkconfig.defaults.4mb_mbedtls_led10` | 4 MB | 软件 | GPIO 10 |
 | `sdkconfig.defaults.4mb_mbedtls_led48` | 4 MB | 软件 | GPIO 48 |
 | `sdkconfig.defaults.4mb_mbedtls_led48_msc` | 4 MB | 软件 | GPIO 48 |
+| `sdkconfig.defaults.16mb_mbedtls_sd` | 16 MB | 软件 | Kconfig 默认值 |
 
 `4mb_mbedtls_led48_msc` 不单独使用。SuperMini 依次叠加三个 defaults 文件：`sdkconfig.defaults`、`4mb_mbedtls_led48`、`4mb_mbedtls_led48_msc`。编译命令见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)。
+
+`16mb_mbedtls_sd` 叠加在 `sdkconfig.defaults` 上，给带 microSD 的 16 MB 板用。它同时启用 MSC、SD 后端、`partitions_16mb_storage.csv`，并填入 TF-123 参考接线的引脚。换板时只改这个文件里的引脚。
 
 Release 产物（`ToothBridgeFirmware_*.bin`）与变体文件的对应关系：
 
@@ -57,6 +60,8 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 | `TOOTHPASTE_SOFTWARE_CRYPTO` | y：ECDH 全部在软件（mbedTLS PSA）完成。n：私钥操作走 ATECC608B，需链接 esp-cryptoauthlib |
 | `TOOTHPASTE_RGB_LED_PIN` | WS2812 数据线 GPIO，默认 12 |
 | `TOOTHPASTE_MSC_SPIKE` | 暴露只读 USB MSC 卷。同时 `select MBEDTLS_HKDF_C`，因为 `storage` 组件用 HKDF-SHA256 派生卷密钥的包装密钥 |
+| `TOOTHBRIDGE_SD_ENABLE` | 启用 microSD 后端。只在 `TOOTHPASTE_MSC_SPIKE=y` 时出现。引脚、总线宽度、频率和卡检测见其下子选项 |
+| `TOOTHBRIDGE_SD_FORMAT_ON_BOOT` | 台架专用，每次启动格式化 SD 卡，会清卡。发布构建保持 n |
 
 选项启用时，构建系统给 `SecureSession` 组件定义 `USE_SOFTWARE_CRYPTO` 宏。`rgbRMT` 组件从选项读取引脚号。两条路径的代码差异见 [ARCHITECTURE.md](ARCHITECTURE.md)「双加密路径」。
 
@@ -73,19 +78,22 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 | 文件 | 作用 | IDF 依赖 |
 |---|---|---|
 | `BlockDevice.h` | 密文块设备接口（`read` / `write` / `sync` / `sectorCount`） | 无 |
+| `StorageError.h/.cpp` | 存储错误码与错误名。`SdBackend` 要返回这些码，所以单独放一个头，避免后端反向包含 `StorageManager.h` | 无 |
 | `StorageCrypto.h` | `XtsCipher`、`KeyWrapper` 接口与密钥长度常量 | 无 |
 | `VolumeHeader.h/.cpp` | 卷头序列化、A/B 双副本、seq 选择、掉电恢复 | 无 |
 | `SecureBlockDevice.h/.cpp` | 扇区 XTS 加解密、tweak 构造、范围检查 | 无 |
 | `InternalBackend.h/.cpp` | 把 4 KB 擦除粒度的 flash 呈现为 512 B 扇区；分区必须是 4 KB 的整数倍，否则构造后 `valid()` 为 false、所有 I/O 失败 | 无（底层 `FlashRegion` 可注入） |
+| `SdBackend.h/.cpp` | 把 SD 卡呈现为 512 B 扇区；卡操作由 `SdCardOps` 函数指针注入，主机测试用内存卡 | 无（设备侧由 `StorageManagerDevice.cpp` 填 SDMMC） |
+| `StorageConfig.h` | 从 sdkconfig 读 SD 引脚、总线宽度、频率，编译期检查缺引脚和重复引脚 | sdkconfig |
 | `MbedTlsCrypto.h/.cpp` | mbedTLS/硬件 AES 的 `XtsCipher` 与 `KeyWrapper` 实现 | mbedTLS |
 | `StorageCryptoSelfTest.h/.cpp` | 启动自检 | mbedTLS |
 | `KeyStore.h/.cpp` | 设备主密钥的读取/生成，目前存 NVS 明文 | Preferences（Arduino）、`esp_random` |
 | `StorageManager.h/.cpp` | 打开/关闭卷、扇区读写、格式化、容量、状态。平台相关部分由 `StoragePlatform` 注入 | `esp_log`（主机测试用 stub） |
-| `StorageManagerDevice.h/.cpp` | 设备版平台注入：`storage` 分区、mbedTLS、KeyStore | esp_partition、mbedTLS |
+| `StorageManagerDevice.h/.cpp` | 设备版平台注入：`storage` 分区、mbedTLS、KeyStore、SDMMC 与卡检测电平 | esp_partition、mbedTLS、esp_driver_sdmmc、esp_driver_gpio |
 | `PartitionFlashRegion.h/.cpp` | `FlashRegion` 的 esp_partition 实现 | esp_partition |
 | `CryptoVectors.h` | 由 `tools/storage_vectors.py` 生成的测试向量 | 无 |
 
-除 `MbedTlsCrypto`、`StorageCryptoSelfTest` 和 `PartitionFlashRegion` 外，其余源文件都能在主机上跑。`KeyStore` 的逻辑是平台中立的，但它通过 Arduino 的 `Preferences` 读 NVS、用 `esp_fill_random()` 取熵、用 `ESP_LOGx` 打日志，所以主机侧由 `tools/host_tests/stubs/` 顶掉这三个头。`tools/test_storage.sh` 用 OpenSSL 替换 crypto 后端、用一块假 NOR flash 替换 esp_partition（假 flash 会拒绝未擦除就写入，所以漏擦会直接失败）、用内存版 `Preferences` 替换 NVS，把同一份源码原生跑一遍（ASan + UBSan）。哪些源文件算“同一份”由 `components/storage/storage_sources.cmake` 定义，固件和主机测试都从它读，所以新增文件只需加一次。
+除 `MbedTlsCrypto`、`StorageCryptoSelfTest`、`PartitionFlashRegion` 和 `StorageConfig.h` 外，其余源文件都能在主机上跑。`SdBackend` 通过 `SdCardOps` 拿卡，主机侧是内存卡，设备侧是 SDMMC。`KeyStore` 的逻辑是平台中立的，但它通过 Arduino 的 `Preferences` 读 NVS、用 `esp_fill_random()` 取熵、用 `ESP_LOGx` 打日志，所以主机侧由 `tools/host_tests/stubs/` 顶掉这三个头。`tools/test_storage.sh` 用 OpenSSL 替换 crypto 后端、用一块假 NOR flash 替换 esp_partition（假 flash 会拒绝未擦除就写入，所以漏擦会直接失败）、用内存版 `Preferences` 替换 NVS，把同一份源码原生跑一遍（ASan + UBSan）。哪些源文件算“同一份”由 `components/storage/storage_sources.cmake` 定义，固件和主机测试都从它读，所以新增文件只需加一次。
 
 `KeyStore` 管全局唯一的设备主密钥：卷头的包装密钥由它经 HKDF 派生，主密钥丢了所有卷都解不开。**读失败时不生成新密钥**，只在确认 NVS 为空盘时才生成。“只生成一次”靠一把进程级互斥锁保证，所以并发调同一实例或多个实例都只会得到同一把密钥。调用方用 `KeyStore::instance()`。存储格式和失败码见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md) 5.8。
 
@@ -96,6 +104,8 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 `mscSpike` 不再直接碰 `esp_partition`，也不再自带宽带缓存。它拆成三个文件：`mscSpike.cpp`（BLE 暂存、MSC 回调、启动流程）、`mscSpikeDiskio.cpp`（diskio 驱动、pdrv 与盘符、`mscdisk::Path()`）、`mscSpikeTestFiles.cpp`（首次建卷的兼容性测试文件）。容量、剩余空间和 `max_file` 只向 `StorageManager` 要，没有第二份缓存。
 
 启动顺序不能换：自检 → `mscdisk::bind()` → `open()`（必要时 `format()`）→ `f_mount()`。`format()` 内部同步调用 `f_mkfs`，而 `f_mkfs` 会经 diskio 问 `GET_SECTOR_COUNT`；驱动没注册时 IDF 的 `ff_diskio_*` 会解引用空槽，返回 0 则 `f_mkfs` 直接 `FR_MKFS_ABORTED`。`diskIoctl(GET_SECTOR_COUNT)` 因此直接转发 `StorageManager::volumeSectors()`，不读本地副本。
+
+启用 `TOOTHBRIDGE_SD_ENABLE` 时，`open(kActive)` 先探测 SD 卡：卡检测引脚说有卡（或没配检测引脚）时初始化卡并读卷头。卡可用就用 SD 卷，无卡、卷头无效、卷属于别的设备或卡初始化失败都回退内部卷，卡的结论留在 `StorageStatus::sd_state`。**SD 卷不会被自动格式化：** 卷头有效但 FAT 挂不上时，启动路径改开内部卷并打日志。只有 App 的格式化请求（阶段 3）或台架的 `TOOTHBRIDGE_SD_FORMAT_ON_BOOT` 会重建卡。
 
 `mscSpikeInit()` 在开机时对同一组向量跑一遍 mbedTLS 路径。**自检失败是硬门禁：** 密码学路径与向量不一致时，固件不会挂载或格式化任何卷，USB 卷也不会出现——打印 `storage disabled; not mounting or formatting any volume` 后直接返回。日志里的成功行是 `storage crypto self-test: pass`。
 

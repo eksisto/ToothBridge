@@ -58,6 +58,14 @@ static const char* TAG = "MSC_SPIKE";
 
 static const uint32_t kBlockSize = storage::kSectorSize;
 
+// FILE_CAPS v1 carries 32-bit byte counts. Saturating instead of truncating
+// turns "this card is bigger than the field" into the documented UINT32_MAX
+// sentinel rather than a wrapped number the App would believe.
+static uint32_t saturate32(uint64_t value)
+{
+  return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
+}
+
 // The volume lives behind StorageManager: it owns the partition, the volume
 // header and the XTS layer. This file only mounts FatFS on the drive the manager
 // exposes and serves the MSC callbacks from it.
@@ -74,7 +82,7 @@ static uint8_t s_bounce[8192];
 // MSC interface is disconnected while the FAT volume is written.
 static uint8_t* s_file_buf = nullptr;
 static size_t s_file_buf_size = 0;
-static uint32_t s_free_bytes = 0;
+static uint64_t s_free_bytes = 0;
 
 static bool s_xfer_active = false;
 static uint32_t s_xfer_id = 0;
@@ -91,16 +99,25 @@ static bool s_fat_mounted = false;
 // clearing it. f_mkfs writes through the diskio driver, which is already
 // registered, so the new filesystem is laid down encrypted like every other
 // sector.
-static bool mscSpikeMkfs(void*, storage::StorageManager* manager)
+//
+// The medium comes from the manager, not from `ctx`: format() installs the
+// backend before calling the hook, so backend() already says which one is being
+// laid down. Formats differ on purpose - the internal partition keeps the
+// FAT16 / 512-byte-cluster layout the host compatibility tests use, while a card
+// is formatted the way docs/SD_STORAGE_PLAN.md 6.5 describes: let FatFS choose
+// the cluster size and FAT type for its capacity.
+static bool mscSpikeMkfs(void* ctx, storage::StorageManager* manager)
 {
-  (void)manager;
+  (void)ctx;  // nothing to pass: the manager knows the target
+  const bool sd = manager != nullptr &&
+                  manager->backend() == storage::StorageBackend::kSd;
 
   MKFS_PARM opt = {};
-  opt.fmt = FM_FAT;   // FatFS picks FAT12/FAT16; ~2.4 MB with 512 B clusters is FAT16
+  opt.fmt = sd ? FM_ANY : FM_FAT;  // internal: FAT16; SD: FatFS picks FAT16/32
   opt.n_fat = 2;
   opt.align = 1;
   opt.n_root = 512;
-  opt.au_size = kBlockSize;
+  opt.au_size = sd ? 0 : kBlockSize;
 
   void* work = heap_caps_malloc(8192, MALLOC_CAP_8BIT);
   if (work == nullptr) {
@@ -155,7 +172,9 @@ static void updateFreeBytes()
   DWORD nclst = 0;
   FATFS* fs = nullptr;
   if (f_getfree(mscdisk::drive(), &nclst, &fs) == FR_OK && fs != nullptr) {
-    s_free_bytes = (uint32_t)nclst * fs->csize * kBlockSize;
+    // 64-bit on purpose: a 64 GB card has more free space than a uint32_t can
+    // hold, and the wrap would show up as a tiny free-space figure in the App.
+    s_free_bytes = (uint64_t)nclst * fs->csize * kBlockSize;
   }
   // The manager reports it through FILE_CAPS; without this the host and the
   // App see zero free bytes after every reboot.
@@ -193,72 +212,211 @@ static void unmountFatAfterWrite()
   s_fat_mounted = false;
 }
 
-// Opens the volume and mounts it, rebuilding it when the medium carries
-// nothing this device can use. Runs before anything is mounted and before the
-// USB volume exists, so a failure here leaves a clean "no storage" state.
-//
-// The rebuild decision lives here rather than inside StorageManager::open(),
-// because the answer differs per volume: the internal partition is a device
-// cache and is always rebuilt, an SD card (phase 2) must ask the user first.
-static bool bringUpVolume()
+static const char* backendName(storage::StorageBackend backend)
 {
-  int err = s_storage->open(storage::StorageTarget::kActive);
-  switch (err) {
-    case storage::kStorageOk:
+  switch (backend) {
+    case storage::StorageBackend::kInternal:
+      return "internal";
+    case storage::StorageBackend::kSd:
+      return "SD";
+    case storage::StorageBackend::kNone:
       break;
-    case storage::kStorageErrNoVolume:
-    case storage::kStorageErrNeedsFormat:
-    case storage::kStorageErrForeign:
-      // kForeign still gets a loud line: it means the flash carries a volume
-      // this device key cannot open, which is different from a blank one.
-      MSC_LOGW(TAG, "rebuilding internal volume (%s)",
-               storage::StorageErrorName(err));
-      err = s_storage->format(storage::StorageTarget::kInternal,
-                              /*confirmed=*/true, &mscSpikeMkfs, nullptr);
-      if (err != storage::kStorageOk) {
-        MSC_LOGE(TAG, "rebuild failed: %s", storage::StorageErrorName(err));
-        return false;
-      }
-      break;
-    default:
-      // Not fixable by formatting: no partition, an unreadable medium, or no
-      // master key. Formatting over any of those destroys a volume the right
-      // hardware would still open.
-      MSC_LOGE(TAG, "storage open failed: %s; MSC stays not ready",
-               storage::StorageErrorName(err));
-      return false;
+  }
+  return "none";
+}
+
+static const char* storageStateName(storage::StorageState state)
+{
+  switch (state) {
+    case storage::StorageState::kAbsent:
+      return "absent";
+    case storage::StorageState::kReady:
+      return "ready";
+    case storage::StorageState::kNeedsFormat:
+      return "needs format";
+    case storage::StorageState::kForeign:
+      return "foreign volume";
+    case storage::StorageState::kError:
+      return "error";
+  }
+  return "unknown";
+}
+
+static bool rebuildInternal()
+{
+  const int err = s_storage->format(storage::StorageTarget::kInternal,
+                                    /*confirmed=*/true, &mscSpikeMkfs, nullptr);
+  if (err != storage::kStorageOk) {
+    MSC_LOGE(TAG, "internal rebuild failed: %s", storage::StorageErrorName(err));
+    return false;
+  }
+  return true;
+}
+
+// Mounts the active volume. A FAT12 internal volume is rebuilt as FAT16 because
+// some hosts handle FAT12 badly; a card is never rebuilt here - it belongs to
+// the user, and only an explicit format request may rewrite it.
+static FRESULT mountActive()
+{
+  const FRESULT fr = f_mount(&s_fs, mscdisk::drive(), 1);
+  if (fr != FR_OK) {
+    return fr;
+  }
+  if (s_fs.fs_type != FS_FAT12) {
+    return FR_OK;
+  }
+  if (s_storage->backend() == storage::StorageBackend::kInternal) {
+    MSC_LOGW(TAG, "internal volume is FAT12; rebuilding as FAT16");
+    f_mount(nullptr, mscdisk::drive(), 0);
+    return FR_NO_FILESYSTEM;
+  }
+  MSC_LOGW(TAG, "SD volume is FAT12; leaving it as-is");
+  return FR_OK;
+}
+
+#if CONFIG_TOOTHBRIDGE_SD_FORMAT_ON_BOOT
+// f_mkfs writes the FAT synchronously. With the debug log profile the SDMMC
+// driver prints about thirty lines per 4 KB write, which at 115200 baud turns
+// a few seconds of writes into minutes. Quiet the driver for the bench format
+// only; SD init and the rest of the boot keep the configured levels.
+static void quietSdmmcLogs()
+{
+  static const char* const tags[] = {
+      "sdmmc_req", "sdmmc_cmd", "sdmmc_periph", "sdmmc_io",
+      "sdmmc_init", "sdmmc_common", "sdmmc_sd", "sdmmc_host",
+  };
+  for (const char* tag : tags) {
+    esp_log_level_set(tag, ESP_LOG_WARN);
+  }
+}
+
+// Bench-only path. It runs before the normal open so a new card gets a fresh
+// encrypted volume without waiting for the App's format request (phase 3).
+// Every failure is a warning: no card, a card that does not answer, or a
+// write-protected card must all end in the normal internal fallback.
+static bool formatSdForBench()
+{
+  quietSdmmcLogs();
+  const int err = s_storage->format(storage::StorageTarget::kSd,
+                                    /*confirmed=*/true, &mscSpikeMkfs, nullptr);
+  if (err == storage::kStorageOk) {
+    MSC_LOGW(TAG, "SD card formatted at boot (TOOTHBRIDGE_SD_FORMAT_ON_BOOT)");
+    return true;
+  }
+  MSC_LOGW(TAG, "SD format at boot skipped: %s",
+           storage::StorageErrorName(err));
+  return false;
+}
+#endif
+
+// Opens the internal volume, mounts it, and rebuilds it once when either step
+// says the medium carries nothing this device can use.
+//
+// This is the only place the boot path formats anything. It never touches the
+// card: a card's contents belong to the user, and only an explicit request may
+// rewrite them. A medium that cannot be read is not formatted either, because
+// that is a bus or key failure, not a blank disk.
+static bool bringUpInternal()
+{
+  const int err = s_storage->open(storage::StorageTarget::kInternal);
+  if (err == storage::kStorageOk) {
+    const FRESULT fr = mountActive();
+    if (fr == FR_OK) {
+      s_fat_mounted = true;
+      return true;
+    }
+    // The header opened but the filesystem did not mount. A rebuild is the only
+    // way forward, and the internal partition is a cache, so it costs nothing
+    // the user cares about.
+    MSC_LOGW(TAG, "internal mount failed (%d), rebuilding the volume",
+             (int)fr);
+  } else if (err == storage::kStorageErrNoVolume ||
+             err == storage::kStorageErrNeedsFormat ||
+             err == storage::kStorageErrForeign) {
+    // kForeign is worth a loud line: it means the flash carries a volume this
+    // device key cannot open, which is different from a blank one.
+    MSC_LOGW(TAG, "rebuilding internal volume (%s)",
+             storage::StorageErrorName(err));
+  } else {
+    MSC_LOGE(TAG, "internal volume unavailable: %s; MSC stays not ready",
+             storage::StorageErrorName(err));
+    return false;
   }
 
+  if (!rebuildInternal()) {
+    return false;
+  }
   if (s_storage->volumeSectors() == 0) {
     MSC_LOGE(TAG, "volume reports zero sectors");
     return false;
   }
-
-  FRESULT fr = f_mount(&s_fs, mscdisk::drive(), 1);
-  if (fr == FR_OK && s_fs.fs_type == FS_FAT12) {
-    // A 2.4 MB volume with 512 B clusters can land on FAT12, which some hosts
-    // handle badly. Force FAT16 by rebuilding.
-    MSC_LOGW(TAG, "volume is FAT12; rebuilding as FAT16");
-    f_mount(nullptr, mscdisk::drive(), 0);
-    fr = FR_NO_FILESYSTEM;
-  }
-
+  const FRESULT fr = mountActive();
   if (fr != FR_OK) {
-    MSC_LOGW(TAG, "mount failed (%d), rebuilding the volume", (int)fr);
-    err = s_storage->format(storage::StorageTarget::kInternal,
-                            /*confirmed=*/true, &mscSpikeMkfs, nullptr);
-    if (err != storage::kStorageOk) {
-      MSC_LOGE(TAG, "rebuild failed: %s", storage::StorageErrorName(err));
-      return false;
-    }
-    fr = f_mount(&s_fs, mscdisk::drive(), 1);
-    if (fr != FR_OK) {
-      MSC_LOGE(TAG, "mount after rebuild failed: %d", (int)fr);
-      return false;
-    }
+    MSC_LOGE(TAG, "mount after rebuild failed: %d", (int)fr);
+    return false;
   }
   s_fat_mounted = true;
   return true;
+}
+
+// Opens the volume this build prefers and mounts it. Runs before anything is
+// mounted and before the USB volume exists, so a failure here leaves a clean
+// "no storage" state.
+static bool bringUpVolume()
+{
+#if CONFIG_TOOTHBRIDGE_SD_FORMAT_ON_BOOT
+  if (formatSdForBench()) {
+    // format() leaves the fresh volume open. Mount it directly instead of
+    // re-initializing the card: a second sdmmc_card_init right after f_mkfs
+    // can fail while the card is still finishing its internal programming.
+    const FRESULT fr = mountActive();
+    if (fr == FR_OK) {
+      s_fat_mounted = true;
+      return true;
+    }
+    MSC_LOGE(TAG, "mount of the formatted SD volume failed: %d", (int)fr);
+  }
+#endif
+
+  const int err = s_storage->open(storage::StorageTarget::kActive);
+  if (err != storage::kStorageOk) {
+    switch (err) {
+      case storage::kStorageErrNoVolume:
+      case storage::kStorageErrNeedsFormat:
+      case storage::kStorageErrForeign:
+        // open(kActive) already fell back to the internal volume and it carries
+        // nothing usable. The card's own verdict is in status().sd_state.
+        return bringUpInternal();
+      default:
+        // Not fixable by formatting: no partition, an unreadable medium, or no
+        // master key. Formatting over any of those destroys a volume the right
+        // hardware would still open.
+        MSC_LOGE(TAG, "storage open failed: %s; MSC stays not ready",
+                 storage::StorageErrorName(err));
+        return false;
+    }
+  }
+
+  const FRESULT fr = mountActive();
+  if (fr == FR_OK) {
+    s_fat_mounted = true;
+    return true;
+  }
+
+  if (s_storage->backend() == storage::StorageBackend::kSd) {
+    // The card's header opened but its filesystem is unusable. Never format it
+    // from the boot path: the user's files may still be recoverable, and the
+    // App has to ask before a card is rewritten. close() keeps the card verdict
+    // for status(), so the boot log and the App can still report it.
+    MSC_LOGE(TAG, "SD filesystem unusable (%d); falling back to internal",
+             (int)fr);
+    s_storage->close();
+    return bringUpInternal();
+  }
+
+  // The header opened but the filesystem did not. An open internal volume that
+  // will not mount is a rebuild; bringUpInternal() logs that and does it.
+  return bringUpInternal();
 }
 
 static void detachUsbForWrite()
@@ -508,20 +666,32 @@ void mscSpikeInit()
   }
 
   uint32_t volume_sectors = s_storage->volumeSectors();
-  MSC_LOGI(TAG, "mounted %s, fs_type=%u, sectors=%lu, cluster=%u",
-           mscdisk::drive(), (unsigned)s_fs.fs_type,
+  const storage::StorageStatus status = s_storage->status();
+  MSC_LOGI(TAG, "mounted %s (%s volume), fs_type=%u, sectors=%lu, cluster=%u",
+           mscdisk::drive(), backendName(status.backend), (unsigned)s_fs.fs_type,
            (unsigned long)volume_sectors, (unsigned)s_fs.csize);
+  if (status.sd_state != storage::StorageState::kAbsent &&
+      status.sd_state != storage::StorageState::kReady) {
+    // The App cannot report a card condition yet; the boot log is the only
+    // place that says why the internal volume is in use.
+    MSC_LOGW(TAG, "SD card verdict: %s", storageStateName(status.sd_state));
+  }
 
-  FILINFO info;
-  if (f_stat(mscdisk::Path("README.TXT"), &info) != FR_OK) {
-    mscfiles::createTestFiles();
+  if (status.backend == storage::StorageBackend::kInternal) {
+    // The compatibility files are small and belong to the device cache. A card
+    // is the user's medium: only UPLOADS/ is created on it.
+    FILINFO info;
+    if (f_stat(mscdisk::Path("README.TXT"), &info) != FR_OK) {
+      mscfiles::createTestFiles();
+    }
   }
 
   if (!ensureUploads(nullptr, 0)) {
     MSC_LOGW(TAG, "UPLOADS directory unavailable; file transfers will fail");
   }
   updateFreeBytes();
-  MSC_LOGI(TAG, "free bytes after init: %u", (unsigned)s_free_bytes);
+  MSC_LOGI(TAG, "free bytes after init: %llu",
+           (unsigned long long)s_free_bytes);
 
   // Unmount FatFS but keep the diskio driver registered: the MSC callbacks read
   // the volume directly through the manager, and a file write mounts it again
@@ -553,13 +723,17 @@ bool mscSpikeGetCaps(MscSpikeCaps* caps)
   // how the host and the App start disagreeing.
   const storage::StorageStatus st =
       s_storage != nullptr ? s_storage->status() : storage::StorageStatus{};
-  caps->total_bytes = (uint32_t)st.total_bytes;
-  caps->free_bytes = (uint32_t)st.free_bytes;
-  caps->buffer_bytes = (uint32_t)s_file_buf_size;
+  // FILE_CAPS v1 has 32-bit fields. Saturation tells a new App "look at the
+  // extension" instead of wrapping a 64 GB card to a few hundred MB (the v2
+  // extension lands in phase 3). The App renders UINT32_MAX as ">= 4 GiB";
+  // see docs/PROTOCOL.md "FILE_CAPS".
+  caps->total_bytes = saturate32(st.total_bytes);
+  caps->free_bytes = saturate32(st.free_bytes);
+  caps->buffer_bytes = static_cast<uint32_t>(s_file_buf_size);
 
   // The staging buffer is a second ceiling the manager knows nothing about.
   const uint64_t by_volume = st.max_file;
-  caps->max_file = (uint32_t)(by_volume < (uint64_t)s_file_buf_size
+  caps->max_file = saturate32(by_volume < (uint64_t)s_file_buf_size
                                   ? by_volume
                                   : (uint64_t)s_file_buf_size);
   return caps->ready;

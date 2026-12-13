@@ -5,7 +5,7 @@
 // failure is not a fresh device", "never hand out a key that did not survive a
 // read-back" - are checked without an ESP32.
 //
-// docs/SD_STORAGE_PLAN.md 5.8 and docs/SD_STORAGE_HANDOFF.md 3.1 define the
+// docs/SD_STORAGE_PLAN.md 5.8 defines the
 // behaviour.
 
 #include <atomic>
@@ -210,7 +210,7 @@ void testFirstBootIsReportedAsOkNotNoKey()
   CHECK(keyIsSeeded(f.key, g_seed));
 }
 
-// The distinction docs/SD_STORAGE_HANDOFF.md 3.1 calls out: an NVS read that
+// The distinction docs/SD_STORAGE_PLAN.md 5.8 calls out: an NVS read that
 // fails must not be answered with a new key, because the old one is probably
 // still there and every volume on the device is wrapped with it.
 void testUnreadableNvsIsNotAFreshDevice()

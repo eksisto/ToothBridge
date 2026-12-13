@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { getErrorMessage } from "./utils";
+import { FILE_CAPS_SATURATED, formatBytes, formatCapsBytes, getErrorMessage } from "./utils";
 
 describe("getErrorMessage", () => {
     it("returns the message of an Error", () => {
@@ -30,5 +30,27 @@ describe("getErrorMessage", () => {
     it("handles null and undefined", () => {
         expect(getErrorMessage(null)).toBe("null");
         expect(getErrorMessage(undefined)).toBe("undefined");
+    });
+});
+
+describe("formatBytes", () => {
+    it("keeps whole bytes unit-less scaling", () => {
+        expect(formatBytes(0)).toBe("0 B");
+        expect(formatBytes(512)).toBe("512 B");
+        expect(formatBytes(1536)).toBe("1.5 KB");
+        expect(formatBytes(2 * 1024 * 1024)).toBe("2.0 MB");
+    });
+});
+
+describe("formatCapsBytes", () => {
+    it("renders ordinary values like formatBytes", () => {
+        expect(formatCapsBytes(1024 * 1024)).toBe("1.0 MB");
+    });
+
+    it("marks the saturated FILE_CAPS value as a lower bound", () => {
+        // A 64 GB card cannot be reported in a 32-bit field; firmware sends
+        // UINT32_MAX and the App must not claim the volume is 4 GB.
+        expect(formatCapsBytes(FILE_CAPS_SATURATED)).toBe("≥ 4.0 GB");
+        expect(formatCapsBytes(FILE_CAPS_SATURATED - 1)).toBe("4.0 GB");
     });
 });

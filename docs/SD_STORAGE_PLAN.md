@@ -169,25 +169,26 @@ mscSpike / BLE → FatFS → diskio.read/write → SecureBlockDevice
 
 ### 4.2 组件拆分
 
-新增 `firmware/components/storage/`。下表列出本计划涉及的全部文件，`SdBackend`、`StorageConfig` 待实现。
+新增 `firmware/components/storage/`。下表列出本计划涉及的全部文件。
 
 | 文件 | 职责 | 状态 |
 |---|---|---|
 | `BlockDevice.h` | 密文块设备接口 | 已实现 |
+| `StorageError.h/.cpp` | 错误码与错误名。单独一个头，因为 `SdBackend` 要返回这些码而不该反过来包含 `StorageManager.h` | 已实现 |
 | `StorageCrypto.h` | `XtsCipher`、`KeyWrapper` 接口与密钥常量 | 已实现 |
 | `VolumeHeader.h/.cpp` | 头部序列化、A/B 读写、GCM 包装/解包、序号选择 | 已实现 |
 | `SecureBlockDevice.h/.cpp` | XTS 加解密、扇区 I/O、卷密钥生命周期。下文简称 SBD | 已实现 |
 | `MbedTlsCrypto.h/.cpp` | mbedTLS / 硬件 AES 实现 | 已实现 |
 | `StorageCryptoSelfTest.h/.cpp` | 开机自检，用同一组向量验证设备侧密码学 | 已实现 |
-| `StorageManager.h/.cpp` | 选卷、挂载/卸载、状态机、格式化、容量。阶段 1 只做内部卷，卡检测在阶段 3 | 已实现（内部卷） |
+| `StorageManager.h/.cpp` | 选卷、挂载/卸载、状态机、格式化、容量。阶段 2 做内部卷与 SD 的启动选择，热插拔在阶段 3 | 已实现（内部卷 + SD 启动选择） |
 | `KeyStore.h/.cpp` | 主密钥读取/生成。当前只有 NVS 明文一种来源，eFuse 变体在阶段 5 | 已实现 |
-| `SdBackend.h/.cpp` | SDMMC host/card 初始化、读扇区、写扇区、卡信息 | 待实现 |
+| `SdBackend.h/.cpp` | SDMMC host/card 初始化、读扇区、写扇区、卡信息 | 已实现 |
 | `InternalBackend.h/.cpp` | 4 KB 读改写、裸头部读写。底层是可注入的 `FlashRegion` | 已实现 |
 | `PartitionFlashRegion.h/.cpp` | `FlashRegion` 的 esp_partition 实现（仅固件） | 已实现 |
-| `StorageManagerDevice.h/.cpp` | 设备版平台注入：`storage` 分区、mbedTLS、KeyStore | 已实现 |
-| `StorageConfig.h` | 从 sdkconfig 读取引脚和选项，编译期校验 | 待实现 |
+| `StorageManagerDevice.h/.cpp` | 设备版平台注入：`storage` 分区、mbedTLS、KeyStore、SDMMC 与卡检测引脚 | 已实现 |
+| `StorageConfig.h` | 从 sdkconfig 读取引脚和选项，编译期校验 | 已实现 |
 
-`BlockDevice`、`StorageCrypto`、`VolumeHeader`、`SecureBlockDevice`、`InternalBackend` 都不依赖 IDF，可以在主机上编译测试。`KeyStore` 的逻辑也是平台中立的，但它经 Arduino 的 `Preferences` 读 NVS、用 `esp_fill_random()` 取熵、用 `ESP_LOGx` 打日志，所以主机侧靠 `tools/host_tests/stubs/` 里的内存实现顶掉这三个头，跑的是同一份 `KeyStore.cpp`。`tools/test_storage.sh` 用 OpenSSL、一块假 NOR flash 和内存版 `Preferences` 实现同一组接口，把同一份核心源码原生跑一遍。只有 `MbedTlsCrypto`、`PartitionFlashRegion` 与 `StorageCryptoSelfTest` 是设备专用（无主机替代）。
+`BlockDevice`、`StorageCrypto`、`VolumeHeader`、`SecureBlockDevice`、`InternalBackend`、`SdBackend` 都不依赖 IDF，可以在主机上编译测试。`SdBackend` 通过 `SdCardOps` 的函数指针拿卡，设备侧由 `StorageManagerDevice.cpp` 填 SDMMC 实现，主机侧由内存卡替换。`KeyStore` 的逻辑也是平台中立的，但它经 Arduino 的 `Preferences` 读 NVS、用 `esp_fill_random()` 取熵、用 `ESP_LOGx` 打日志，所以主机侧靠 `tools/host_tests/stubs/` 里的内存实现顶掉这三个头，跑的是同一份 `KeyStore.cpp`。`tools/test_storage.sh` 用 OpenSSL、一块假 NOR flash 和内存版 `Preferences` 实现同一组接口，把同一份核心源码原生跑一遍。只有 `MbedTlsCrypto`、`PartitionFlashRegion` 与 `StorageCryptoSelfTest` 是设备专用（无主机替代）。
 
 `mscSpike` 保留：
 
@@ -229,6 +230,7 @@ struct StorageStatus {
   StorageBackend backend;
   StorageState state;
   bool sd_present;
+  StorageState sd_state;   // 最近一次卡探测/格式化的结论，与 state 分开
   bool encrypted;
   uint32_t volume_sectors;
   uint64_t total_bytes;
@@ -250,6 +252,8 @@ class StorageManager {
 };
 ```
 
+阶段 2 已实现 `open` / `close` / `status` / `readSectors` / `writeSectors` / `flush` / `format`。`init()`、`start()` 和 `setVolumeChangedCallback()` 是阶段 3 加卡检测任务时的形态，当前由 `mscSpikeInit()` 构造 manager 并直接调用 `open(kActive)`。
+
 `SecureBlockDevice` 只暴露 `readSectors/writeSectors`。头部读写不经过 SBD，直接落在 backend 上。目前 `VolumeHeaderStore` 用的是普通 `read/write/sync`：每个副本写一个 512 B 扇区，走 `InternalBackend` 的 4 KB 缓存。`rawRead/rawWrite` 已经提供（由 `StorageManager` 的格式化、重建路径使用），把头部也改成裸接口是后续步骤。裸写入在动任何块之前先 flush 4 KB 数据缓存并失效缓存，避免丢掉还没写进介质的卷扇区，也避免失败后用陈旧缓存重建块。
 
 ### 4.4 读、写、格式化、切换
@@ -270,23 +274,24 @@ tudsetup() 枚举 USB
   → storage.start() 启动卡检测任务
 ```
 
-阶段 1 的实际顺序（`mscSpike.cpp` 的 `mscSpikeInit`，diskio 先于任何卷操作）：
+阶段 2 的实际顺序（`mscSpike.cpp` 的 `mscSpikeInit`，diskio 先于任何卷操作）：
 
 ```
 自检 runCryptoSelfTest()            → 失败则整机不挂载、不格式化
 mscdisk::bind(manager)              → ff_diskio_get_drive + setDrive + register
-bringUpVolume()                     → open()，必要时 format(mkfs)，然后 f_mount()
-createTestFiles() / UPLOADS/        → 仅当 README.TXT 不存在
+[TOOTHBRIDGE_SD_FORMAT_ON_BOOT] format(kSd)  → 台架建卷，失败只打日志
+bringUpVolume()                     → open(kActive)，必要时 format 内部卷，然后挂载
+createTestFiles() / UPLOADS/        → 测试文件只写内部卷
 updateFreeBytes() → setFreeBytes()  → 供 FILE_CAPS 与 max_file
 f_mount(nullptr) + flush()          → MSC 之后只经 manager 读
 tudsetup() 枚举 USB
 ```
 
-`bringUpVolume()` 是唯一决定"要不要重建"的地方：`kNoVolume` / `kNeedsFormat` / `kForeign` 重建内部卷，`kNoMedium` / `kIo` / `kCrypto` 只报告并停在 not-ready。后者格式化只会毁掉一个还能救的卷。
+`open(kActive)` 先试 SD：卡检测引脚说有卡（或没配检测引脚）时调用 `SdBackend::init()`，卷头能读且能解开就用卡。无卡、卷头缺失、卷属于别的设备、初始化失败都回退内部卷，卡的结论留在 `status().sd_state`。
 
-卡检测任务必须在 `tudsetup()` 之后启动。否则卡检测事件可能在 TinyUSB 驱动安装前调用 `tud_disconnect()`。`storage.start()` 先读一次 CD 电平，和启动时的选择对账，再进入事件循环。
+`bringUpVolume()` 是唯一决定"要不要重建"的地方：`kNoVolume` / `kNeedsFormat` / `kForeign` 且后端是内部卷时重建，`kNoMedium` / `kIo` / `kCrypto` 只报告并停在 not-ready。**SD 卷从不在这里格式化**，包括卷头有效但 FAT 挂不上的情况：启动路径改开内部卷并打日志，格式化必须等 App 确认（阶段 3）。
 
-SD 卷有效时不去碰内部卷。内部卷等到第一次需要回退时再打开和格式化，避免无谓的 flash 写入。
+卡检测任务在阶段 3 实现。阶段 2 只在 `open()` 时读一次 CD 电平，运行中不跟踪插拔。
 
 **BLE 写文件（第一阶段，整文件 PSRAM）：**
 
@@ -591,6 +596,8 @@ slot.flags = 0;                                // 外部已有上拉
 - 默认 20 MHz。40 MHz 需要更短的线和更好的信号完整性，只作为 Kconfig 可选值。
 - 4-bit 模式需要 DAT0..DAT3 全部连接。1-bit 模式只接 CLK/CMD/D0，Kconfig 改成 1。
 - `slot.cd` 不交给 SDMMC 驱动。卡检测 GPIO 由 StorageManager 单独配置，这样才能做热插拔和去抖。
+- `slot.flags = 0` 是板级前提，不是默认值：CMD 和 DAT 线必须有外部上拉（参考接线见 12.1）。
+  省掉上拉时改成 `SDMMC_SLOT_FLAG_INTERNAL_PULLUP`，否则典型的症状是卡能识别但读写随机失败。
 - 初始化失败时不要重试到死循环。记录错误，回退内部卷。
 
 ### 6.2 卡检测
@@ -795,7 +802,7 @@ SuperMini 2 MB PSRAM 实际约 1.7 MB。8 MB PSRAM 板约 6 MB。SD 卡容量再
 
 ### 8.1 Kconfig 选项
 
-放在 `firmware/main/Kconfig.projbuild` 的新 menu `ToothBridge storage`：
+放在 `firmware/main/Kconfig.projbuild` 的新 menu `ToothBridge storage`。阶段 2 实现前九项和 `TOOTHBRIDGE_SD_FORMAT_ON_BOOT`，其余选项留给后续阶段：
 
 | 选项 | 类型 | 默认 | 说明 |
 |---|---|---|---|
@@ -819,11 +826,12 @@ SuperMini 2 MB PSRAM 实际约 1.7 MB。8 MB PSRAM 板约 6 MB。SD 卡容量再
 - CLK/CMD/D0 不能是 -1。
 - 引脚不能重复。
 - 启用 4-bit 时 D1/D2/D3 不能是 -1。
-- 警告 GPIO19/20（USB）、GPIO26–32（flash/PSRAM）、GPIO43/44（UART0）、GPIO33–37（octal PSRAM 型号）、GPIO0/3/45/46（strapping）。
+- 总线宽度只能是 1 或 4，频率在 400–40000 kHz。
+- 注释里列出需要硬件评审的引脚：GPIO19/20（USB）、GPIO26–32（flash/PSRAM）、GPIO43/44（UART0）、GPIO33–37（octal PSRAM 型号）、GPIO0/3/45/46（strapping）。参考板的卡检测和 CLK 就在 strapping 引脚上，所以这条只写注释，不做编译失败。
 
 ### 8.2 板级 profile 示例
 
-自定义板按原理图写一个 `sdkconfig.defaults.16mb_mbedtls_sd`，叠加在 `sdkconfig.defaults` 和 `sdkconfig.defaults.8mb_mbedtls`（或 `8mb_atecc`）之上。文件名按实际 flash 容量改：
+仓库已带 `sdkconfig.defaults.16mb_mbedtls_sd`，叠加在 `sdkconfig.defaults` 之上。引脚按原理图改这个文件，不改 C++：
 
 ```
 CONFIG_TOOTHPASTE_MSC_SPIKE=y
@@ -929,11 +937,43 @@ storage,  data, fat,     0x210000, 0x3F0000,
 
 ### 阶段 2：SD 后端 + 启动选择（3–4 天）
 
-- 实现 `SdBackend`，Kconfig 引脚全部接入。
-- 启动时探测 SD，读头部，挂载 SD 卷。卡不存在或无效时回退内部。
-- MSC 容量、FILE_CAPS 反映当前卷。
-- SD 首次使用返回 `kNeedsFormat`，不自动格式化。
-- 台架用 Kconfig 临时打开"启动时格式化 SD"，验证加密卷读写和主机读取。正式流程在阶段 3 接 App。
+**已完成（2026-12），主机侧和设备侧都已验证。** 固件变体都编译通过：不启用 SD 的 4 MB MSC 变体、HID-only 变体和启用 SD 的 16 MB 变体。`tools/test_storage.sh` 覆盖 SD 后端、启动选卷、回退和格式化确认。
+
+| 交付 | 位置 | 验收 |
+|---|---|---|
+| SD 卡作为可注入的 `BlockDevice` | `SdBackend.h/.cpp` | `tools/host_tests/storage_sd_test.cpp` |
+| 引脚与选项的编译期校验 | `StorageConfig.h` | 构建时 `static_assert` |
+| 设备侧 SDMMC 初始化、扇区读写、卡检测电平 | `StorageManagerDevice.cpp` | 固件编译 |
+| 启动选卷：卡可用则用卡，否则回退内部 | `StorageManager::open(kActive)` | 同上 |
+| SD 卷无效时只报告，不自动格式化 | `StorageManager::open/format` | 同上 |
+| 台架选项：启动时格式化 SD | `TOOTHBRIDGE_SD_FORMAT_ON_BOOT` | 固件编译（`=y` 与 `=n` 各编一次） |
+| 16 MB 板的分区表与 defaults | `partitions_16mb_storage.csv`、`sdkconfig.defaults.16mb_mbedtls_sd` | 16 MB 变体编译 |
+
+**设备侧已验证（2026-12-13，16 MB 板 + 32 GB microSD）。** 接线是 TF-123 参考接法：CLK IO46、CMD IO13、D0/D1/D2/D3 IO11/IO9/IO21/IO14、CD IO3 高有效、外部 10 kΩ 下拉。
+
+| 项 | 实测 |
+|---|---|
+| 插卡启动 | 串口 `SD volume ready: 62333936 sectors`（32 GB 卡减去 16 个头部扇区）；主机看到 29.7 GiB、FAT32、卷标 `TOOTHBRIDGE`、RO=1，根目录有 `UPLOADS/` |
+| 主机只读 | `udisksctl` 以 `ro` 挂载，写文件报“只读文件系统” |
+| 拔卡启动 | 回退内部卷 26,480 扇区（12.9 MiB），`tools/verify_msc.sh` 全部 PASS |
+| 台架格式化 | `TOOTHBRIDGE_SD_FORMAT_ON_BOOT=y` 的固件打出 `SD volume formatted: 62333936 sectors`；随后正常固件直接打开同一张卡，不再格式化 |
+| MSC 容量 | 62,333,936 × 512 B，与卡容量减 8 KB 头部区一致 |
+
+上板时发现并修复两处实现问题：
+
+- `f_mkfs` 结束后立即再调 `sdmmc_card_init()` 会在 `send_scr` 返回 `0xffffffff`，导致刚格式化好的卡被当成 I/O 错误。台架路径改为格式化成功后直接挂载刚建好的卷，正常启动仍然只初始化一次。
+- SD 写入按时间限流让出 CPU（每 500 ms 一个 tick），避免长时间同步写饿死 idle 任务、触发任务看门狗。
+  用时间而不是“每 N 个块”是因为调用方有 4 KB 和 8 KB 两种块大小，按次数计会让实际间隔随调用方变化；
+  500 ms 一次在 100 Hz tick 下最多损失约 2% 吞吐，离默认 5 s 看门狗超时很远。
+
+**调试日志会让卡变慢。** `LOG_BUILD_DEBUG` 下 SDMMC 驱动用 `ESP_EARLY_LOGV` 对每个 4 KB 读写打约 30 行日志，115200 波特率下格式化 32 GB 卡要几十秒，主机 udev/udisks 探测也会明显延迟。台架格式化固件用 `CONFIG_LOG_MAXIMUM_LEVEL_INFO` 编译；发布用的 SD 变体需要单独评估这个设置。
+
+**INFO 固件的主机侧时间线（2026-12-13 实测）：** 固件从复位到 `MSC ready` 1.1 s，`f_getfree` 3 ms（FSInfo 有效，没有扫 FAT）。插拔 USB 后主机用约 1.3 s 完成复合设备枚举，`sda` 块设备再晚约 3.9 s，`sda1` 分区再晚约 2.8 s，文件系统属性在 0.1 s 后出现。文件管理器在等这段 udev/usb-storage 分区扫描；它不是固件存储路径的问题。32 GB 卷比内部卷明显慢，合计约 8.2 秒才能挂载。阶段 3 做热插拔时可以考虑 MSC unit attention，启动枚举这段由主机控制。
+
+**还没在硬件上验的：**
+
+- 直接读卡（从板上取下后用读卡器）确认除了头部 magic 之外找不到文件名或文件内容。主机只能看到 MSC 解密的卷，不能当密文判据。
+- 通过 BLE 把文件写到 SD 卷。本轮探针的 suite-2 身份已过期（`board identity changed`），需要重新配对；`UPLOADS/` 由固件在 SD 上创建成功，所以至少 FatFS 写入路径已经跑过。
 
 验收：插卡启动看到 SD 卷，拔卡启动看到内部卷，两者都能被主机只读挂载。
 
@@ -941,7 +981,7 @@ storage,  data, fat,     0x210000, 0x3F0000,
 
 - 实现 CD 中断/轮询、去抖、卡切换状态机、USB 重新枚举。
 - 卡检测任务在 `tudsetup()` 之后启动。启动时先对账当前 CD 电平和已选卷。
-- 实现 `format(target, confirmed)`，内部卷自动重建，SD 需确认。
+- `StorageManager::format(kSd, confirmed)` 在阶段 2 已可用。阶段 3 接协议、App、后台任务、进度通知和安全擦除。
 - 协议增加 `FileFormatRequest fileFormatRequest = 15`（`bool confirm = 1`，`bool secure_erase = 2`）和 `ResponseType.FILE_FORMATTED = 13`，`FILE_CAPS` 追加后端和标志字节。旧网页端的解析条件是 `fd.length >= 22`，多出来的字节会被忽略，因此向后兼容。
 - Web 显示后端、SD 状态、格式化按钮（二次确认）。安全擦除作为单独选项，文案说明耗时和会清除旧明文。
 - 测试拔出/插入、传输中拔出、格式化中断电。
@@ -1016,6 +1056,22 @@ storage,  data, fat,     0x210000, 0x3F0000,
   - 越过 `volume_sectors` 的读写被拒，头部区始终为 0。
   - `end()` 后密钥被丢弃，未 `begin()` 的 cipher 拒绝工作。
   - 全部测试在 ASan + UBSan 下运行。
+- `tools/host_tests/storage_sd_test.cpp` 覆盖，用一块内存卡和一个可切换电平的卡检测输入：
+  - `SdBackend` 拒绝不完整的操作集、传播初始化错误、拒绝容量装不下头部区的卡。
+  - 越界和空指针读写被拒，零长度调用是 no-op，`sync` 为空时返回成功。
+  - 检测引脚为低时不初始化卡，`kActive` 留在内部卷。
+  - 没配检测引脚时由 `sdmmc_card_init` 回答“有没有卡”。
+  - 卡的卷头有效时 `kActive` 选卡，容量报告为卡容量减 8 KB。
+  - 空白卡只报告 `kNeedsFormat`，`open()` 不写任何扇区。
+  - 外来卷（另一把主密钥）不覆盖，内部卷继续可用，`sd_state` 为 `kForeign`。
+  - 卡初始化失败（`kStorageErrIo`）时回退内部卷，`sd_state` 为 `kError`。
+  - `format(kSd)` 不确认时返回错误且不碰卡；确认后只重写 4 个头部扇区，数据扇区仍是密文。
+  - `format(kActive)` 在卡是活动卷时只碰卡，不擦内部分区；没有已打开的卷时返回 `kStorageErrNotReady`，
+    不猜目标（否则会在调用方背后重建内部卷，或格式化一张没人要求格式化的卡）。
+  - 没有卡槽、或插座里没卡时 `format(kSd)` 返回 `kNoMedium` 但不碰已打开的卷：`status()`、`sectors()`
+    和扇区路径必须仍然一致。
+  - `open(kInternal)` 保留 `sd_state`（包括 `close()` 之后），插卡电平变低时又清回 `kAbsent`。
+- 卡检测中断、去抖、运行中插拔和格式化入口不在阶段 2 的测试范围，见阶段 3。
 
 ### 10.2 SuperMini 台架
 

@@ -1,0 +1,53 @@
+# Build variant: 16 MB flash, software mbedTLS, microSD backend.
+#
+# Stack on top of the base defaults:
+#   idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd" build
+#
+# The pin values below are the TF-123 reference wiring from
+# docs/SD_STORAGE_PLAN.md 12.1. They are board data: replace them with the
+# values from the actual schematic, do not add a code path for a second board.
+#
+# PSRAM: the base defaults select 8 MB octal (N16R8), which is the plan's
+# default answer for the 16 MB module. For an N16R2/R4 module, replace the
+# SPIRAM_MODE_OCT block with QUAD and disable IGNORE_NOTFOUND, as the 4 MB MSC
+# variant does.
+
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+
+CONFIG_TOOTHPASTE_MSC_SPIKE=y
+CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO=y
+
+# Same BLE file-transfer settings as the 4 MB MSC variant.
+CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=517
+CONFIG_BT_NIMBLE_LL_CFG_FEAT_LE_2M_PHY=y
+
+# 3 MB app + ~12.94 MB storage, partitions_16mb_storage.csv.
+CONFIG_PARTITION_TABLE_SINGLE_APP=n
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16mb_storage.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions_16mb_storage.csv"
+
+# FatFS: same options as the 4 MB MSC variant.
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_MAX_LFN=255
+CONFIG_FATFS_USE_LABEL=y
+CONFIG_FATFS_API_ENCODING_UTF_8=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
+
+# TF-123 socket: CLK IO46, CMD IO13, D0..D3 IO11/9/21/14, card detect IO3.
+# The socket's switch reads high when a card is inserted, with an external
+# 10 kOhm pull-down on the board.
+CONFIG_TOOTHBRIDGE_SD_ENABLE=y
+CONFIG_TOOTHBRIDGE_SD_PIN_CLK=46
+CONFIG_TOOTHBRIDGE_SD_PIN_CMD=13
+CONFIG_TOOTHBRIDGE_SD_PIN_D0=11
+CONFIG_TOOTHBRIDGE_SD_PIN_D1=9
+CONFIG_TOOTHBRIDGE_SD_PIN_D2=21
+CONFIG_TOOTHBRIDGE_SD_PIN_D3=14
+CONFIG_TOOTHBRIDGE_SD_BUS_WIDTH=4
+CONFIG_TOOTHBRIDGE_SD_FREQ_KHZ=20000
+CONFIG_TOOTHBRIDGE_SD_CD_PIN=3
+CONFIG_TOOTHBRIDGE_SD_CD_ACTIVE_LEVEL=1
+CONFIG_TOOTHBRIDGE_SD_CD_PULL=0
+CONFIG_TOOTHBRIDGE_SD_FORMAT_ON_BOOT=n

@@ -11,8 +11,10 @@
 set(STORAGE_PORTABLE_SRC
     src/InternalBackend.cpp
     src/KeyStore.cpp
+    src/SdBackend.cpp
     src/SecureBlockDevice.cpp
     src/StorageCrypto.cpp
+    src/StorageError.cpp
     src/StorageManager.cpp
     src/VolumeHeader.cpp
 )

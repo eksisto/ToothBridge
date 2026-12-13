@@ -255,14 +255,16 @@ jobs:
       fail-fast: false
       matrix:
         # One variant per build family. The matrix in firmware-release.yml
-        # builds all five on a tag; compiling the two that differ in crypto path
-        # and in partition layout catches a broken component or defaults file in
-        # PR review instead of at release time (B12-O2).
+        # builds all five on a tag; compiling the ones that differ in crypto
+        # path, partition layout and storage backend catches a broken component
+        # or defaults file in PR review instead of at release time (B12-O2).
         include:
           - config: 4MB_MBEDTLS_LED48
             defaults: sdkconfig.defaults;sdkconfig.defaults.4mb_mbedtls_led48
           - config: 8MB_ATECC
             defaults: sdkconfig.defaults;sdkconfig.defaults.8mb_atecc
+          - config: 16MB_MBEDTLS_SD
+            defaults: sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

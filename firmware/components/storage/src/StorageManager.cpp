@@ -13,35 +13,6 @@ const char* TAG = "STORAGE_MGR";
 
 }  // namespace
 
-const char* StorageErrorName(int err)
-{
-  switch (err) {
-    case kStorageOk:
-      return "ok";
-    case kStorageErrInvalid:
-      return "invalid argument";
-    case kStorageErrNoMedium:
-      return "no medium";
-    case kStorageErrNoVolume:
-      return "no volume";
-    case kStorageErrForeign:
-      return "foreign volume";
-    case kStorageErrNeedsFormat:
-      return "needs format";
-    case kStorageErrIo:
-      return "medium i/o failed";
-    case kStorageErrCrypto:
-      return "crypto failed";
-    case kStorageErrUnsupported:
-      return "unsupported";
-    case kStorageErrNotReady:
-      return "not ready";
-    case kStorageErrRange:
-      return "sector range outside the volume";
-  }
-  return "unknown";
-}
-
 void FillHeaderSecrets(HeaderSecrets* out)
 {
   if (out == nullptr) {
@@ -88,7 +59,8 @@ StorageStatus StorageManager::status() const
   StorageStatus st;
   st.backend = backend_;
   st.state = state_;
-  st.sd_present = false;  // phase 2
+  st.sd_present = sd_present_;
+  st.sd_state = sd_state_;
   const bool mounted = state_ == StorageState::kReady;
   st.encrypted = mounted;
   st.volume_sectors = mounted ? volume_sectors_ : 0;
@@ -204,6 +176,9 @@ void StorageManager::close()
 {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   releaseLocked();
+  // sd_present_/sd_state_ are not cleared on purpose: they describe the socket,
+  // not the volume, and the caller that closes this volume to fall back to the
+  // other medium still has to report the card's condition.
 }
 
 void StorageManager::updateGeometryLocked()
@@ -221,6 +196,8 @@ int StorageManager::releaseLocked()
   wrapper_.reset();
   cipher_.reset();
   internal_.reset();
+  sd_.reset();
+  medium_ = nullptr;
   owned_region_.reset();
 
   backend_ = StorageBackend::kNone;
@@ -234,30 +211,73 @@ int StorageManager::releaseLocked()
 int StorageManager::open(StorageTarget target)
 {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
-  releaseLocked();
 
-  if (target == StorageTarget::kSd) {
-    // Phase 2. Reported as "no medium" rather than "error": nothing is wrong,
-    // the backend does not exist yet.
-    state_ = StorageState::kAbsent;
-    return kStorageErrNoMedium;
-  }
+  // One pin read per call, before the target decides anything. It is a GPIO
+  // sample, not card I/O, so even the internal path reports a card that has just
+  // been pulled instead of a stale present flag.
+  sampleCardLevelLocked();
 
-  const int err = openInternal();
-  if (err != kStorageOk) {
-    return err;
+  switch (target) {
+    case StorageTarget::kInternal:
+      // No card I/O: a verdict from an earlier probe stays, so the App still
+      // learns that the card needs a format.
+      return openInternal();
+
+    case StorageTarget::kSd:
+      return openSd();
+
+    case StorageTarget::kActive:
+      if (sdConfiguredLocked() && sdMayBePresentLocked() &&
+          openSd() == kStorageOk) {
+        return kStorageOk;
+      }
+      // No card, a card that will not initialize, or a card with nothing usable
+      // on it. openSd() recorded the card's verdict; offer the internal volume
+      // instead of leaving the caller with no volume at all.
+      return openInternal();
   }
-  return kStorageOk;
+  return kStorageErrInvalid;
+}
+
+bool StorageManager::sdConfiguredLocked() const
+{
+  return platform_.sd.init != nullptr && platform_.sd.sector_count != nullptr &&
+         platform_.sd.read != nullptr && platform_.sd.write != nullptr;
+}
+
+bool StorageManager::sampleCardLevelLocked()
+{
+  if (platform_.card_level == nullptr) {
+    // No detect pin: only a probe can change what is known about the card.
+    return sd_present_;
+  }
+  sd_present_ = platform_.card_level(platform_.ctx) == platform_.card_active_level;
+  if (!sd_present_) {
+    // An empty socket leaves nothing to report, and a stale verdict from the
+    // previous card would be a lie once the card has been pulled.
+    sd_state_ = StorageState::kAbsent;
+  }
+  return sd_present_;
+}
+
+bool StorageManager::sdMayBePresentLocked() const
+{
+  if (!sdConfiguredLocked()) {
+    return false;
+  }
+  if (platform_.card_level != nullptr) {
+    return sd_present_;
+  }
+  // Without a detect pin the only way to know is to initialize the card. Let
+  // sdmmc_card_init answer; a timeout is reported as kStorageErrNoMedium.
+  return true;
 }
 
 // Brings the internal partition up far enough to read its header: region,
 // backend, wrapper, header store. No key is installed yet.
 int StorageManager::openRawInternal()
 {
-  if (platform_.region == nullptr || platform_.master_key == nullptr ||
-      platform_.wrapper == nullptr || platform_.cipher == nullptr) {
-    // A manager built without a platform cannot open anything; say so instead of
-    // dereferencing a null pointer three lines later.
+  if (platform_.region == nullptr) {
     return kStorageErrUnsupported;
   }
 
@@ -274,10 +294,68 @@ int StorageManager::openRawInternal()
     releaseLocked();
     return kStorageErrUnsupported;
   }
-  const uint32_t backend_sectors = internal_->sectorCount();
-  if (VolumeSectors(backend_sectors) == 0) {
-    // Too small to hold the header area plus one sector of volume.
+
+  const int prepared =
+      prepareRawLocked(internal_.get(), internal_->sectorCount(),
+                       StorageBackend::kInternal);
+  if (prepared != kStorageOk) {
     releaseLocked();
+    return prepared;
+  }
+  return kStorageOk;
+}
+
+int StorageManager::openRawSd()
+{
+  if (!sdConfiguredLocked()) {
+    return kStorageErrNoMedium;
+  }
+
+  sd_ = std::make_unique<SdBackend>(platform_.sd);
+  const int init = sd_->init();
+  if (init != kStorageOk) {
+    if (init == kStorageErrNoMedium) {
+      if (platform_.card_level != nullptr) {
+        // The detect pin says a card is inserted, so no answer is a card or bus
+        // failure, not an empty socket.
+        ESP_LOGE(TAG, "sd card present but did not answer");
+        sd_.reset();
+        return kStorageErrIo;
+      }
+      // No detect pin: a card that did not answer is how a removed card shows
+      // up, so this is a missing medium, not an error.
+      sd_present_ = false;
+      ESP_LOGW(TAG, "no SD card answered");
+    } else {
+      // A card the detect pin saw, or a bus that failed with no pin to check.
+      // Presence stays whatever the pin said; the verdict is the error.
+      ESP_LOGE(TAG, "sd card init failed: %s", StorageErrorName(init));
+    }
+    sd_.reset();
+    return init;
+  }
+
+  sd_present_ = true;
+  const int prepared =
+      prepareRawLocked(sd_.get(), sd_->sectorCount(), StorageBackend::kSd);
+  if (prepared != kStorageOk) {
+    releaseLocked();
+    return prepared;
+  }
+  return kStorageOk;
+}
+
+int StorageManager::prepareRawLocked(BlockDevice* medium,
+                                     uint32_t backend_sectors,
+                                     StorageBackend backend)
+{
+  if (medium == nullptr || platform_.master_key == nullptr ||
+      platform_.wrapper == nullptr || platform_.cipher == nullptr) {
+    return kStorageErrUnsupported;
+  }
+  if (VolumeSectors(backend_sectors) == 0) {
+    ESP_LOGE(TAG, "medium rejected: %lu sectors cannot hold the header area",
+             (unsigned long)backend_sectors);
     return kStorageErrUnsupported;
   }
 
@@ -290,30 +368,27 @@ int StorageManager::openRawInternal()
     ESP_LOGE(TAG, "master key unavailable: %s",
              KeyStoreStatusName(key_status));
     secureZero(master_key, sizeof(master_key));
-    releaseLocked();
     return kStorageErrCrypto;
   }
   wrapper_.reset(platform_.wrapper(platform_.ctx, master_key));
   secureZero(master_key, sizeof(master_key));
   if (!wrapper_) {
-    releaseLocked();
     return kStorageErrCrypto;
   }
 
-  headers_ = std::make_unique<VolumeHeaderStore>(internal_.get(), wrapper_.get());
-  backend_ = StorageBackend::kInternal;
+  headers_ = std::make_unique<VolumeHeaderStore>(medium, wrapper_.get());
+  medium_ = medium;
+  backend_ = backend;
   backend_sectors_ = backend_sectors;
   updateGeometryLocked();
   return kStorageOk;
 }
 
-int StorageManager::openInternal()
+int StorageManager::openVolumeLocked(const char* kind)
 {
-  const int raw = openRawInternal();
-  if (raw != kStorageOk) {
-    state_ = (raw == kStorageErrNoMedium) ? StorageState::kAbsent
-                                          : StorageState::kError;
-    return raw;
+  (void)kind;  // only used in log macros, which the host build compiles out
+  if (headers_ == nullptr || medium_ == nullptr) {
+    return kStorageErrInvalid;
   }
 
   VolumeHeader header;
@@ -322,7 +397,7 @@ int StorageManager::openInternal()
     case HeaderLoad::kIoError:
       // The medium could not be read. Formatting here would destroy a volume
       // that a working bus would have opened.
-      ESP_LOGE(TAG, "internal volume header unreadable; not formatting");
+      ESP_LOGE(TAG, "%s volume header unreadable; not formatting", kind);
       releaseLocked();
       state_ = StorageState::kError;
       return kStorageErrIo;
@@ -330,19 +405,19 @@ int StorageManager::openInternal()
     case HeaderLoad::kAuthFailed:
       // A well-formed header that does not authenticate: written with another
       // device's master key, or edited. Reported as foreign so the caller can
-      // tell "your flash now holds someone else's volume" from "your flash is
+      // tell "this medium now holds someone else's volume" from "this medium is
       // blank", and so it does not answer the wrong one with a format.
-      ESP_LOGW(TAG, "internal volume header did not authenticate");
+      ESP_LOGW(TAG, "%s volume header did not authenticate", kind);
       headers_.reset();
       state_ = StorageState::kForeign;
       return kStorageErrForeign;
 
     case HeaderLoad::kNoVolume:
-      // The partition is there and readable, it simply carries no volume. The
+      // The medium is there and readable, it simply carries no volume. The
       // geometry is kept so the caller can size a rebuild, and backend() says
       // which medium it would be. What is dropped is the header store: nothing
       // may write a header until the caller has decided to format.
-      ESP_LOGW(TAG, "no internal volume on a %lu-sector partition",
+      ESP_LOGW(TAG, "no %s volume on a %lu-sector medium", kind,
                (unsigned long)backend_sectors_);
       headers_.reset();
       state_ = StorageState::kNeedsFormat;
@@ -355,7 +430,7 @@ int StorageManager::openInternal()
   if (header.hasFlag(kHeaderFlagFormatting)) {
     // A previous format did not finish, so the filesystem on the medium is not
     // trustworthy. Mounting it would hand the host a half-built FAT.
-    ESP_LOGW(TAG, "internal volume was mid-format; rebuild required");
+    ESP_LOGW(TAG, "%s volume was mid-format; rebuild required", kind);
     headers_.reset();
     state_ = StorageState::kNeedsFormat;
     return kStorageErrNeedsFormat;
@@ -363,7 +438,7 @@ int StorageManager::openInternal()
 
   uint8_t volume_key[kXtsKeyBytes] = {};
   if (!UnwrapVolumeKey(header, *wrapper_, volume_key)) {
-    ESP_LOGE(TAG, "internal volume key did not unwrap");
+    ESP_LOGE(TAG, "%s volume key did not unwrap", kind);
     secureZero(volume_key, sizeof(volume_key));
     headers_.reset();
     state_ = StorageState::kForeign;
@@ -377,8 +452,8 @@ int StorageManager::openInternal()
     state_ = StorageState::kError;
     return kStorageErrCrypto;
   }
-  const bool began = sectors_.begin(internal_.get(), cipher_.get(),
-                                    header.volume_id, volume_key);
+  const bool began =
+      sectors_.begin(medium_, cipher_.get(), header.volume_id, volume_key);
   secureZero(volume_key, sizeof(volume_key));
   if (!began) {
     releaseLocked();
@@ -387,21 +462,67 @@ int StorageManager::openInternal()
   }
 
   state_ = StorageState::kReady;
-  ESP_LOGI(TAG, "internal volume ready: %lu sectors (%lu KiB), seq=%lu flags=0x%lx",
-           (unsigned long)volume_sectors_,
+  ESP_LOGI(TAG, "%s volume ready: %lu sectors (%lu KiB), seq=%lu flags=0x%lx",
+           kind, (unsigned long)volume_sectors_,
            (unsigned long)((uint64_t)volume_sectors_ * kSectorSize / 1024),
            (unsigned long)header.seq, (unsigned long)header.flags);
   return kStorageOk;
 }
 
-// Erases the medium and writes the FORMATTING header, then mounts the XTS layer
-// on the new key. Everything that holds a lock calls this; it assumes the lock
-// is already held.
-int StorageManager::beginFormatLocked(const HeaderSecrets& secrets)
+int StorageManager::openInternal()
 {
-  if (!internal_->eraseAll()) {
-    ESP_LOGE(TAG, "erase of the internal partition failed");
-    return kStorageErrIo;
+  releaseLocked();
+  const int raw = openRawInternal();
+  if (raw != kStorageOk) {
+    state_ = (raw == kStorageErrNoMedium) ? StorageState::kAbsent
+                                          : StorageState::kError;
+    return raw;
+  }
+  return openVolumeLocked("internal");
+}
+
+int StorageManager::openSd()
+{
+  const int err = probeSdLocked();
+  // One write, after the fact: every path in probeSdLocked() ends with state_
+  // describing the card, so the verdict cannot drift from the volume state.
+  sd_state_ = state_;
+  return err;
+}
+
+// Assumes the lock is held and the card-detect level has been sampled.
+int StorageManager::probeSdLocked()
+{
+  releaseLocked();
+  if (!sdConfiguredLocked() || !sdMayBePresentLocked()) {
+    state_ = StorageState::kAbsent;
+    return kStorageErrNoMedium;
+  }
+
+  const int raw = openRawSd();
+  if (raw != kStorageOk) {
+    state_ = (raw == kStorageErrNoMedium) ? StorageState::kAbsent
+                                          : StorageState::kError;
+    return raw;
+  }
+
+  return openVolumeLocked("SD");
+}
+
+// Erases the medium when asked, writes the FORMATTING header, then mounts the
+// XTS layer on the new key. Everything that holds a lock calls this; it assumes
+// the lock is already held.
+int StorageManager::beginFormatLocked(const HeaderSecrets& secrets,
+                                      MediumErase erase)
+{
+  if (erase == MediumErase::kWipe) {
+    if (internal_ == nullptr || !internal_->eraseAll()) {
+      ESP_LOGE(TAG, "erase of the internal partition failed");
+      return kStorageErrIo;
+    }
+  }
+  if (headers_ == nullptr || medium_ == nullptr) {
+    return kStorageErrInvalid;
   }
 
   // The header store works on the raw backend, so the new key pair is written
@@ -415,12 +536,10 @@ int StorageManager::beginFormatLocked(const HeaderSecrets& secrets)
   if (!cipher_) {
     return kStorageErrCrypto;
   }
-  if (!sectors_.begin(internal_.get(), cipher_.get(), secrets.volume_id,
+  if (!sectors_.begin(medium_, cipher_.get(), secrets.volume_id,
                       secrets.volume_key)) {
     return kStorageErrCrypto;
   }
-  backend_ = StorageBackend::kInternal;
-  backend_sectors_ = internal_->sectorCount();
   updateGeometryLocked();
   state_ = StorageState::kReady;
   free_bytes_ = 0;
@@ -438,20 +557,62 @@ int StorageManager::format(StorageTarget target, bool confirmed, MkfsHook mkfs,
     return kStorageErrInvalid;
   }
 
-  // Resolve the target the same way open() does, so the two cannot disagree
-  // about what "active" means. Phase 1 has only the internal backend, so
-  // anything that is not explicitly internal is either the active volume or a
-  // medium this build does not have.
-  switch (target) {
-    case StorageTarget::kActive:
-    case StorageTarget::kInternal:
-      break;
-    case StorageTarget::kSd:
-      return kStorageErrUnsupported;
+  // kActive means "the volume that is open now". Resolve it before the release
+  // below drops backend_, otherwise a format request aimed at the card would
+  // silently rebuild the internal partition.
+  StorageTarget resolved = target;
+  if (resolved == StorageTarget::kActive) {
+    if (backend_ == StorageBackend::kNone) {
+      // Nothing is open, so there is no active volume to resolve against.
+      // Guessing would either rebuild the internal partition behind the
+      // caller's back or format a card nobody asked about.
+      return kStorageErrNotReady;
+    }
+    resolved = (backend_ == StorageBackend::kSd) ? StorageTarget::kSd
+                                                 : StorageTarget::kInternal;
+  }
+  if (resolved != StorageTarget::kInternal && resolved != StorageTarget::kSd) {
+    return kStorageErrUnsupported;
   }
 
+  const bool sd_target = resolved == StorageTarget::kSd;
+  if (sd_target) {
+    if (!sdConfiguredLocked()) {
+      // This board has no card slot. Nothing is released: the caller asked
+      // about a medium that is not here, and the volume that is open keeps
+      // working.
+      sd_state_ = StorageState::kAbsent;
+      return kStorageErrNoMedium;
+    }
+    // Same for an empty socket, and the pin answers before any card I/O and
+    // before the open volume is dropped.
+    sampleCardLevelLocked();
+    if (!sdMayBePresentLocked()) {
+      sd_state_ = StorageState::kAbsent;
+      return kStorageErrNoMedium;
+    }
+  }
+
+  const int err = formatMediumLocked(sd_target, mkfs, ctx);
+  if (sd_target) {
+    // One write for every failure path below formatMediumLocked()'s first line,
+    // so a new return there cannot forget the card verdict.
+    sd_state_ = state_;
+  }
+  return err;
+}
+
+// The medium half of format(): everything that touches the disc, with no
+// sd_state_ bookkeeping. Assumes the lock is held and, for a card target, that
+// the socket is known to hold a card.
+int StorageManager::formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx)
+{
   releaseLocked();
-  const int raw = openRawInternal();
+
+  const char* kind = sd_target ? "SD" : "internal";
+  (void)kind;  // only used in log macros, which the host build compiles out
+
+  const int raw = sd_target ? openRawSd() : openRawInternal();
   if (raw != kStorageOk) {
     // Same mapping as open(): a board without the partition is not broken, it
     // just has no volume. openInternal() is not used here because it reads the
@@ -464,7 +625,12 @@ int StorageManager::format(StorageTarget target, bool confirmed, MkfsHook mkfs,
   HeaderSecrets secrets;
   FillHeaderSecrets(&secrets);
 
-  int err = beginFormatLocked(secrets);
+  // The internal partition is a device cache, so its rebuild wipes the old
+  // ciphertext. A card is not: formatting it only replaces the header and FAT.
+  // Erasing every sector of a 64 GB card would take hours and is not what the
+  // App's "format" confirmation promises.
+  const MediumErase erase = sd_target ? MediumErase::kKeep : MediumErase::kWipe;
+  int err = beginFormatLocked(secrets, erase);
   if (err != kStorageOk) {
     secureZero(&secrets, sizeof(secrets));
     releaseLocked();
@@ -503,7 +669,7 @@ int StorageManager::format(StorageTarget target, bool confirmed, MkfsHook mkfs,
   }
 
   state_ = StorageState::kReady;
-  ESP_LOGI(TAG, "internal volume formatted: %lu sectors",
+  ESP_LOGI(TAG, "%s volume formatted: %lu sectors", kind,
            (unsigned long)volume_sectors_);
   return kStorageOk;
 }

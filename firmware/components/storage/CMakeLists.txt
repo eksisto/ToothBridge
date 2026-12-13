@@ -33,9 +33,17 @@ endif()
 # and nothing in this component's public headers includes an Arduino header, so
 # the include path does not need to reach consumers. Keeping it private is what
 # lets KeyStore.h stay platform-neutral for the host tests.
+#
+# SDMMC and GPIO are only needed when the SD backend is enabled. Conditioning the
+# list keeps HID-only images from pulling those components into the build graph.
+set(storage_priv_requires arduino-esp32)
+if(CONFIG_TOOTHBRIDGE_SD_ENABLE)
+    list(APPEND storage_priv_requires esp_driver_sdmmc sdmmc esp_driver_gpio)
+endif()
+
 idf_component_register(
     SRCS ${storage_srcs}
     INCLUDE_DIRS "include"
     REQUIRES mbedtls esp_partition
-    PRIV_REQUIRES arduino-esp32
+    PRIV_REQUIRES ${storage_priv_requires}
 )

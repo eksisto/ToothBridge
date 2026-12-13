@@ -15,10 +15,10 @@
 
 struct MscSpikeCaps {
   bool ready;             // volume is attached and the buffer exists
-  uint32_t total_bytes;   // storage partition size
-  uint32_t free_bytes;    // free space on the FAT volume
+  uint32_t total_bytes;   // active volume size; UINT32_MAX when larger
+  uint32_t free_bytes;    // free space on the active volume; UINT32_MAX when larger
   uint32_t buffer_bytes;  // PSRAM staging buffer size
-  uint32_t max_file;      // min(buffer, free - margin)
+  uint32_t max_file;      // min(buffer, free - margin); UINT32_MAX when larger
 };
 
 void mscSpikeInit();

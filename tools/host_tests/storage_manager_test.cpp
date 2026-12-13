@@ -11,7 +11,7 @@
 //   * what readSectors() returns is what writeSectors() wrote, and the medium
 //     holds ciphertext meanwhile.
 //
-// docs/SD_STORAGE_PLAN.md 4.3/4.4 and docs/SD_STORAGE_HANDOFF.md 3.2 define the
+// docs/SD_STORAGE_PLAN.md 4.3/4.4 define the
 // behaviour.
 
 #include <cstdio>
@@ -415,9 +415,9 @@ void testFormatResolvesTheActiveTargetLikeOpen()
   Fixture f;
   CHECK(f.mgr().open(StorageTarget::kActive) == storage::kStorageErrNoVolume);
 
-  // kActive and kInternal are the same volume in phase 1, so a caller that
-  // formats "the active volume" gets the internal one rather than silently
-  // falling through to nothing.
+  // This fixture has no SD backend, so kActive resolves to the internal
+  // volume. A caller that formats "the active volume" must get that volume
+  // rather than silently falling through to nothing.
   CHECK(f.mgr().format(StorageTarget::kActive, true, nullptr, nullptr) ==
         storage::kStorageOk);
   CHECK(f.mgr().state() == StorageState::kReady);
@@ -562,15 +562,17 @@ void testNoPartitionIsNotAnError()
   CHECK(f.mgr().readSectors(0, nullptr, 0) == storage::kStorageErrNotReady);
 }
 
-void testSdTargetIsUnsupportedForNow()
+void testSdTargetWithoutABackendIsNoMedium()
 {
+  // This fixture installs no SD hooks: the board has no slot. Both operations
+  // must answer "no medium", not "unsupported" - a caller distinguishes "this
+  // board cannot" from "this card cannot".
   Fixture f;
-  // Phase 1 has no SD backend. The answer must be "no medium", so phase 2 can
-  // add one without callers rewriting their error handling.
   CHECK(f.mgr().open(StorageTarget::kSd) == storage::kStorageErrNoMedium);
+  CHECK(f.mgr().status().sd_state == StorageState::kAbsent);
   f.mgr().close();
   CHECK(f.mgr().format(StorageTarget::kSd, true, nullptr, nullptr) ==
-        storage::kStorageErrUnsupported);
+        storage::kStorageErrNoMedium);
 }
 
 void testStatusReportsGeometry()
@@ -585,6 +587,7 @@ void testStatusReportsGeometry()
   CHECK(st.state == StorageState::kReady);
   CHECK(st.encrypted);
   CHECK(!st.sd_present);
+  CHECK(st.sd_state == StorageState::kAbsent);
   CHECK(st.volume_sectors == f.mgr().volumeSectors());
   CHECK(st.total_bytes ==
         static_cast<uint64_t>(f.mgr().volumeSectors()) * storage::kSectorSize);
@@ -691,7 +694,7 @@ int main()
   RUN(testMkfsHookWritesThroughTheVolume);
   RUN(testMkfsFailureLeavesTheVolumeUnmounted);
   RUN(testNoPartitionIsNotAnError);
-  RUN(testSdTargetIsUnsupportedForNow);
+  RUN(testSdTargetWithoutABackendIsNoMedium);
   RUN(testStatusReportsGeometry);
   RUN(testCloseIsIdempotentAndDropsTheKey);
   RUN(testNullArgumentsAreRejected);

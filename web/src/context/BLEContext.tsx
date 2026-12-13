@@ -150,6 +150,8 @@ const SCAN_STATE_TIMEOUT_MS = 15000;
 // Binary layout (little-endian):
 //   0 protocol, 1 phy, 2 mtu u16, 4 maxChunk u16,
 //   6 freeBytes u32, 10 maxFile u32, 14 bufferBytes u32, 18 totalBytes u32
+// freeBytes/totalBytes/maxFile are 32-bit, so a volume larger than 4 GiB is
+// reported as 0xFFFFFFFF (see `formatCapsBytes`, which renders it as `>= 4 GB`).
 export interface FileCaps {
     protocol: number;
     phy: number; // 0 unknown, 1 = 1M, 2 = 2M

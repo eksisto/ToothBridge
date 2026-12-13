@@ -12,18 +12,11 @@ import {
 } from "@heroicons/react/24/outline";
 import { useBLEContext, ConnectionStatus } from "../context/BLEContext";
 import type { FileCaps, FilePhase } from "../context/BLEContext";
-import { getErrorMessage } from "../lib/utils";
+import { getErrorMessage, formatBytes, formatCapsBytes } from "../lib/utils";
 import { isFileTransferCancelled, localizeFileTransferError } from "../services/fileTransfer/errors";
 import PageHeader from "../components/shared/PageHeader";
 import { StatusDot, useLinkLabel } from "../components/shared/console";
 import { requestConnect } from "../lib/appEvents";
-
-function formatBytes(bytes: number): string {
-    if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-    const units = ["B", "KB", "MB", "GB"];
-    const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
-    return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
-}
 
 function phaseLabel(phase: FilePhase, t: (key: string) => string): string {
     return phase === "storing" ? t("files.storing") : t("files.sending");
@@ -223,7 +216,7 @@ export default function Files() {
                     <div className="grid grid-cols-2 overflow-hidden rounded-xl border border-ash md:grid-cols-4 gap-px bg-ash">
                         <ReadoutCell
                             label={t("files.capacity")}
-                            value={`${formatBytes(fileCaps.freeBytes)} / ${formatBytes(fileCaps.totalBytes)}`}
+                            value={`${formatCapsBytes(fileCaps.freeBytes)} / ${formatCapsBytes(fileCaps.totalBytes)}`}
                             detail={t("files.capacityFree")}
                         />
                         <ReadoutCell label={t("files.maxFile")} value={formatBytes(fileCaps.maxFile)} />

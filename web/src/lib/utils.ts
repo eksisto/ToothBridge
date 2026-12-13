@@ -30,3 +30,23 @@ export function getErrorMessage(error: unknown): string {
     }
     return String(error);
 }
+
+/** Human-readable byte count for file sizes and volumes. */
+export function formatBytes(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+    const units = ["B", "KB", "MB", "GB"];
+    const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+    return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+/**
+ * FILE_CAPS carries 32-bit byte counts, so firmware reports anything larger as
+ * `UINT32_MAX` (docs/PROTOCOL.md "FILE_CAPS"). Rendering that as "4.0 GB" would
+ * tell a user their 64 GB card is a 4 GB card, so the sentinel becomes a lower
+ * bound instead.
+ */
+export const FILE_CAPS_SATURATED = 0xffffffff;
+
+export function formatCapsBytes(bytes: number): string {
+    return bytes >= FILE_CAPS_SATURATED ? `≥ ${formatBytes(FILE_CAPS_SATURATED)}` : formatBytes(bytes);
+}

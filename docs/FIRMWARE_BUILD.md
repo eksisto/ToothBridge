@@ -192,6 +192,17 @@ idf.py -B build_8mb \
 
 这组文件针对 octal PSRAM。SuperMini 不要用，PSRAM 模式不匹配（上文「编译方式是怎么回事」一节）。
 
+带 microSD 的 16 MB 板用 `16mb_mbedtls_sd`，分区表是 `partitions_16mb_storage.csv`：
+
+```bash
+idf.py -B build_16mb_sd \
+  -D SDKCONFIG=sdkconfig_16mb_sd \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd" \
+  build
+```
+
+SD 引脚写在 `sdkconfig.defaults.16mb_mbedtls_sd` 里。换板时改那个文件，不要改代码。第一次使用前卡上没有本设备的卷，固件不会自动格式化：要么在同一个 defaults 文件里临时加 `CONFIG_TOOTHBRIDGE_SD_FORMAT_ON_BOOT=y` 建卷（会清卡），要么等阶段 3 的 App 格式化入口。台架建卷时再把 `CONFIG_LOG_MAXIMUM_LEVEL_INFO=y` 和 `# CONFIG_LOG_MAXIMUM_LEVEL_VERBOSE is not set` 加进去：SDMMC 驱动的 VERBOSE 日志会让 32 GB 卡的格式化拖到几十秒。
+
 ## 打发布包并签名
 
 Release 里发布的固件是一个 `.bin`：bootloader 在 0x0、分区表在 0x8000、应用在 0x10000。`idf.py build` 分别生成这三部分，再用 esptool 合并成一个文件：
