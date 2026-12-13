@@ -52,8 +52,9 @@ menu "ToothBridge storage"
         help
             Add the SDMMC backend. At boot the firmware opens the card when
             one is present and falls back to the internal storage partition
-            otherwise. Hot-plug and formatting a card from the App are not
-            part of this build yet.
+            otherwise. A wired card-detect pin also enables hot-plug: the
+            firmware polls the pin, switches volumes and re-enumerates USB
+            when the card is inserted or removed.
 
             The pins below describe the board. There are no defaults that work
             on every PCB, so set every wired pin in the board's
@@ -119,10 +120,14 @@ menu "ToothBridge storage"
         default -1
         range -1 48
         help
-            Read at boot to decide whether to probe the card. Without this pin
-            the firmware probes on every open and treats an unanswered init as
-            "no card". GPIO0/3/45/46 are strapping pins on ESP32-S3, so check
-            the level at reset before using them here.
+            Read at boot to decide whether to probe the card and used as both
+            edges of an interrupt for hot-plug. Without this pin the firmware
+            probes on every open and treats an unanswered init as "no card";
+            insertion and removal are then only noticed at the next boot or
+            format, because there is no edge to wake the storage task.
+
+            GPIO0/3/45/46 are strapping pins on ESP32-S3, so check the level
+            at reset before using them here.
 
     config TOOTHBRIDGE_SD_CD_ACTIVE_LEVEL
         int "Card-detect active level (0 = low, 1 = high)"
@@ -151,5 +156,21 @@ menu "ToothBridge storage"
             Destroys every file on the card on every boot. Use it to bring up
             a new board before the App can send a format request. Never enable
             this in a release build.
+
+    config TOOTHBRIDGE_STORAGE_ALLOW_FORMAT_SD
+        bool "Allow the App to format the SD card"
+        depends on TOOTHBRIDGE_SD_ENABLE
+        default y
+        help
+            Accept FileFormatRequest from the App. The request still has to
+            carry confirm=true; this option only controls whether the firmware
+            acts on it at all. Disable it for a build that must never rewrite
+            a user's card, for example a kiosk deployment. The firmware reports
+            the setting in FILE_CAPS.flags bit 7, so the App hides its format
+            entry point instead of offering one that always fails.
+
+            A secure erase is requested separately in the same message and may
+            still only mark blocks as unused on some cards; the App is
+            responsible for saying so.
 
 endmenu

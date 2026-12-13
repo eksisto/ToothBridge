@@ -18,6 +18,13 @@ namespace storage {
 //                 usable, not "some of it succeeded".
 //   sync          completes pending writes; may be null when the medium has no
 //                 write cache.
+//   erase         asks the card to erase [first, first+count) (SD CMD38). Used
+//                 only by the secure-erase format path. May be null: the
+//                 backend then reports that secure erase is unsupported, and a
+//                 normal format still works.
+//   release       stops the host and returns the slot pins to GPIO. Called
+//                 before init() and when the backend is destroyed. May be
+//                 null: the backend then leaves the host state alone.
 struct SdCardOps {
   void* ctx = nullptr;
   int (*init)(void* ctx) = nullptr;
@@ -25,6 +32,8 @@ struct SdCardOps {
   bool (*read)(void* ctx, uint32_t lba, void* dst, uint32_t count) = nullptr;
   bool (*write)(void* ctx, uint32_t lba, const void* src, uint32_t count) = nullptr;
   bool (*sync)(void* ctx) = nullptr;
+  bool (*erase)(void* ctx, uint32_t first, uint32_t count) = nullptr;
+  void (*release)(void* ctx) = nullptr;
 };
 
 // The SD card as a BlockDevice.
@@ -37,6 +46,9 @@ class SdBackend final : public BlockDevice {
  public:
   explicit SdBackend(SdCardOps ops);
 
+  // Releases the host if the controller was brought up for this backend.
+  ~SdBackend();
+
   // Runs ops.init and caches the capacity. Returns kStorageOk, or the error
   // init reported (kStorageErrIo when it reports a generic failure,
   // kStorageErrNoMedium when no card answered).
@@ -46,6 +58,13 @@ class SdBackend final : public BlockDevice {
   bool read(uint32_t lba, void* dst, uint32_t count) override;
   bool write(uint32_t lba, const void* src, uint32_t count) override;
   bool sync() override;
+
+  // Erases [first, first+count) on the card. Returns kStorageErrUnsupported
+  // when the platform has no erase hook and kStorageErrNotReady before init().
+  // The card is deliberately not re-initialized here: docs/SD_STORAGE_PLAN.md
+  // 5.9 asks the caller to run sdmmc_card_init() after an erase, and only the
+  // caller knows when nothing else is holding the card.
+  int erase(uint32_t first, uint32_t count);
 
   bool ready() const { return ready_; }
 

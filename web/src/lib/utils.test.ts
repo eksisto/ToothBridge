@@ -53,4 +53,11 @@ describe("formatCapsBytes", () => {
         expect(formatCapsBytes(FILE_CAPS_SATURATED)).toBe("≥ 4.0 GB");
         expect(formatCapsBytes(FILE_CAPS_SATURATED - 1)).toBe("4.0 GB");
     });
+
+    it("does not treat a real v2 size above 4 GiB as the sentinel", () => {
+        // The v2 extension reports the real 64-bit value. A 32 GB card is
+        // larger than UINT32_MAX, and the old `>=` comparison rendered it as
+        // ">= 4.0 GB" - the exact bug v2 exists to fix.
+        expect(formatCapsBytes(32_000_000_000)).toBe("29.8 GB");
+    });
 });

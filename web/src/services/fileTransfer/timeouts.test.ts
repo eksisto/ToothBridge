@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
     ACK_TIMEOUT_MS,
     BEGIN_TIMEOUT_MS,
+    FORMAT_TIMEOUT_MS,
     STORE_TIMEOUT_BASE_MS,
     STORE_TIMEOUT_PER_MB_MS,
     storeTimeoutMs,
@@ -61,5 +62,11 @@ describe("storeTimeoutMs", () => {
         expect(BEGIN_TIMEOUT_MS).toBe(5_000);
         expect(ACK_TIMEOUT_MS).toBe(5_000);
         expect(STORE_TIMEOUT_BASE_MS).toBeGreaterThan(BEGIN_TIMEOUT_MS);
+    });
+
+    it("gives a secure erase room to run for minutes", () => {
+        // CMD38 over a full card is not bounded by file size; the firmware only
+        // answers after it mounts the new volume.
+        expect(FORMAT_TIMEOUT_MS).toBeGreaterThanOrEqual(10 * 60_000);
     });
 });

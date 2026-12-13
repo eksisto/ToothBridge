@@ -8,6 +8,7 @@ import {
     createKeyboardStream,
     createMouseStream,
     createUnencryptedPacket,
+    createFileFormatRequest,
     isVersionCompatible,
     VERIFY_MIN_FIRMWARE_VERSION,
 } from "./packetFunctions";
@@ -18,6 +19,29 @@ import * as ToothPacketPB from "./toothpacket/toothpacket_pb.js";
 function responseTypeBytes(value: number): Uint8Array {
     return new Uint8Array([0x08, value]);
 }
+
+describe("createFileFormatRequest", () => {
+    it("always carries the user's confirmation", () => {
+        // The firmware refuses confirm=false, so the client must never send it;
+        // that would look like a UI bug on the device side.
+        const request = createFileFormatRequest(false);
+        expect(request.packetType).toBe(ToothPacketPB.EncryptedData_PacketType.FILE_TRANSFER);
+        expect(request.packetData.case).toBe("fileFormatRequest");
+        if (request.packetData.case === "fileFormatRequest") {
+            expect(request.packetData.value.confirm).toBe(true);
+            expect(request.packetData.value.secureErase).toBe(false);
+        }
+    });
+
+    it("passes secureErase through unchanged", () => {
+        const request = createFileFormatRequest(true);
+        if (request.packetData.case === "fileFormatRequest") {
+            expect(request.packetData.value.secureErase).toBe(true);
+        } else {
+            expect.fail("expected a fileFormatRequest payload");
+        }
+    });
+});
 
 describe("unpackResponsePacket with unknown responseType values", () => {
     it("decodes an unknown value (99) as a plain number without throwing", () => {

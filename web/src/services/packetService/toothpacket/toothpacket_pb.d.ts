@@ -226,6 +226,12 @@ export declare type EncryptedData = Message<"toothpaste.EncryptedData"> & {
      */
     value: FileClearRequest;
     case: "fileClearRequest";
+  } | {
+    /**
+     * @generated from field: toothpaste.FileFormatRequest fileFormatRequest = 15;
+     */
+    value: FileFormatRequest;
+    case: "fileFormatRequest";
   } | { case: undefined; value?: undefined };
 };
 
@@ -440,6 +446,15 @@ export enum ResponsePacket_ResponseType {
    * @generated from enum value: HANDSHAKE_MTU_TOO_SMALL = 13;
    */
   HANDSHAKE_MTU_TOO_SMALL = 13,
+
+  /**
+   * SD format finished (fileData: status, code, message). Number 14, not
+   * 13: HANDSHAKE_MTU_TOO_SMALL already owns 13 and protobuf cannot alias
+   * two meanings onto one wire value.
+   *
+   * @generated from enum value: FILE_FORMATTED = 14;
+   */
+  FILE_FORMATTED = 14,
 }
 
 /**
@@ -860,4 +875,32 @@ export declare type FileClearRequest = Message<"toothpaste.FileClearRequest"> & 
  * Use `create(FileClearRequestSchema)` to create a new message.
  */
 export declare const FileClearRequestSchema: GenMessage<FileClearRequest>;
+
+/**
+ * Format the microSD card with a fresh device-bound volume. The firmware only
+ * acts when `confirm` is true; the App's second confirmation sets it.
+ *
+ * @generated from message toothpaste.FileFormatRequest
+ */
+export declare type FileFormatRequest = Message<"toothpaste.FileFormatRequest"> & {
+  /**
+   * @generated from field: bool confirm = 1;
+   */
+  confirm: boolean;
+
+  /**
+   * Ask the card to erase all sectors before the new volume is written. This
+   * can take minutes, and on some cards CMD38 only marks blocks as unused, so
+   * the App must describe it as best-effort rather than a guaranteed wipe.
+   *
+   * @generated from field: bool secureErase = 2;
+   */
+  secureErase: boolean;
+};
+
+/**
+ * Describes the message toothpaste.FileFormatRequest.
+ * Use `create(FileFormatRequestSchema)` to create a new message.
+ */
+export declare const FileFormatRequestSchema: GenMessage<FileFormatRequest>;
 

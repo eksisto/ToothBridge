@@ -12,6 +12,19 @@ import {
 } from "@heroicons/react/24/outline";
 import { useBLEContext, ConnectionStatus } from "../context/BLEContext";
 import type { FileCaps, FilePhase } from "../context/BLEContext";
+import {
+    FILE_BACKEND_INTERNAL,
+    FILE_BACKEND_SD,
+    FILE_CAPS_PROTOCOL_V2,
+    capsFormatAllowed,
+    capsSecureErase,
+    capsSdError,
+    capsSdForeign,
+    capsSdNeedsAttention,
+    capsSdNeedsFormat,
+    capsSdPresent,
+} from "../services/fileTransfer/caps";
+import { formatErrorKey } from "../services/fileTransfer/format";
 import { getErrorMessage, formatBytes, formatCapsBytes } from "../lib/utils";
 import { isFileTransferCancelled, localizeFileTransferError } from "../services/fileTransfer/errors";
 import PageHeader from "../components/shared/PageHeader";
@@ -34,11 +47,17 @@ function ReadoutCell({ label, value, detail }: { label: string; value: string; d
 
 export default function Files() {
     const { t } = useTranslation();
-    const { status, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads } = useBLEContext()!;
+    const { status, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, formatSd } = useBLEContext()!;
     const linkLabel = useLinkLabel(status);
 
     const [files, setFiles] = useState<File[]>([]);
     const [busy, setBusy] = useState(false);
+    const [formatting, setFormatting] = useState(false);
+    const [confirmFormat, setConfirmFormat] = useState(false);
+    const [secureErase, setSecureErase] = useState(false);
+    // Guards the destructive action against a double click that lands before
+    // React re-renders the disabled button. State alone is not synchronous.
+    const formattingRef = useRef(false);
     const [dragOver, setDragOver] = useState(false);
     const [current, setCurrent] = useState<{ index: number; sent: number; total: number; phase: FilePhase } | null>(null);
     const [message, setMessage] = useState<string | null>(null);
@@ -143,6 +162,38 @@ export default function Files() {
         }
     };
 
+    const doFormat = async () => {
+        if (!fileCaps || busy || formattingRef.current) return;
+        formattingRef.current = true;
+        setBusy(true);
+        setFormatting(true);
+        setError(null);
+        setMessage(null);
+        try {
+            const result = await formatSd(secureErase);
+            if (!result.ok) {
+                // The device's message is English. Translate by code when this
+                // App knows it; an unknown code falls back to the firmware text
+                // so a newer firmware is still more useful than a generic line.
+                const key = formatErrorKey(result.code);
+                throw new Error(key ? t(key) : (result.message || t("files.formatFailed")));
+            }
+            setMessage(t("files.formatted"));
+            setConfirmFormat(false);
+            setSecureErase(false);
+            // The firmware re-enumerates USB and sends FILE_CAPS itself, but a
+            // client that connected during the format may have missed it.
+            await requestFileCaps();
+        } catch (err) {
+            const localized = localizeFileTransferError(t, err);
+            setError(t("files.error", { message: localized ?? getErrorMessage(err) }));
+        } finally {
+            formattingRef.current = false;
+            setFormatting(false);
+            setBusy(false);
+        }
+    };
+
     const notReady = status !== ConnectionStatus.ready;
     const unsupported = status === ConnectionStatus.ready && fileCaps === null;
     const noTransfer = status === ConnectionStatus.ready && fileCaps !== null && fileCaps.maxFile <= 0;
@@ -151,6 +202,41 @@ export default function Files() {
         && fileCaps.maxFile > 0 && fileCaps.maxChunk > 0;
 
     const totalSelected = files.reduce((sum, file) => sum + file.size, 0);
+
+    // Version 1 reports no backend and no card state. Saying "internal" there
+    // would be a guess; keep those cells neutral until the device answers v2.
+    const capsV2 = fileCaps !== null && fileCaps.protocol >= FILE_CAPS_PROTOCOL_V2;
+    const sdPresent = capsSdPresent(fileCaps);
+    const sdNeedsFormat = capsSdNeedsFormat(fileCaps);
+    const sdForeign = capsSdForeign(fileCaps);
+    const sdError = capsSdError(fileCaps);
+    const sdNeedsAttention = capsSdNeedsAttention(fileCaps);
+    // A kiosk build with formatting compiled out reports that in the flags. The
+    // entry point must disappear then, not offer a request the device refuses.
+    const canFormat = status === ConnectionStatus.ready && !busy && capsV2
+        && sdPresent && capsFormatAllowed(fileCaps);
+
+    const backendLabel = !capsV2
+        ? t("files.backendLegacy")
+        : fileCaps?.backend === FILE_BACKEND_SD
+            ? t("files.backendSd")
+            : fileCaps?.backend === FILE_BACKEND_INTERNAL
+                ? t("files.backendInternal")
+                : t("files.backendNone");
+
+    const sdLabel = !capsV2
+        ? t("files.sdUnknown")
+        : !sdPresent
+            ? t("files.sdAbsent")
+            : sdNeedsFormat
+                ? t("files.sdNeedsFormat")
+                : sdForeign
+                    ? t("files.sdForeign")
+                    : sdError
+                        ? t("files.sdError")
+                        : fileCaps?.backend === FILE_BACKEND_SD
+                            ? t("files.sdReady")
+                            : t("files.sdNotActive");
 
     return (
         <div className="flex flex-col flex-1 w-full p-4 md:p-6 bg-transparent text-text z-10 overflow-auto">
@@ -213,7 +299,7 @@ export default function Files() {
                 )}
 
                 {fileCaps && (
-                    <div className="grid grid-cols-2 overflow-hidden rounded-xl border border-ash md:grid-cols-4 gap-px bg-ash">
+                    <div className="grid grid-cols-2 overflow-hidden rounded-xl border border-ash md:grid-cols-3 gap-px bg-ash">
                         <ReadoutCell
                             label={t("files.capacity")}
                             value={`${formatCapsBytes(fileCaps.freeBytes)} / ${formatCapsBytes(fileCaps.totalBytes)}`}
@@ -221,11 +307,94 @@ export default function Files() {
                         />
                         <ReadoutCell label={t("files.maxFile")} value={formatBytes(fileCaps.maxFile)} />
                         <ReadoutCell
+                            label={t("files.backend")}
+                            value={backendLabel}
+                            detail={t("files.backendDetail")}
+                        />
+                        <ReadoutCell label={t("files.sdCard")} value={sdLabel} />
+                        <ReadoutCell
                             label={t("files.link")}
                             value={`MTU ${fileCaps.mtu}`}
                             detail={fileCaps.phy === 2 ? "PHY 2M" : fileCaps.phy === 1 ? "PHY 1M" : "PHY ?"}
                         />
                         <ReadoutCell label={t("files.chunk")} value={`${fileCaps.maxChunk} B`} />
+                    </div>
+                )}
+
+                {capsV2 && sdPresent && (
+                    <div className={`rounded-xl border bg-ink ${sdNeedsAttention ? "border-orange/40" : "border-ash"}`}>
+                        <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+                            <ExclamationTriangleIcon
+                                className={`h-4 w-4 shrink-0 ${sdNeedsAttention ? "text-orange" : "text-dust"}`}
+                            />
+                            <div className="min-w-0 flex-1">
+                                <div className="text-sm text-text">
+                                    {sdNeedsFormat
+                                        ? t("files.sdFormatHint")
+                                        : sdForeign
+                                            ? t("files.sdForeignHint")
+                                            : sdError
+                                                ? t("files.sdErrorHint")
+                                                : fileCaps?.backend === FILE_BACKEND_SD
+                                                    ? t("files.sdReadyHint")
+                                                    : t("files.sdNotActiveHint")}
+                                </div>
+                                {formatting && (
+                                    <div className="mt-1 font-header text-[11px] text-dust">
+                                        {t("files.formattingHint")}
+                                    </div>
+                                )}
+                            </div>
+                            <button
+                                type="button"
+                                disabled={!canFormat || confirmFormat}
+                                className="inline-flex items-center gap-2 rounded-md border border-ash px-3 py-1.5 text-xs font-medium text-text transition-colors hover:bg-ash/60 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent cursor-pointer"
+                                onClick={() => { setConfirmFormat(true); setError(null); setMessage(null); }}
+                            >
+                                <TrashIcon className="h-4 w-4" />
+                                {t("files.formatAction")}
+                            </button>
+                        </div>
+
+                        {confirmFormat && (
+                            <div className="border-t border-ash bg-face/60 px-4 py-3">
+                                <div className="text-sm font-semibold text-text">{t("files.formatConfirmTitle")}</div>
+                                <p className="mt-1 max-w-2xl text-xs leading-relaxed text-dust">
+                                    {t("files.formatConfirmBody")}
+                                </p>
+                                {capsSecureErase(fileCaps) && (
+                                    <label className="mt-3 flex max-w-2xl items-start gap-2 text-xs leading-relaxed text-dust">
+                                        <input
+                                            type="checkbox"
+                                            className="mt-0.5 accent-primary"
+                                            checked={secureErase}
+                                            onChange={(e) => setSecureErase(e.target.checked)}
+                                            disabled={formatting}
+                                        />
+                                        <span>{t("files.secureErase")}</span>
+                                    </label>
+                                )}
+                                <div className="mt-3 flex flex-wrap items-center gap-2">
+                                    <button
+                                        type="button"
+                                        disabled={busy}
+                                        className="inline-flex items-center gap-2 rounded-md bg-secondary px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-secondary/85 disabled:cursor-not-allowed disabled:bg-ash disabled:text-dust cursor-pointer"
+                                        onClick={() => void doFormat()}
+                                    >
+                                        <TrashIcon className="h-4 w-4" />
+                                        {formatting ? t("files.formatting") : t("files.formatConfirmAction")}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={busy}
+                                        className="rounded-md border border-ash px-3 py-1.5 text-xs font-medium text-text transition-colors hover:bg-ash/60 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                                        onClick={() => { setConfirmFormat(false); setSecureErase(false); }}
+                                    >
+                                        {t("files.cancelFormat")}
+                                    </button>
+                                </div>
+                            </div>
+                        )}
                     </div>
                 )}
 

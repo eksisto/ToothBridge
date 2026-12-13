@@ -23,6 +23,14 @@ export const STORE_TIMEOUT_PER_MB_MS = 25_000;
 /** How long the firmware may take to acknowledge FILE_BEGIN. */
 export const BEGIN_TIMEOUT_MS = 5_000;
 
+/**
+ * Budget for an SD format. A normal format writes only the header and the FAT
+ * tables, but a secure erase asks the card to erase every block and some cards
+ * take minutes. The firmware answers when the volume is mounted again, so this
+ * is the ceiling for the whole operation, not a progress interval.
+ */
+export const FORMAT_TIMEOUT_MS = 15 * 60_000;
+
 /** How long a batch of 8 chunks may take before its FILE_ACK. */
 export const ACK_TIMEOUT_MS = 5_000;
 

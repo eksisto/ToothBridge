@@ -23,7 +23,11 @@ import {
     createFileAbortPacket,
     createFileCapsRequest,
     createFileClearRequest,
+    createFileFormatRequest,
 } from "../services/packetService/packetFunctions";
+import { parseFileCaps, type FileCaps } from "../services/fileTransfer/caps";
+import { parseFileFormatted, type FormatResult } from "../services/fileTransfer/format";
+import { FORMAT_TIMEOUT_MS } from "../services/fileTransfer/timeouts";
 import { PacketQueue } from "../services/packetService/PacketQueue";
 import { CAPS, HandshakeReassembler, HANDSHAKE_TYPE, hasCapability, writeHandshakeFragment } from "../services/packetService/handshake";
 import {
@@ -146,22 +150,10 @@ const SCAN_TIMEOUT_MS = 5000;
 // and a cancelled picker used to leave the UI stuck on "Scanning…" forever.
 const SCAN_STATE_TIMEOUT_MS = 15000;
 
-// File transfer capabilities reported by firmware >= 0.11.0 over FILE_CAPS.
-// Binary layout (little-endian):
-//   0 protocol, 1 phy, 2 mtu u16, 4 maxChunk u16,
-//   6 freeBytes u32, 10 maxFile u32, 14 bufferBytes u32, 18 totalBytes u32
-// freeBytes/totalBytes/maxFile are 32-bit, so a volume larger than 4 GiB is
-// reported as 0xFFFFFFFF (see `formatCapsBytes`, which renders it as `>= 4 GB`).
-export interface FileCaps {
-    protocol: number;
-    phy: number; // 0 unknown, 1 = 1M, 2 = 2M
-    mtu: number;
-    maxChunk: number;
-    freeBytes: number;
-    maxFile: number;
-    bufferBytes: number;
-    totalBytes: number;
-}
+// FILE_CAPS layout and its v2 extension live in services/fileTransfer/caps.ts,
+// where they are unit-tested without a BLE stack. Re-exported here because the
+// views already import the type from this module.
+export type { FileCaps };
 
 export type FilePhase = "sending" | "storing";
 
@@ -194,6 +186,11 @@ interface CapsWaiter {
 
 interface ClearWaiter {
     resolve: (ok: boolean) => void;
+    reject: (error: Error) => void;
+}
+
+interface FormatWaiter {
+    resolve: (result: FormatResult) => void;
     reject: (error: Error) => void;
 }
 
@@ -246,6 +243,10 @@ export interface BLEContextValue {
     // Abort the in-flight transfer, if any. No-op when nothing is sending.
     cancelFileTransfer: () => void;
     clearUploads: () => Promise<boolean>;
+    // Format the device's SD card. Resolves when FILE_FORMATTED arrives; the
+    // firmware has already re-enumerated USB by then. Rejects on timeout or
+    // disconnect, so the caller can tell "not done" from "done and failed".
+    formatSd: (secureErase: boolean) => Promise<FormatResult>;
     // True while a file is being sent/stored; the navbar disables input views
     // so the firmware's keyboard task is not active across the USB re-enum.
     fileTransferActive: boolean;
@@ -385,6 +386,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     const fileBeginWaiter = useRef<VoidWaiter | null>(null);
     const fileDoneWaiter = useRef<VoidWaiter | null>(null);
     const fileClearWaiter = useRef<ClearWaiter | null>(null);
+    const fileFormatWaiter = useRef<FormatWaiter | null>(null);
     const fileAckRef = useRef<{ received: number; waiters: AckWaiter[] }>({
         received: 0,
         waiters: [],
@@ -491,6 +493,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         fileDoneWaiter.current = null;
         fileClearWaiter.current?.reject(error);
         fileClearWaiter.current = null;
+        fileFormatWaiter.current?.reject(error);
+        fileFormatWaiter.current = null;
         for (const waiter of fileAckRef.current.waiters) waiter.reject(error);
         fileAckRef.current.waiters = [];
     };
@@ -562,6 +566,38 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             sendFilePayload(createFileClearRequest()).catch(fail);
         });
     }, [status, sendFilePayload, requestFileCaps]);
+
+    const formatSd = useCallback(async (secureErase: boolean): Promise<FormatResult> => {
+        if (status !== ConnectionStatus.ready) {
+            throw new Error("Device not ready");
+        }
+        return new Promise<FormatResult>((resolve, reject) => {
+            let settled = false;
+            let timer: ReturnType<typeof setTimeout> | null = null;
+            const settle = (fn: () => void) => {
+                if (settled) return;
+                settled = true;
+                if (timer) clearTimeout(timer);
+                fileFormatWaiter.current = null;
+                fn();
+            };
+
+            fileFormatWaiter.current = {
+                resolve: (result) => settle(() => resolve(result)),
+                reject: (error) => settle(() => reject(error)),
+            };
+            // A secure erase can run for minutes and the firmware answers only
+            // when the volume is back. The Files view shows a progress note in
+            // the meantime instead of a spinner that implies seconds.
+            timer = setTimeout(
+                () => settle(() => reject(new Error("Format timeout"))),
+                FORMAT_TIMEOUT_MS
+            );
+            sendFilePayload(createFileFormatRequest(secureErase)).catch((error) =>
+                settle(() => reject(error))
+            );
+        });
+    }, [status, sendFilePayload]);
 
     const sendFile = useCallback(async (
         file: File,
@@ -1657,26 +1693,20 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_CAPS ||
                     responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_OK ||
                     responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_ERROR ||
-                    responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_CLEARED
+                    responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_CLEARED ||
+                    responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_FORMATTED
                 ) {
                     const fd = responsePacket.fileData;
                     if (fd && fd.length > 0) {
                         const view = new DataView(fd.buffer, fd.byteOffset, fd.byteLength);
 
-                        if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_CAPS && fd.length >= 22) {
-                            const caps: FileCaps = {
-                                protocol: fd[0],
-                                phy: fd[1],
-                                mtu: view.getUint16(2, true),
-                                maxChunk: view.getUint16(4, true),
-                                freeBytes: view.getUint32(6, true),
-                                maxFile: view.getUint32(10, true),
-                                bufferBytes: view.getUint32(14, true),
-                                totalBytes: view.getUint32(18, true),
-                            };
-                            setFileCaps(caps);
-                            fileCapsWaiter.current?.resolve(caps);
-                            fileCapsWaiter.current = null;
+                        if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_CAPS) {
+                            const caps = parseFileCaps(fd);
+                            if (caps) {
+                                setFileCaps(caps);
+                                fileCapsWaiter.current?.resolve(caps);
+                                fileCapsWaiter.current = null;
+                            }
                         }
 
                         else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_ACK && fd.length >= 9) {
@@ -1727,6 +1757,14 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                         else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_CLEARED) {
                             fileClearWaiter.current?.resolve(fd[0] === 0);
                             fileClearWaiter.current = null;
+                        }
+
+                        else if (responsePacket.responseType === ToothPacketPB.ResponsePacket_ResponseType.FILE_FORMATTED) {
+                            const result = parseFileFormatted(fd);
+                            if (result) {
+                                fileFormatWaiter.current?.resolve(result);
+                                fileFormatWaiter.current = null;
+                            }
                         }
                     }
                 }
@@ -2044,11 +2082,12 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         sendFile,
         cancelFileTransfer,
         clearUploads,
+        formatSd,
         fileTransferActive,
         scanChoices,
         selectDevice,
         cancelDeviceSelection,
-    }), [device, transport, status, failure, lastFailure, caps, forgetKnownCaps, pairPqcDevice, connectToDevice, disconnect, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, dismissFailure, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, fileTransferActive, scanChoices]);
+    }), [device, transport, status, failure, lastFailure, caps, forgetKnownCaps, pairPqcDevice, connectToDevice, disconnect, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, dismissFailure, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, formatSd, fileTransferActive, scanChoices]);
 
     return (
         <BLEContext.Provider value={contextValue}>

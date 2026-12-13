@@ -40,6 +40,10 @@ struct StorageStatus {
   // kAbsent: there is then nothing to report.
   StorageState sd_state = StorageState::kAbsent;
   bool encrypted = false;
+  // Whether this build and board can erase card sectors for the secure-erase
+  // format. Part of the snapshot so a caller that already needs status() does
+  // not have to take the lock a second time through supportsSecureErase().
+  bool supports_secure_erase = false;
   uint32_t volume_sectors = 0;
   uint64_t total_bytes = 0;
   uint64_t free_bytes = 0;
@@ -82,6 +86,9 @@ struct StoragePlatform {
                                          const uint8_t master_key[kMasterKeyBytes]);
   using MasterKeySource = KeyStoreStatus (*)(void* ctx, uint8_t* out);
   using CardLevelSource = bool (*)(void* ctx);
+  // Waits up to timeout_ms for a card-detect edge. The device backs this with
+  // the GPIO interrupt; null means the caller polls card_level() instead.
+  using CardEventWaiter = bool (*)(void* ctx, uint32_t timeout_ms);
 
   void* ctx = nullptr;
   RegionSource region = nullptr;        // nullptr when the partition is absent
@@ -96,17 +103,23 @@ struct StoragePlatform {
   // Raw electrical level of the card-detect pin. The manager applies
   // card_active_level. Null means the board has no detect pin: the manager then
   // probes the card on every open and lets sdmmc_card_init answer whether a
-  // card is there.
+  // card is there. Hot-plug is only tracked when a detect pin exists.
   CardLevelSource card_level = nullptr;
   bool card_active_level = true;  // true: high level = card inserted
+  // Optional interrupt-backed wake-up for the storage task. Null means the
+  // caller must poll card_level() on a timer.
+  CardEventWaiter card_event = nullptr;
 };
 
 // Owns the one active volume: backend, header, XTS layer, geometry.
 //
-// Phase 2 scope (docs/SD_STORAGE_PLAN.md 9): the internal volume and the microSD
-// card, chosen once at boot. Hot-plug, debounce and formatting a card from the
-// App arrive in phase 3; until then a card is probed at every open and the
-// active volume does not change while the device runs.
+// Phase 3 scope (docs/SD_STORAGE_PLAN.md 9): the internal volume and the microSD
+// card, plus the hot-plug inputs a caller needs. Debounce and the decision to
+// switch live in the caller (mscSpike's storage task), because that decision
+// depends on whether a file transfer or a format is in flight - knowledge this
+// class does not have. What the manager owns is the socket state: cardPresent()
+// reads the pin, waitForCardEvent() sleeps on the interrupt, noteSdState()
+// records a verdict the caller discovered after open().
 //
 // Two invariants drive the design:
 //
@@ -149,9 +162,42 @@ class StorageManager {
   void close();
 
   StorageStatus status() const;
+  // status() without waiting for the manager lock. Returns false, leaving *out
+  // unchanged, when another operation (a format or a card switch) owns the
+  // lock. The USB MSC path and the FILE_CAPS report use this: both run on tasks
+  // that must not stall for the minutes a secure erase takes.
+  bool tryStatus(StorageStatus* out) const;
   uint32_t volumeSectors() const;
   StorageBackend backend() const;
   StorageState state() const;
+
+  // True when the board has a card-detect input, so the caller can track
+  // hot-plug. Without one, presence is only learned by probing in open().
+  bool hasCardDetect() const;
+
+  // Current presence of a card, with card_active_level applied. Reads the pin
+  // and does not debounce or touch the volume. Without a detect pin this is the
+  // last probe verdict. Safe to call from the storage task on every tick.
+  bool cardPresent();
+
+  // Blocks up to timeout_ms for a card-detect edge. Returns true when the pin
+  // changed, false on timeout or when this board has no interrupt-backed
+  // detect input. Does not hold the manager lock while it waits.
+  bool waitForCardEvent(uint32_t timeout_ms);
+
+  // Records a presence transition the caller debounced. Updates
+  // status().sd_present and, when the card is gone, clears the card verdict;
+  // nothing is opened or closed, because the caller decides when the volume may
+  // be switched.
+  void noteCardPresence(bool present);
+
+  // Records a card verdict discovered after open() - for example "the header
+  // authenticated but FatFS could not mount the filesystem". Does not touch the
+  // open volume.
+  void noteSdState(StorageState state);
+
+  // Whether the platform can erase card sectors for the secure-erase format.
+  bool supportsSecureErase() const;
 
   // "0:" for FatFS. This is the only copy of the drive letter: the manager
   // owns it, and every path builder asks here instead of keeping its own.
@@ -166,6 +212,13 @@ class StorageManager {
   // A range outside [0, volumeSectors()) is rejected before the medium is
   // touched and returns kStorageErrRange.
   int readSectors(uint32_t lba, void* buf, size_t count);
+  // Same as readSectors(), but never waits for the manager lock. Returns
+  // kStorageErrNotReady when another operation (a format or a card switch)
+  // currently owns it, which lets the USB MSC callback answer NOT READY instead
+  // of blocking the TinyUSB task - and HID with it - for the minutes a secure
+  // erase can take. FatFS uses readSectors(): it runs on the task that holds the
+  // recursive lock during f_mkfs and must be allowed to re-enter.
+  int tryReadSectors(uint32_t lba, void* buf, size_t count);
   int writeSectors(uint32_t lba, const void* buf, size_t count);
 
   // Pushes buffered writes to the medium. Must happen before the host can read
@@ -200,6 +253,15 @@ class StorageManager {
   // elsewhere therefore survives; docs/SD_STORAGE_PLAN.md 5.9 describes the
   // secure-erase option that removes it.
   //
+  // `secure_erase` asks the card to erase all sectors (SD CMD38 ERASE) before
+  // the new header and filesystem are written. It can take minutes and some
+  // cards only mark blocks as unused internally, which is why the App's copy
+  // must not promise a physical wipe. The card is re-initialized afterwards, as
+  // docs/SD_STORAGE_PLAN.md 5.9 requires. Without an erase hook the request
+  // fails with kStorageErrUnsupported and the volume is left untouched. On the
+  // internal volume the flag is ignored: a rebuild already erases the whole
+  // partition.
+  //
   // kActive means the volume that is open right now. With nothing open it
   // returns kStorageErrNotReady rather than guessing: resolving to the internal
   // partition would rebuild it behind a caller that meant its card, and
@@ -210,7 +272,8 @@ class StorageManager {
   // working volume. Every failure that does drop the volume reports it through
   // state() and, for a card target, through status().sd_state.
   using MkfsHook = bool (*)(void* ctx, StorageManager* manager);
-  int format(StorageTarget target, bool confirmed, MkfsHook mkfs, void* ctx);
+  int format(StorageTarget target, bool confirmed, MkfsHook mkfs, void* ctx,
+             bool secure_erase = false);
 
   // Free space as reported by the filesystem. This class does not link FatFS,
   // so whoever mounts the volume feeds the number back in. status().max_file is
@@ -241,18 +304,23 @@ class StorageManager {
   int beginFormatLocked(const HeaderSecrets& secrets, MediumErase erase);
   // The card half of format(), without the sd_state_ bookkeeping its caller
   // does once. Assumes the lock is held.
-  int formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx);
+  int formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx,
+                         bool secure_erase);
   // Initializes the card and opens its volume header. Sets state_ on every
   // path; openSd() copies that into sd_state_.
   int probeSdLocked();
+  // The body of status(); the caller holds the lock.
+  StorageStatus statusLocked() const;
   // Samples the card-detect pin. False when the board has no detect pin. An
   // empty socket also clears the card verdict, because there is nothing left to
   // report about it.
   bool sampleCardLevelLocked();
   bool sdConfiguredLocked() const;
+  bool supportsSecureEraseLocked() const;
   // True when the card may be there. With a detect pin this is the sampled
   // level; without one the manager has to let sdmmc_card_init decide.
   bool sdMayBePresentLocked() const;
+  int readSectorsLocked(uint32_t lba, void* buf, size_t count);
   int releaseLocked();
   // Pushes the cached geometry into volume_sectors_. Called whenever the backend
   // is known, so a caller can size a rebuild before a volume exists.

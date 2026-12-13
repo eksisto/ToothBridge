@@ -54,6 +54,14 @@ void hidSetup()
   mscSpikeInit();
 #endif
   tudsetup();
+#if CONFIG_TOOTHPASTE_MSC_SPIKE
+  // Right after enumeration and before bleSetup(): the queue is tiny, so this
+  // does not compete with the hwUI/BLE heap budget. Card events and formats are
+  // serviced later from app_main's loop, on the existing 16 KiB stack.
+  if (!mscSpikeStorageInit()) {
+    ESP_LOGI("espHID", "storage polling not started; hot-plug unavailable");
+  }
+#endif
   // begin() creates the shared FreeRTOS semaphore used by all HID interfaces.
   // mouse and control share the same semaphore and don't need their own begin() calls,
   // but if they are ever moved to independent semaphores, call begin() on each here.

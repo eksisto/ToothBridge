@@ -180,7 +180,8 @@ mscSpike / BLE → FatFS → diskio.read/write → SecureBlockDevice
 | `SecureBlockDevice.h/.cpp` | XTS 加解密、扇区 I/O、卷密钥生命周期。下文简称 SBD | 已实现 |
 | `MbedTlsCrypto.h/.cpp` | mbedTLS / 硬件 AES 实现 | 已实现 |
 | `StorageCryptoSelfTest.h/.cpp` | 开机自检，用同一组向量验证设备侧密码学 | 已实现 |
-| `StorageManager.h/.cpp` | 选卷、挂载/卸载、状态机、格式化、容量。阶段 2 做内部卷与 SD 的启动选择，热插拔在阶段 3 | 已实现（内部卷 + SD 启动选择） |
+| `CardWatcher.h/.cpp` | 卡检测去抖。调用方给电平和单调时钟，它只报告稳定后的插入/拔出 | 已实现 |
+| `StorageManager.h/.cpp` | 选卷、挂载/卸载、格式化、容量、卡电平与格式化结论。热插拔的切换策略在 `mscSpike` 的存储轮询里 | 已实现（内部卷 + SD 启动选择、热插拔入口、格式化与安全擦除） |
 | `KeyStore.h/.cpp` | 主密钥读取/生成。当前只有 NVS 明文一种来源，eFuse 变体在阶段 5 | 已实现 |
 | `SdBackend.h/.cpp` | SDMMC host/card 初始化、读扇区、写扇区、卡信息 | 已实现 |
 | `InternalBackend.h/.cpp` | 4 KB 读改写、裸头部读写。底层是可注入的 `FlashRegion` | 已实现 |
@@ -221,6 +222,8 @@ mscSpike / BLE → FatFS → diskio.read/write → SecureBlockDevice
 
 ### 4.3 建议 API
 
+下面的签名是规划时的形态。实际签名以 `components/storage/include/storage/StorageManager.h` 为准，阶段 3 的增补见本节末尾。
+
 ```cpp
 enum class StorageBackend { kNone, kInternal, kSd };
 enum class StorageState { kAbsent, kReady, kNeedsFormat, kForeign, kError };
@@ -252,7 +255,7 @@ class StorageManager {
 };
 ```
 
-阶段 2 已实现 `open` / `close` / `status` / `readSectors` / `writeSectors` / `flush` / `format`。`init()`、`start()` 和 `setVolumeChangedCallback()` 是阶段 3 加卡检测任务时的形态，当前由 `mscSpikeInit()` 构造 manager 并直接调用 `open(kActive)`。
+阶段 2 已实现 `open` / `close` / `status` / `readSectors` / `writeSectors` / `flush` / `format`。阶段 3 没有把任务放进 `StorageManager`：卡电平、去抖和切换策略依赖传输状态和 USB，这些只有 `mscSpike` 知道。manager 只增加 `hasCardDetect()`、`cardPresent()`、`waitForCardEvent()`、`noteCardPresence()`、`noteSdState()`、`supportsSecureErase()`、`tryStatus()`（不阻塞的 `status()`，格式化期间供 FILE_CAPS 使用），以及 `format(..., secure_erase)`；`StorageStatus` 多一个 `supports_secure_erase` 字段，免得调用方为能力位再取一次锁。
 
 `SecureBlockDevice` 只暴露 `readSectors/writeSectors`。头部读写不经过 SBD，直接落在 backend 上。目前 `VolumeHeaderStore` 用的是普通 `read/write/sync`：每个副本写一个 512 B 扇区，走 `InternalBackend` 的 4 KB 缓存。`rawRead/rawWrite` 已经提供（由 `StorageManager` 的格式化、重建路径使用），把头部也改成裸接口是后续步骤。裸写入在动任何块之前先 flush 4 KB 数据缓存并失效缓存，避免丢掉还没写进介质的卷扇区，也避免失败后用陈旧缓存重建块。
 
@@ -289,9 +292,9 @@ tudsetup() 枚举 USB
 
 `open(kActive)` 先试 SD：卡检测引脚说有卡（或没配检测引脚）时调用 `SdBackend::init()`，卷头能读且能解开就用卡。无卡、卷头缺失、卷属于别的设备、初始化失败都回退内部卷，卡的结论留在 `status().sd_state`。
 
-`bringUpVolume()` 是唯一决定"要不要重建"的地方：`kNoVolume` / `kNeedsFormat` / `kForeign` 且后端是内部卷时重建，`kNoMedium` / `kIo` / `kCrypto` 只报告并停在 not-ready。**SD 卷从不在这里格式化**，包括卷头有效但 FAT 挂不上的情况：启动路径改开内部卷并打日志，格式化必须等 App 确认（阶段 3）。
+`bringUpVolume()` 是唯一决定"要不要重建"的地方：`kNoVolume` / `kNeedsFormat` / `kForeign` 且后端是内部卷时重建，`kNoMedium` / `kIo` / `kCrypto` 只报告并停在 not-ready。**SD 卷从不在这里格式化**，包括卷头有效但 FAT 挂不上的情况：启动路径改开内部卷并打日志，格式化必须等 App 确认。
 
-卡检测任务在阶段 3 实现。阶段 2 只在 `open()` 时读一次 CD 电平，运行中不跟踪插拔。
+卡检测在阶段 3 实现，见 `mscSpikeStorageInit()` 和 `mscSpikeStoragePoll()`。数据路径上的 `open()` 仍然每次读一次 CD 电平，所以轮询和启动路径对“卡在不在”的结论一致。
 
 **BLE 写文件（第一阶段，整文件 PSRAM）：**
 
@@ -309,11 +312,13 @@ END → 校验 SHA → tud_disconnect()
 
 ```
 READ(10) → s_ready? → range check against volume_sectors
-         → storage.readSectors(lba, buf, count)
+         → storage.tryReadSectors(lba, buf, count)
          → SBD: 读密文到内部 bounce → XTS 解密 → 拷给 TinyUSB
 ```
 
 `offset != 0` 或 `bufsize` 不是 512 的整数倍时，先读整扇区到 bounce，再按 offset 切片。保留当前 `tud_msc_read10_cb` 的这个安全路径。
+
+MSC 用 `tryReadSectors()` 而不是 `readSectors()`：格式化在持有 manager 锁的情况下跑完整个 `f_mkfs`，阻塞读会让 TinyUSB 任务（以及 HID）停上几分钟。拿不到锁时直接回 NOT READY，主机重试。FatFS 的 diskio 仍用阻塞的 `readSectors()`，因为 `f_mkfs` 在持有递归锁的同一个任务里调用它。
 
 **卡切换：**
 
@@ -565,7 +570,7 @@ AES-XTS 只提供机密性，不提供数据认证。攻击者可以：
   - `SDMMC_DISCARD_ARG` 只告诉卡可以回收，不保证物理擦除，不能当作安全擦除。
   - 如果卡对 `ERASE` 也只在控制器内部标记，唯一可靠方式是全卡覆写。App 要如实说明，不能把"安全擦除"说成绝对保证。
   - 擦除后重新 `sdmmc_card_init()` 再写头部和 FAT，兼容对 erase 后状态敏感的卡。
-- 格式化放独立任务，不阻塞 BLE 包任务。安全擦除可能跑几分钟，期间用进度通知或延长超时。任务要定期 yield，避免触发任务看门狗。
+- 格式化不能放在 BLE 包任务里。安全擦除可能跑几分钟，期间用进度通知或延长超时。执行格式化的任务要定期 yield，避免触发任务看门狗。阶段 3 的实际实现是在主任务轮询里执行（见阶段 3），因为主任务已有 16 KiB 内部栈，新建任务会挤压 hwUI。
 - 格式化非活动卷（例如 SD 无效、当前在内部卷上，用户要格式化 SD）时，用临时 pdrv 和临时 `FATFS` 对象。`FF_VOLUMES=2` 提供第二个槽位。格式化完立即卸载，不打扰活动卷。
 - 格式化期间暂停卡检测任务，忽略插拔事件。格式化完成后再恢复，避免中途切换卷。
 - 格式化后写卷标 `TOOTHBRIDGE` 和 `UPLOADS/`。SD 上不写 256 KB 的兼容性测试文件，避免污染用户卡。内部卷保留现有测试文件。
@@ -692,6 +697,8 @@ TF-123 实测无卡低、插卡高，用 1。
 | 3 | SD 是外来卷或密钥不匹配 |
 | 4 | 支持流式大文件 |
 | 5 | 支持安全擦除 |
+| 6 | SD 卡头可读但文件系统挂不上 |
+| 7 | 本构建接受格式化请求（`TOOTHBRIDGE_STORAGE_ALLOW_FORMAT_SD`） |
 
 ## 7. 大文件
 
@@ -802,7 +809,7 @@ SuperMini 2 MB PSRAM 实际约 1.7 MB。8 MB PSRAM 板约 6 MB。SD 卡容量再
 
 ### 8.1 Kconfig 选项
 
-放在 `firmware/main/Kconfig.projbuild` 的新 menu `ToothBridge storage`。阶段 2 实现前九项和 `TOOTHBRIDGE_SD_FORMAT_ON_BOOT`，其余选项留给后续阶段：
+放在 `firmware/main/Kconfig.projbuild` 的新 menu `ToothBridge storage`。阶段 2 实现前九项和 `TOOTHBRIDGE_SD_FORMAT_ON_BOOT`，阶段 3 增加 `TOOTHBRIDGE_STORAGE_ALLOW_FORMAT_SD`。其余选项留给后续阶段：
 
 | 选项 | 类型 | 默认 | 说明 |
 |---|---|---|---|
@@ -968,25 +975,62 @@ storage,  data, fat,     0x210000, 0x3F0000,
 
 **调试日志会让卡变慢。** `LOG_BUILD_DEBUG` 下 SDMMC 驱动用 `ESP_EARLY_LOGV` 对每个 4 KB 读写打约 30 行日志，115200 波特率下格式化 32 GB 卡要几十秒，主机 udev/udisks 探测也会明显延迟。台架格式化固件用 `CONFIG_LOG_MAXIMUM_LEVEL_INFO` 编译；发布用的 SD 变体需要单独评估这个设置。
 
-**INFO 固件的主机侧时间线（2026-12-13 实测）：** 固件从复位到 `MSC ready` 1.1 s，`f_getfree` 3 ms（FSInfo 有效，没有扫 FAT）。插拔 USB 后主机用约 1.3 s 完成复合设备枚举，`sda` 块设备再晚约 3.9 s，`sda1` 分区再晚约 2.8 s，文件系统属性在 0.1 s 后出现。文件管理器在等这段 udev/usb-storage 分区扫描；它不是固件存储路径的问题。32 GB 卷比内部卷明显慢，合计约 8.2 秒才能挂载。阶段 3 做热插拔时可以考虑 MSC unit attention，启动枚举这段由主机控制。
+**INFO 固件的主机侧时间线（2026-12-13 实测）：** 固件从复位到 `MSC ready` 1.1 s，`f_getfree` 3 ms（FSInfo 有效，没有扫 FAT）。插拔 USB 后主机用约 1.3 s 完成复合设备枚举，`sda` 块设备再晚约 3.9 s，`sda1` 分区再晚约 2.8 s，文件系统属性在 0.1 s 后出现。文件管理器在等这段 udev/usb-storage 分区扫描；它不是固件存储路径的问题。32 GB 卷比内部卷明显慢，合计约 8.2 秒才能挂载。阶段 3 没有实现 MSC unit attention；如果实测发现主机保留旧分区表，再补上。启动枚举这段由主机控制。
 
-**还没在硬件上验的：**
+**阶段 3 验收补测（2026-12-13）：**
 
-- 直接读卡（从板上取下后用读卡器）确认除了头部 magic 之外找不到文件名或文件内容。主机只能看到 MSC 解密的卷，不能当密文判据。
-- 通过 BLE 把文件写到 SD 卷。本轮探针的 suite-2 身份已过期（`board identity changed`），需要重新配对；`UPLOADS/` 由固件在 SD 上创建成功，所以至少 FatFS 写入路径已经跑过。
+- 直接读卡：安全擦除后从读卡器读原始扇区，100 MiB 处的已知明文标记读回全 0x00；头部 A/B 副本仍有 `TBSTOR01`。主机看到的 MSC 明文不能当密文判据。
+- 通过 BLE 写 SD：128 KiB 与 64 KiB 文件写入后主机 SHA-256 一致。
 
 验收：插卡启动看到 SD 卷，拔卡启动看到内部卷，两者都能被主机只读挂载。
 
 ### 阶段 3：热插拔、回退与格式化（3–5 天）
 
-- 实现 CD 中断/轮询、去抖、卡切换状态机、USB 重新枚举。
-- 卡检测任务在 `tudsetup()` 之后启动。启动时先对账当前 CD 电平和已选卷。
-- `StorageManager::format(kSd, confirmed)` 在阶段 2 已可用。阶段 3 接协议、App、后台任务、进度通知和安全擦除。
-- 协议增加 `FileFormatRequest fileFormatRequest = 15`（`bool confirm = 1`，`bool secure_erase = 2`）和 `ResponseType.FILE_FORMATTED = 13`，`FILE_CAPS` 追加后端和标志字节。旧网页端的解析条件是 `fd.length >= 22`，多出来的字节会被忽略，因此向后兼容。
-- Web 显示后端、SD 状态、格式化按钮（二次确认）。安全擦除作为单独选项，文案说明耗时和会清除旧明文。
-- 测试拔出/插入、传输中拔出、格式化中断电。
+**已完成（2026-12-13），主机侧、编译与设备侧均已验证。**
+
+| 交付 | 位置 | 验收 |
+|---|---|---|
+| 卡检测去抖 | `storage/CardWatcher.h/.cpp` | `tools/host_tests/storage_card_watcher_test.cpp` |
+| GPIO 中断 + 主任务轮询 | `StorageManagerDevice.cpp`、`mscSpikeStorageInit()` / `mscSpikeStoragePoll()` | 固件编译（4 MB MSC、16 MB SD、16 MB 台架格式化） |
+| 插拔切换、回退与 USB 重新枚举 | `mscSpike.cpp` 的 `mscSpikeStoragePoll()` / `switchVolumeNow()` | 主机侧状态机测试、固件编译 |
+| SD 格式化与安全擦除 | `StorageManager::format(..., secure_erase)`、`SdBackend::erase()` | `storage_sd_test.cpp` |
+| 协议入口 | `FileFormatRequest` (15)、`FILE_FORMATTED` (14)、`FILE_CAPS` v2 | `tools/test_storage.sh` + Web 单测 |
+| App 入口 | `Files.tsx`、`caps.ts` | `npm run typecheck && npm test && npx vite build` |
+
+**设备侧已验证（2026-12-13，16 MB 板 + 32 GB microSD）：**
+
+| 项 | 实测 |
+|---|---|
+| 插卡启动 | `SD volume ready: 62333936 sectors`（卷扇区；卡容量 62333952 减 16 个头部扇区），seq=10；主机 29.7 GiB、FAT32、`TOOTHBRIDGE`、RO=1、根目录 `UPLOADS/` |
+| `FILE_CAPS` v2 | 48 B：`protocol=2`、`backend=2`、`flags=0xA3`（加密、SD、支持安全擦除、允许格式化）；64 位总容量 31,914,975,232 B，空闲 31,906,988,032 B |
+| 空闲拔卡 | `SD card removed` → `SD host released` → 内部卷；固件 0.65–0.80 s 完成切换，主机约 3 s 后看到 12.9 MiB 内部卷（USB 重新枚举） |
+| 插回卡 | `SD card inserted` → `SD volume ready`（+200 ms）→ `active volume is now SD`（+801 ms），主机恢复 29.7 GiB |
+| 无卡启动 | 内部卷 26,480 扇区（12.9 MiB），`tools/verify_msc.sh` 全部 PASS |
+| App 普通格式化 | `format request finished: ok in 24213 ms`；新卷 `backend=2`、`flags=0xA3`；主机 29.7 GiB + `UPLOADS/`；BLE 64 KiB 写入 SHA-256 一致 |
+| 传输中拔卡 | 4 MB 传输中拔卡：App 收到 `storage medium removed (code 3)`；固件 0.6 s 切内部卷；重插后新 64 KiB 传输 747 ms，SHA-256 一致 |
+| 安全擦除 | 勾选安全擦除，25,742 ms 完成；100 MiB 处的明文标记擦除后读回全 0x00；头部 A/B 副本仍有 `TBSTOR01`；新卷 64 KiB 写入 SHA-256 一致 |
+| 格式化中断电 | 普通与安全擦除各一次：启动 `SD volume was mid-format; rebuild required` + `SD card verdict: needs format`，主机只见内部卷，App 提供格式化入口 |
+| 主机反应 | 格式化/擦除期间 `lsusb` 一直 `cafe:0001`；HID 只在结束后 `tud_disconnect()/connect()` 的 1 秒内短暂消失（`hidraw` 5→2→5）；没有 `usb-storage` 复位整机 |
+
+**上板验收发现并修复：热插拔回来的卡无法初始化。** 拔卡后 SDMMC host/slot 仍保持初始化，CLK 继续输出；卡插回时 `sdmmc_card_init()` 在 `send_scr` 返回 `0xffffffff` 或超时，固件留在内部卷并置 flags bit6。修复：`SdCardOps` 增加可选的 `release`，`SdBackend` 在销毁和每次 `init()` 前调用；设备侧用 `sdmmc_host_deinit_slot()` / `sdmmc_host_deinit()` 停止总线并归还槽位引脚。修复后插回 200 ms 内初始化成功。主机测试 `testSdBackendReleasesTheHostAroundInit` 覆盖调用顺序。
+
+实现细节与计划的差异：
+
+- **`FILE_FORMATTED` 是 14，不是 13。** 13 已被 `HANDSHAKE_MTU_TOO_SMALL` 占用，protobuf 不能把两个含义放在同一个值上。
+- **格式化期间保留 USB 枚举，只让 MSC 返回 NOT READY。** 计划里的“临时 pdrv + 不打扰活动卷”没有实现：活动卷在格式化开始时被释放，主机在格式化结束前读不到它。HID 一直可用，安全擦除跑几分钟也不会让键盘消失。格式结束后 `tud_disconnect()/tud_connect()` 让主机看到新容量。
+- **卡轮询和格式化放在主任务，不新建 6 KiB 的 Storage 任务。** 计划要求格式化不阻塞 BLE 包任务，主任务本来就有 16 KiB 内部栈，满足这一点。单独建任务会和 hwUI 争最大内部块，重演 0.15.0 BOOT 键失效的预算问题。
+- **没有检测引脚时不跟踪热插拔。** 存储轮询仍然存在并处理格式化请求，但插拔只在下次 `open()` 时被发现。计划 §6.2 的 `sdmmc_get_status` 轮询没有做。TF-123 有 CD 引脚，这条不影响参考板。
+- **安全擦除只发 CMD38 `SDMMC_ERASE_ARG`，并分两段擦。** 顺序是：写 FORMATTING 头部 → 擦数据区 → 擦头部区 → 重新初始化卡 → 写新卷。计划里的单段全卡擦除在擦除中途断电时，头部区可能还是旧卷头，下次启动会挂载一个半擦除的卷。分两段后，任何时刻断电都只会看到 FORMATTING 标记或没有头部，下次要求重新格式化。没有全卡覆写兜底，App 文案写明“部分卡只标记块”。
+- **`flags` 多出两位。** 计划里的位 1–3 只有“存在 / 需要格式化 / 外来卷”：bit 6（SD 文件系统错误）用来区分“卡刚插入、正在等切换”和“卡头可读但 FAT 挂不上”；bit 7（本构建允许格式化）让禁用了 `TOOTHBRIDGE_STORAGE_ALLOW_FORMAT_SD` 的 kiosk 构建不显示一个永远被拒的入口。
 
 验收：拔卡后 5 s 内主机看到内部卷，插回后恢复 SD 卷。卡上无明文。格式化需要确认。
+
+**仍未验证或未覆盖：**
+
+- 全卡 `strings` 扫描（32 GB）没有跑完，用 100 MiB 定向扇区检查代替；结论只覆盖该扇区，不能排除卡内其他位置残留。
+- 安全擦除的总耗时见上表（25.7 s，含重新初始化卡、写新卷、挂载和 USB 重新枚举）；读回被擦扇区为 0x00。其他卡是否只做块标记、以及几分钟级擦除时主机的行为，仍需换卡复测。
+- 主机侧只测了 Linux（`usb-storage` + udev）；Windows/macOS 的枚举和 NOT READY 行为未测。
+- 大文件吞吐、断点续传属于阶段 4，不在本次验收范围。
 
 ### 阶段 4：大文件流式与吞吐（8–12 天，必须）
 
@@ -1071,7 +1115,7 @@ storage,  data, fat,     0x210000, 0x3F0000,
   - 没有卡槽、或插座里没卡时 `format(kSd)` 返回 `kNoMedium` 但不碰已打开的卷：`status()`、`sectors()`
     和扇区路径必须仍然一致。
   - `open(kInternal)` 保留 `sd_state`（包括 `close()` 之后），插卡电平变低时又清回 `kAbsent`。
-- 卡检测中断、去抖、运行中插拔和格式化入口不在阶段 2 的测试范围，见阶段 3。
+**卡检测中断、去抖、运行中插拔和格式化入口是阶段 3 的测试范围。** 阶段 3 增加 `tools/host_tests/storage_card_watcher_test.cpp`（去抖、抖动、时钟回绕、格式化后的 `reset()`），并在 `storage_sd_test.cpp` 里补：安全擦除按全卡范围调用并在写入头部前重新初始化卡、普通格式化不擦卡、没有擦除钩子时拒绝安全擦除且保留已打开的卷、空卡槽不初始化卡、运行中拔出回退内部卷再插回恢复 SD、格式化中断电后要求重新格式化。
 
 ### 10.2 SuperMini 台架
 
@@ -1095,6 +1139,8 @@ storage,  data, fat,     0x210000, 0x3F0000,
 | 性能 | 计时 | BLE ≥ 12 KiB/s（基线 14.2 KiB/s），MSC 读 ≥ 0.8 MB/s |
 
 `/dev/sdX` 按实际块设备替换。先用 `lsblk -o NAME,LABEL,FSTYPE,SIZE,RO,TRAN` 确认哪个是 ToothBridge 卷。
+
+**阶段 3 实测摘要（2026-12-13）：** 拔卡后固件 0.65–0.80 s 切到内部卷，主机约 3 s 内看到 12.9 MiB；插回 200 ms 初始化、801 ms 切回 SD；普通格式化 24.2 s、安全擦除 25.7 s；传输中拔卡回 `FILE_ERROR` / `storage medium removed`，重插后可继续；普通格式化与安全擦除各断一次电，启动都报 `needs format`，不挂载半成品；格式化期间 `lsusb` 未消失，HID 只在结束时短暂重连。完整表格见阶段 3「设备侧已验证」。
 
 ### 10.3 自定义板
 

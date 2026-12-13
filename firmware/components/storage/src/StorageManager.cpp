@@ -56,6 +56,26 @@ const char* StorageManager::drive() const
 StorageStatus StorageManager::status() const
 {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return statusLocked();
+}
+
+bool StorageManager::tryStatus(StorageStatus* out) const
+{
+  if (out == nullptr) {
+    return false;
+  }
+  // Recursive: the same task that holds it for f_mkfs may ask for its own
+  // snapshot, and try_lock succeeds on the recursive owner.
+  std::unique_lock<std::recursive_mutex> lock(mutex_, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    return false;
+  }
+  *out = statusLocked();
+  return true;
+}
+
+StorageStatus StorageManager::statusLocked() const
+{
   StorageStatus st;
   st.backend = backend_;
   st.state = state_;
@@ -63,6 +83,7 @@ StorageStatus StorageManager::status() const
   st.sd_state = sd_state_;
   const bool mounted = state_ == StorageState::kReady;
   st.encrypted = mounted;
+  st.supports_secure_erase = supportsSecureEraseLocked();
   st.volume_sectors = mounted ? volume_sectors_ : 0;
   st.total_bytes = static_cast<uint64_t>(st.volume_sectors) * kSectorSize;
   st.free_bytes = free_bytes_;
@@ -103,6 +124,57 @@ StorageState StorageManager::state() const
   return state_;
 }
 
+bool StorageManager::hasCardDetect() const
+{
+  return platform_.card_level != nullptr;
+}
+
+bool StorageManager::cardPresent()
+{
+  if (platform_.card_level == nullptr) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    return sd_present_;
+  }
+  return platform_.card_level(platform_.ctx) == platform_.card_active_level;
+}
+
+bool StorageManager::waitForCardEvent(uint32_t timeout_ms)
+{
+  if (platform_.card_event == nullptr) {
+    return false;
+  }
+  // Deliberately not under mutex_: the call blocks for the caller's timeout,
+  // and holding the volume lock for that long would stall MSC reads.
+  return platform_.card_event(platform_.ctx, timeout_ms);
+}
+
+void StorageManager::noteCardPresence(bool present)
+{
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  sd_present_ = present;
+  if (!present) {
+    // Nothing is left to report about a card that is no longer in the socket.
+    sd_state_ = StorageState::kAbsent;
+  }
+}
+
+void StorageManager::noteSdState(StorageState state)
+{
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  sd_state_ = state;
+}
+
+bool StorageManager::supportsSecureEraseLocked() const
+{
+  return sdConfiguredLocked() && platform_.sd.erase != nullptr;
+}
+
+bool StorageManager::supportsSecureErase() const
+{
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return supportsSecureEraseLocked();
+}
+
 void StorageManager::setFreeBytes(uint64_t bytes)
 {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -115,9 +187,8 @@ SecureBlockDevice* StorageManager::sectors()
   return sectors_.ready() ? &sectors_ : nullptr;
 }
 
-int StorageManager::readSectors(uint32_t lba, void* buf, size_t count)
+int StorageManager::readSectorsLocked(uint32_t lba, void* buf, size_t count)
 {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (!sectors_.ready()) {
     return kStorageErrNotReady;
   }
@@ -137,6 +208,21 @@ int StorageManager::readSectors(uint32_t lba, void* buf, size_t count)
     return kStorageErrIo;
   }
   return kStorageOk;
+}
+
+int StorageManager::readSectors(uint32_t lba, void* buf, size_t count)
+{
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return readSectorsLocked(lba, buf, count);
+}
+
+int StorageManager::tryReadSectors(uint32_t lba, void* buf, size_t count)
+{
+  std::unique_lock<std::recursive_mutex> lock(mutex_, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    return kStorageErrNotReady;
+  }
+  return readSectorsLocked(lba, buf, count);
 }
 
 int StorageManager::writeSectors(uint32_t lba, const void* buf, size_t count)
@@ -547,7 +633,7 @@ int StorageManager::beginFormatLocked(const HeaderSecrets& secrets,
 }
 
 int StorageManager::format(StorageTarget target, bool confirmed, MkfsHook mkfs,
-                           void* ctx)
+                           void* ctx, bool secure_erase)
 {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
 
@@ -591,9 +677,15 @@ int StorageManager::format(StorageTarget target, bool confirmed, MkfsHook mkfs,
       sd_state_ = StorageState::kAbsent;
       return kStorageErrNoMedium;
     }
+    if (secure_erase && !supportsSecureEraseLocked()) {
+      // Checked before formatMediumLocked() drops the open volume: a request
+      // this build cannot honour must not cost a working volume.
+      ESP_LOGW(TAG, "secure erase requested but the SD backend has no erase");
+      return kStorageErrUnsupported;
+    }
   }
 
-  const int err = formatMediumLocked(sd_target, mkfs, ctx);
+  const int err = formatMediumLocked(sd_target, mkfs, ctx, secure_erase);
   if (sd_target) {
     // One write for every failure path below formatMediumLocked()'s first line,
     // so a new return there cannot forget the card verdict.
@@ -605,7 +697,8 @@ int StorageManager::format(StorageTarget target, bool confirmed, MkfsHook mkfs,
 // The medium half of format(): everything that touches the disc, with no
 // sd_state_ bookkeeping. Assumes the lock is held and, for a card target, that
 // the socket is known to hold a card.
-int StorageManager::formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx)
+int StorageManager::formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx,
+                                       bool secure_erase)
 {
   releaseLocked();
 
@@ -625,10 +718,61 @@ int StorageManager::formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx)
   HeaderSecrets secrets;
   FillHeaderSecrets(&secrets);
 
+  if (sd_target && secure_erase) {
+    // A power cut during a multi-minute CMD38 must not leave the old header
+    // authenticating a half-erased volume. Write the FORMATTING marker first,
+    // then erase in two ranges: user data, then the header area that holds the
+    // marker. Whatever stage loses power, the next boot either finds the marker
+    // or no header at all, and asks for a format.
+    if (headers_ == nullptr ||
+        !headers_->store(secrets, kHeaderFlagFormatting)) {
+      ESP_LOGE(TAG, "could not write the pre-erase FORMATTING header");
+      releaseLocked();
+      state_ = StorageState::kError;
+      return kStorageErrIo;
+    }
+
+    const uint32_t data_sectors = VolumeSectors(backend_sectors_);
+    int erased = sd_->erase(0, data_sectors);
+    if (erased == kStorageOk) {
+      erased = sd_->erase(data_sectors, kHeaderSectors);
+    }
+    if (erased != kStorageOk) {
+      ESP_LOGE(TAG, "secure erase failed: %s", StorageErrorName(erased));
+      releaseLocked();
+      state_ = StorageState::kError;
+      return erased;
+    }
+
+    // docs/SD_STORAGE_PLAN.md 5.9: re-initialize the card after the erase
+    // before writing the new header and filesystem. Some cards leave the bus in
+    // a state where the next data command fails until CMD0/CMD8 run again.
+    const int reinit = sd_->init();
+    if (reinit != kStorageOk) {
+      ESP_LOGE(TAG, "card did not re-initialize after secure erase: %s",
+               StorageErrorName(reinit));
+      releaseLocked();
+      state_ = StorageState::kError;
+      return reinit;
+    }
+    // CMD38 may change what the card reports. Re-read the capacity so the
+    // header store and the volume geometry agree with the card we just erased.
+    backend_sectors_ = sd_->sectorCount();
+    if (VolumeSectors(backend_sectors_) == 0) {
+      ESP_LOGE(TAG, "card reports %lu sectors after erase",
+               (unsigned long)backend_sectors_);
+      releaseLocked();
+      state_ = StorageState::kError;
+      return kStorageErrUnsupported;
+    }
+    updateGeometryLocked();
+  }
+
   // The internal partition is a device cache, so its rebuild wipes the old
   // ciphertext. A card is not: formatting it only replaces the header and FAT.
   // Erasing every sector of a 64 GB card would take hours and is not what the
-  // App's "format" confirmation promises.
+  // App's "format" confirmation promises; a caller that wants it asks for
+  // secure_erase above.
   const MediumErase erase = sd_target ? MediumErase::kKeep : MediumErase::kWipe;
   int err = beginFormatLocked(secrets, erase);
   if (err != kStorageOk) {

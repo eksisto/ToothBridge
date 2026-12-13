@@ -9,6 +9,17 @@ SdBackend::SdBackend(SdCardOps ops) : ops_(ops)
 {
 }
 
+SdBackend::~SdBackend()
+{
+  // The next holder of the card (a reinsert, the format path) needs a stopped
+  // bus. Leaving the host initialized keeps CLK running while the socket is
+  // empty, and a card inserted into that state does not always answer the next
+  // CMD0/CMD8 sequence, which shows up as send_scr timing out on re-plug.
+  if (ops_.release != nullptr) {
+    ops_.release(ops_.ctx);
+  }
+}
+
 int SdBackend::init()
 {
   ready_ = false;
@@ -16,6 +27,12 @@ int SdBackend::init()
   if (ops_.init == nullptr || ops_.sector_count == nullptr ||
       ops_.read == nullptr || ops_.write == nullptr) {
     return kStorageErrUnsupported;
+  }
+
+  // A second init on the same backend (secure erase) must also start from a
+  // stopped host instead of reusing whatever state the erase left behind.
+  if (ops_.release != nullptr) {
+    ops_.release(ops_.ctx);
   }
 
   const int err = ops_.init(ops_.ctx);
@@ -81,6 +98,23 @@ bool SdBackend::sync()
     return true;
   }
   return ops_.sync(ops_.ctx);
+}
+
+int SdBackend::erase(uint32_t first, uint32_t count)
+{
+  if (!ready_) {
+    return kStorageErrNotReady;
+  }
+  if (ops_.erase == nullptr) {
+    return kStorageErrUnsupported;
+  }
+  if (count == 0) {
+    return kStorageOk;
+  }
+  if (first > sectors_ || count > sectors_ - first) {
+    return kStorageErrRange;
+  }
+  return ops_.erase(ops_.ctx, first, count) ? kStorageOk : kStorageErrIo;
 }
 
 }  // namespace storage

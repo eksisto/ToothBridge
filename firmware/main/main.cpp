@@ -13,6 +13,8 @@
 #include "espHID.h"
 #include "main.h"
 #include "ble.h"
+#include "mscSpike.h"
+#include "sdkconfig.h"
 
 //#define ATCA_NO_POLL
 static const char* TAG = "MAIN";
@@ -70,8 +72,12 @@ extern "C" void app_main() {
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 
-    // Main loop: LED blink updates
+    // Main loop: LED blink updates plus the storage poll. A format request can
+    // hold the poll for minutes; BLE, USB and hwUI run on their own tasks.
     while (true) {
+#if CONFIG_TOOTHPASTE_MSC_SPIKE
+        mscSpikeStoragePoll();
+#endif
         led.blinkUpdate(); // Update LED blink state
 
         // Delay to allow FreeRTOS task switching

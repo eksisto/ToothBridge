@@ -10,7 +10,7 @@
 #include "SecureSession.h"
 #include "toothpacket.pb.h"
 
-#define FIRMWARE_VERSION            "0.15.0"
+#define FIRMWARE_VERSION            "0.16.0"
 #define BLE_DEVICE_DEFAULT_NAME     "ToothBridge"
 #define SERVICE_UUID                "19b10000-e8f2-537e-4f6c-d104768a1214"
 #define TX_TO_TOOTHPASTE_CHARACTERISTIC "6856e119-2c7b-455a-bf42-cf7ddd2c5907"
@@ -163,6 +163,10 @@ bool beginSuite2Auth(toothpaste_DataPacket* packet, SecureSession* session);
 void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session);
 void notifyResponsePacket(toothpaste_ResponsePacket_ResponseType responseType, const uint8_t* challengeData, size_t challengeDataLen);
 void notifyFileResponse(toothpaste_ResponsePacket_ResponseType responseType, const uint8_t* fileData, size_t fileDataLen);
+// Registers the storage task's event sink. Called once after the response
+// characteristic exists, so a card switch or a finished format can report
+// FILE_CAPS / FILE_FORMATTED without mscSpike depending on the BLE layer.
+void fileTransferInit();
 // One encrypted HandshakePacket fragment on the response characteristic
 // (iv || ciphertext || tag, all produced by the caller). Returns false when the
 // notification did not reach a subscriber; the caller must fail the handshake

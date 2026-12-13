@@ -79,6 +79,7 @@ run_test() {
     "$BUILD_DIR/$name"
 }
 
+run_test storage_card_watcher_test "$ROOT/tools/host_tests/storage_card_watcher_test.cpp"
 run_test storage_keystore_test "$ROOT/tools/host_tests/storage_keystore_test.cpp"
 run_test storage_manager_test "$ROOT/tools/host_tests/storage_manager_test.cpp"
 run_test storage_header_test "$ROOT/tools/host_tests/storage_header_test.cpp"

@@ -12,9 +12,13 @@
 //   * blank card            -> kNeedsFormat, never formatted by open()
 //   * init failure          -> reported, internal volume still usable
 //   * format(kSd)           -> rewrites the header, does not erase the whole card
+//   * secure erase          -> calls the erase hook for the whole card first and
+//                              re-initializes the card before writing the header
+//   * pull / reinsert       -> falls back to the internal volume and returns
 //
-// Hot-plug and debounce are phase 3; this test deliberately has no clock and no
-// card event. docs/SD_STORAGE_PLAN.md 6.2/6.3 and 9 define the behaviour.
+// Debounce and the interrupt are tested separately in
+// storage_card_watcher_test.cpp; this fixture has no clock and no card event.
+// docs/SD_STORAGE_PLAN.md 6.2/6.3 and 9 define the behaviour.
 
 #include <algorithm>
 #include <cstdio>
@@ -68,6 +72,10 @@ class FakeSdCard {
   uint32_t read_calls = 0;
   uint32_t write_calls = 0;
   uint32_t written_sectors = 0;
+  uint32_t erase_calls = 0;
+  uint32_t erase_first = 0;
+  uint32_t erase_count = 0;
+  uint64_t erased_sectors = 0;
 
   bool read(uint32_t lba, void* dst, uint32_t count)
   {
@@ -85,6 +93,21 @@ class FakeSdCard {
                 static_cast<size_t>(count) * kSectorBytes);
     write_calls++;
     written_sectors += count;
+    return true;
+  }
+
+  // A real erase leaves the sectors in an unspecified state; 0xFF makes the
+  // difference from the pre-format pattern visible in the assertions.
+  bool erase(uint32_t first, uint32_t count)
+  {
+    if (!rangeOk(first, count)) return false;
+    std::fill(data.begin() + static_cast<size_t>(first) * kSectorBytes,
+              data.begin() + static_cast<size_t>(first + count) * kSectorBytes,
+              static_cast<uint8_t>(0xFF));
+    erase_calls++;
+    erase_first = first;
+    erase_count = count;
+    erased_sectors += count;
     return true;
   }
 
@@ -111,6 +134,8 @@ struct PlatformState {
   bool raw_card_level = true;
   bool sd_hooks = true;
   bool detect_pin = true;
+  bool erase_hook = true;
+  uint32_t sd_release_calls = 0;
   uint8_t master_key[storage::kMasterKeyBytes] = {};
 };
 
@@ -196,6 +221,16 @@ bool sdSync(void*)
   return true;
 }
 
+bool sdErase(void*, uint32_t first, uint32_t count)
+{
+  return g_platform.sd->erase(first, count);
+}
+
+void sdRelease(void*)
+{
+  g_platform.sd_release_calls++;
+}
+
 StoragePlatform fakePlatform()
 {
   StoragePlatform platform;
@@ -212,6 +247,10 @@ StoragePlatform fakePlatform()
     platform.sd.read = &sdRead;
     platform.sd.write = &sdWrite;
     platform.sd.sync = &sdSync;
+    platform.sd.release = &sdRelease;
+    if (g_platform.erase_hook) {
+      platform.sd.erase = &sdErase;
+    }
   }
   if (g_platform.detect_pin) {
     platform.card_level = &cardLevel;
@@ -228,7 +267,8 @@ void setMasterKey(uint8_t seed)
 }
 
 struct Fixture {
-  explicit Fixture(bool detect_pin = true, bool sd_hooks = true)
+  explicit Fixture(bool detect_pin = true, bool sd_hooks = true,
+                   bool erase_hook = true)
   {
     flash = new storage::test::FakeFlashRegion(kInternalBytes);
     sd = new FakeSdCard(kSdBytes);
@@ -238,6 +278,8 @@ struct Fixture {
     g_platform.raw_card_level = true;
     g_platform.sd_hooks = sd_hooks;
     g_platform.detect_pin = detect_pin;
+    g_platform.erase_hook = erase_hook;
+    g_platform.sd_release_calls = 0;
     setMasterKey(0x51);
     manager = std::make_unique<StorageManager>(fakePlatform());
   }
@@ -261,6 +303,10 @@ struct Fixture {
 
 // ------------------------------------------------------------------ tests --
 
+struct FailingMkfs {
+  static bool hook(void*, StorageManager*) { return false; }
+};
+
 storage::SdCardOps cardOps()
 {
   storage::SdCardOps ops;
@@ -270,6 +316,10 @@ storage::SdCardOps cardOps()
   ops.read = &sdRead;
   ops.write = &sdWrite;
   ops.sync = &sdSync;
+  ops.release = &sdRelease;
+  if (g_platform.erase_hook) {
+    ops.erase = &sdErase;
+  }
   return ops;
 }
 
@@ -340,6 +390,27 @@ void testSdBackendChecksRanges()
   storage::SdBackend without_sync(no_sync);
   CHECK(without_sync.init() == storage::kStorageOk);
   CHECK(without_sync.sync());
+}
+
+void testSdBackendReleasesTheHostAroundInit()
+{
+  FakeSdCard card(kSdBytes);
+  g_platform.sd = &card;
+  g_platform.sd_release_calls = 0;
+
+  {
+    storage::SdBackend backend(cardOps());
+    CHECK(backend.init() == storage::kStorageOk);
+    // The first init drops whatever host state a previous holder left behind.
+    CHECK(g_platform.sd_release_calls == 1);
+    // Secure erase re-inits the same backend; the bus must stop first.
+    CHECK(backend.init() == storage::kStorageOk);
+    CHECK(g_platform.sd_release_calls == 2);
+    CHECK(card.init_calls == 2);
+  }
+  // Close/fallback destroys the backend and must release the host so the next
+  // card inserted into the slot starts from a stopped bus.
+  CHECK(g_platform.sd_release_calls == 3);
 }
 
 void testBothVolumesPreferTheCard()
@@ -670,6 +741,164 @@ void testFormatActiveFollowsTheOpenVolume()
   CHECK(f.mgr().backend() == StorageBackend::kSd);
 }
 
+void testSecureEraseWipesTheCardBeforeTheHeader()
+{
+  Fixture f;
+  std::fill(f.sd->data.begin(), f.sd->data.end(), static_cast<uint8_t>(0xA5));
+
+  CHECK(f.mgr().supportsSecureErase());
+  CHECK(f.mgr().format(StorageTarget::kSd, true, nullptr, nullptr,
+                       /*secure_erase=*/true) == storage::kStorageOk);
+
+  // The whole card is erased, in two ranges: user data first, then the header
+  // area (which holds the pre-erase FORMATTING marker). A power cut in either
+  // stage leaves the marker or no header, so the next boot asks for a format.
+  CHECK(f.sd->erase_calls == 2);
+  CHECK(f.sd->erased_sectors == kSdBytes / kSectorBytes);
+  CHECK(f.sd->erase_first == kSdBytes / kSectorBytes - storage::kHeaderSectors);
+  CHECK(f.sd->erase_count == storage::kHeaderSectors);
+  // docs/SD_STORAGE_PLAN.md 5.9: the card is re-initialized after the erase, so
+  // the header and f_mkfs talk to a card that has run CMD0/CMD8 again.
+  CHECK(f.sd->init_calls == 2);
+
+  // Six header sectors were written: the pre-erase FORMATTING marker (A/B), the
+  // FORMATTING header beginFormatLocked writes again, and the cleared copies.
+  // The data area stayed erased. A normal format leaves the old 0xA5 here.
+  CHECK(f.sd->data[0] == 0xFF);
+  CHECK(f.sd->written_sectors == 6);
+  CHECK(f.mgr().backend() == StorageBackend::kSd);
+  CHECK(f.mgr().state() == StorageState::kReady);
+}
+
+void testNormalFormatDoesNotEraseTheCard()
+{
+  Fixture f;
+  std::fill(f.sd->data.begin(), f.sd->data.end(), static_cast<uint8_t>(0xA5));
+
+  CHECK(f.mgr().format(StorageTarget::kSd, true, nullptr, nullptr) ==
+        storage::kStorageOk);
+  CHECK(f.sd->erase_calls == 0);
+  CHECK(f.sd->init_calls == 1);
+  CHECK(f.sd->data[0] == 0xA5);
+}
+
+void testSecureEraseWithoutAnEraseHookKeepsTheVolume()
+{
+  // Only the erase hook is missing; the card and the detect pin are fine. The
+  // manager must refuse without releasing the internal volume that is currently
+  // serving files.
+  Fixture f(/*detect_pin=*/true, /*sd_hooks=*/true, /*erase_hook=*/false);
+  CHECK(f.mgr().format(StorageTarget::kInternal, true, nullptr, nullptr) ==
+        storage::kStorageOk);
+  const uint32_t sectors = f.mgr().volumeSectors();
+  CHECK(!f.mgr().supportsSecureErase());
+
+  CHECK(f.mgr().format(StorageTarget::kSd, true, nullptr, nullptr,
+                       /*secure_erase=*/true) == storage::kStorageErrUnsupported);
+  CHECK(f.sd->erase_calls == 0);
+  CHECK(f.sd->write_calls == 0);
+  CHECK(f.mgr().backend() == StorageBackend::kInternal);
+  CHECK(f.mgr().state() == StorageState::kReady);
+  CHECK(f.mgr().volumeSectors() == sectors);
+}
+
+void testSecureEraseRefusalDoesNotInitTheCard()
+{
+  // An empty socket is answered from the detect pin, before any card I/O and
+  // before the open volume is dropped.
+  Fixture f;
+  g_platform.raw_card_level = false;
+  CHECK(f.mgr().format(StorageTarget::kInternal, true, nullptr, nullptr) ==
+        storage::kStorageOk);
+
+  CHECK(f.mgr().format(StorageTarget::kSd, true, nullptr, nullptr,
+                       /*secure_erase=*/true) == storage::kStorageErrNoMedium);
+  CHECK(f.sd->erase_calls == 0);
+  CHECK(f.sd->init_calls == 0);
+  CHECK(f.mgr().backend() == StorageBackend::kInternal);
+  CHECK(f.mgr().state() == StorageState::kReady);
+}
+
+void testHotPlugFallsBackAndReturnsToTheCard()
+{
+  Fixture f;
+  CHECK(f.mgr().format(StorageTarget::kInternal, true, nullptr, nullptr) ==
+        storage::kStorageOk);
+  CHECK(f.mgr().format(StorageTarget::kSd, true, nullptr, nullptr) ==
+        storage::kStorageOk);
+  f.mgr().close();
+
+  CHECK(f.mgr().open(StorageTarget::kActive) == storage::kStorageOk);
+  CHECK(f.mgr().backend() == StorageBackend::kSd);
+  CHECK(f.mgr().status().sd_present);
+
+  // Pulled: the slot says so, the verdict is cleared, and the next open has to
+  // use the internal volume. This is the sequence the storage task runs.
+  g_platform.raw_card_level = false;
+  CHECK(!f.mgr().cardPresent());
+  f.mgr().noteCardPresence(false);
+  CHECK(!f.mgr().status().sd_present);
+  CHECK(f.mgr().status().sd_state == StorageState::kAbsent);
+
+  CHECK(f.mgr().open(StorageTarget::kActive) == storage::kStorageOk);
+  CHECK(f.mgr().backend() == StorageBackend::kInternal);
+  CHECK(f.mgr().state() == StorageState::kReady);
+
+  // Reinserted: the same card opens and becomes active again without a format.
+  g_platform.raw_card_level = true;
+  CHECK(f.mgr().cardPresent());
+  f.mgr().noteCardPresence(true);
+  CHECK(f.mgr().status().sd_present);
+  CHECK(f.mgr().open(StorageTarget::kActive) == storage::kStorageOk);
+  CHECK(f.mgr().backend() == StorageBackend::kSd);
+  CHECK(f.mgr().status().sd_state == StorageState::kReady);
+}
+
+void testInterruptedSdFormatNeedsAnotherFormat()
+{
+  Fixture f;
+  CHECK(f.mgr().format(StorageTarget::kInternal, true, nullptr, nullptr) ==
+        storage::kStorageOk);
+
+  // A power cut between the FORMATTING header and the cleared one: the mkfs
+  // hook fails, so format() leaves the flag set.
+  CHECK(f.mgr().format(StorageTarget::kSd, true, &FailingMkfs::hook, nullptr) ==
+        storage::kStorageErrIo);
+  CHECK(f.mgr().state() == StorageState::kNeedsFormat);
+  CHECK(f.mgr().status().sd_state == StorageState::kNeedsFormat);
+
+  // The next probe must ask for a format instead of mounting the half-built
+  // filesystem, and the internal volume remains the fallback.
+  CHECK(f.mgr().open(StorageTarget::kSd) == storage::kStorageErrNeedsFormat);
+  CHECK(f.mgr().open(StorageTarget::kActive) == storage::kStorageOk);
+  CHECK(f.mgr().backend() == StorageBackend::kInternal);
+  CHECK(f.mgr().status().sd_state == StorageState::kNeedsFormat);
+}
+
+void testOpenKeepsTheCardPresenceHonest()
+{
+  Fixture f;
+  CHECK(f.mgr().format(StorageTarget::kInternal, true, nullptr, nullptr) ==
+        storage::kStorageOk);
+  f.mgr().close();
+
+  // open() samples the pin itself, so a caller that only opens still sees the
+  // current socket state without having run the storage task first.
+  g_platform.raw_card_level = false;
+  CHECK(f.mgr().open(StorageTarget::kActive) == storage::kStorageOk);
+  CHECK(f.mgr().backend() == StorageBackend::kInternal);
+  CHECK(!f.mgr().status().sd_present);
+  CHECK(f.mgr().status().sd_state == StorageState::kAbsent);
+}
+
+void testWaitForCardEventWithoutAHookIsFalse()
+{
+  Fixture f;
+  // No interrupt-backed detect input in this fake platform: the storage task
+  // must fall back to polling instead of blocking forever.
+  CHECK(!f.mgr().waitForCardEvent(10));
+}
+
 }  // namespace
 
 int main()
@@ -678,6 +907,7 @@ int main()
   RUN(testSdBackendPropagatesInitError);
   RUN(testSdBackendRejectsTinyCard);
   RUN(testSdBackendChecksRanges);
+  RUN(testSdBackendReleasesTheHostAroundInit);
   RUN(testBothVolumesPreferTheCard);
   RUN(testNoCardStaysOnInternal);
   RUN(testCardAbsentByDetectPinSkipsInit);
@@ -695,6 +925,14 @@ int main()
   RUN(testFormatActiveWithoutAnOpenVolumeIsRefused);
   RUN(testOpenInternalKeepsTheCardVerdict);
   RUN(testFormatActiveFollowsTheOpenVolume);
+  RUN(testSecureEraseWipesTheCardBeforeTheHeader);
+  RUN(testNormalFormatDoesNotEraseTheCard);
+  RUN(testSecureEraseWithoutAnEraseHookKeepsTheVolume);
+  RUN(testSecureEraseRefusalDoesNotInitTheCard);
+  RUN(testHotPlugFallsBackAndReturnsToTheCard);
+  RUN(testInterruptedSdFormatNeedsAnotherFormat);
+  RUN(testOpenKeepsTheCardPresenceHonest);
+  RUN(testWaitForCardEventWithoutAHookIsFalse);
 
   if (failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);

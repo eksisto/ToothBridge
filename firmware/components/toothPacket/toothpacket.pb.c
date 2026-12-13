@@ -60,6 +60,9 @@ PB_BIND(toothpaste_FileCapsRequest, toothpaste_FileCapsRequest, AUTO)
 PB_BIND(toothpaste_FileClearRequest, toothpaste_FileClearRequest, AUTO)
 
 
+PB_BIND(toothpaste_FileFormatRequest, toothpaste_FileFormatRequest, AUTO)
+
+
 
 
 

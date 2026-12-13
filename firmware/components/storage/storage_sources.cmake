@@ -9,6 +9,7 @@
 # Files that need IDF (MbedTlsCrypto.cpp, PartitionFlashRegion.cpp) are listed
 # separately by each build, because they are replaced by host shims.
 set(STORAGE_PORTABLE_SRC
+    src/CardWatcher.cpp
     src/InternalBackend.cpp
     src/KeyStore.cpp
     src/SdBackend.cpp

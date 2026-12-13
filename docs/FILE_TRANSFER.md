@@ -37,7 +37,30 @@ ESP32-S3
 - 写入期间 USB 复合设备会短暂断开，HID 键盘/鼠标也会消失几秒；BLE 连接不受影响。
 - 目标机重新枚举后看到新的 `UPLOADS/` 内容；根目录的兼容性测试文件保留。
 - 卷仍然是只读 MSC；只能通过 App 写入/清空。
-- 固件启用 microSD 后端时，`UPLOADS/` 写在当前活动卷上：插卡启动就用 SD 卡，否则用内部存储分区。`FILE_CAPS` 的容量和剩余空间来自当前卷；卷大于 4 GiB 时这两个字段是 `UINT32_MAX` 窐兵，App 显示为 `≥ 4.0 GB`（见 [PROTOCOL.md](PROTOCOL.md)），不是真实容量。SD 卡没有本设备的卷时固件不自动格式化，会留在内部卷。
+- 固件启用 microSD 后端时，`UPLOADS/` 写在当前活动卷上：插卡启动就用 SD 卡，否则用内部存储分区。运行中插入或拔出卡会自动切换卷并重新枚举 USB。`FILE_CAPS` 的容量和剩余空间来自当前卷；固件 0.16.0 起 `protocol = 2`，在 22 B 前缀之后带 64 位字段、`backend` 和 `flags`。只读前 22 B 的旧 App 看到的是 `UINT32_MAX` 哨兵，会显示为 `≥ 4.0 GB`（见 [PROTOCOL.md](PROTOCOL.md)），不是真实容量。SD 卡没有本设备的卷时固件不自动格式化，会留在内部卷，App 显示“需要格式化”。
+
+## 热插拔与格式化（固件 ≥ 0.16.0）
+
+- 卡检测引脚（TF-123 是 IO3，高有效）接双边沿中断。主任务的存储轮询去抖 150 ms 后确认电平，再决定是否切换。
+- 拔出当前 SD 卷：MSC 立即回 NOT READY，进行中的传输收到 `storage medium removed` 并以 `FILE_ERROR` 结束。存储轮询释放 SD 卷，打开内部卷，`tud_disconnect()/tud_connect()` 让主机重新枚举。
+- 释放 SD 卷时同时停止 SDMMC host/slot（停 CLK、归还槽位引脚）。不释放时，卡会在时钟仍在输出的状态下重新上电，下一次 `sdmmc_card_init()` 可能在 `send_scr` 返回 `0xffffffff` 或超时，表现为“插回卡后仍留在内部卷”。
+- 插入有效 SD 卷：没有进行中的传输时自动切到 SD 并重新枚举。正在传输时等这次传输结束再切。
+- 插入空白卡或外来卷：留在内部卷，`FILE_CAPS` 的 flags 置“需要格式化”或“外来卷”，App 提供格式化入口。
+- 没有卡检测引脚时不跟踪插拔，只在下次 `open()` 时探测。格式化请求仍然可用。
+
+格式化由 App 二次确认后发 `FileFormatRequest{confirm=true, secureErase}`。固件在主任务的存储轮询里执行，期间 MSC 回 NOT READY，HID 保持可用。格式化结束后回 `FILE_FORMATTED`，再发新的 `FILE_CAPS`，主机看到新容量。`FILE_CAPS` 的 flags 位 7 表示本构建是否接受格式化请求；禁用了格式化的 kiosk 构建把它清零，App 据此隐藏入口。
+
+安全擦除（`secureErase=true`）先写 FORMATTING 头部，再分两段调用 `sdmmc_erase_sectors(..., SDMMC_ERASE_ARG)`（数据区，然后头部区），重新初始化卡后写新卷。擦除中途断电时，下次启动只会看到 FORMATTING 标记或没有头部，会要求重新格式化。它可能耗时数分钟。部分卡只在控制器内部标记块，所以 App 文案写成“尽力擦除”，不承诺物理覆写。
+
+App 的格式化等待上限是 15 分钟（`web/src/services/fileTransfer/timeouts.ts` 的 `FORMAT_TIMEOUT_MS`）。超时只结束 App 的等待，固件仍会把格式化做完；下一次 `FILE_CAPS` 会反映结果。
+
+### 热插拔与格式化实测（2026-12-13，16 MB 板 + 32 GB 卡）
+
+- 普通格式化：App 二次确认后 24.2 s 完成；新卷 `backend=2`、`flags=0xA3`，主机重新枚举后为 29.7 GiB + `UPLOADS/`。
+- 安全擦除：25.7 s 完成；预先写在卡上 100 MiB 处的明文标记，擦除后用读卡器读回该扇区为全 0x00，头部 A/B 仍有 `TBSTOR01`。
+- 传输中拔卡：4 MB 传输中途拔卡，App 收到 `storage medium removed (code 3)`；固件 0.6 s 切到内部卷，重插后新 64 KiB 传输成功，SHA-256 一致。
+- 格式化中断电：普通与安全擦除各一次；下次启动 `SD volume was mid-format; rebuild required`，只挂内部卷，App 显示需要格式化。
+- 主机：格式化/擦除期间 `lsusb` 一直是 `cafe:0001`；HID 只在结束时的 `tud_disconnect()/connect()` 内短暂消失（约 1 s），没有 `usb-storage` 复位整机。
 
 ### 实测记录（2026-11-22，SuperMini + Debian 13）
 

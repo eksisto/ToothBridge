@@ -149,6 +149,7 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 | fileAbortPacket (12) | `FileAbortPacket{transferId}` | 放弃当前传输 |
 | fileCapsRequest (13) | 空消息 | 查询 MTU / 分片 / PSRAM / 空间 |
 | fileClearRequest (14) | 空消息 | 清空 `UPLOADS/` 下的用户文件 |
+| fileFormatRequest (15) | `FileFormatRequest{confirm, secureErase}` | 格式化 SD 卡，固件 ≥ 0.16.0。`confirm` 必须为 true |
 
 注意：`MouseJigglePacket` 与 `VerifyPacket` 在 oneof 里，但 `packetType` 枚举没有对应值。
 发射端构造这两类包时 `packetType` 填 COMPOSITE（5）。文件类包填 FILE_TRANSFER（6），
@@ -179,6 +180,7 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 | UNSUPPORTED_SUITE (11) | 收到本固件不支持的 `DataPacket.cryptoSuite`。每次连接只发第一条 |
 | HANDSHAKE_FRAGMENT (12) | 板子 → 发射端的握手指令分片，载荷在 `handshakeData`，见「握手分片传输」 |
 | HANDSHAKE_MTU_TOO_SMALL (13) | 当前链路的 ATT MTU 装不下这次握手：单条消息会超过 32 片。`handshakeData` = `mtu u16` + `maxFragments u8`（当前恒 32）。发射端应提示「本机蓝牙链路太小」，而不是重试或重新配对 |
+| FILE_FORMATTED (14) | SD 格式化结束，`fileData` = status u8 + code u8 + len u8 + message。14 而不是 13：13 已被 HANDSHAKE_MTU_TOO_SMALL 占用 |
 
 新增 `responseType` 前先定边界。帧结构、状态机与资源类错误可以走这条明文通知，解密、MAC 与签名校验失败不行。后者的具体原因只进 UART，不进 BLE，否则攻击者能把错误码当预言机，逐字节试探密钥与签名。旧客户端遇到未知 `responseType` 必须忽略而不是报错，改协议前先补上这条兼容性用例。
 
@@ -187,14 +189,30 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 - FILE_ACK：`id u32` + `received u32` + `status u8`（1 = BEGIN ready，0 = 分片进度）。
 - FILE_CAPS：`protocol u8` + `phy u8`（0 未知/1 1M/2 2M）+ `mtu u16` + `maxChunk u16` +
   `freeBytes u32` + `maxFile u32` + `bufferBytes u32` + `totalBytes u32`，全部小端，共 22 B。
+  固件 0.16.0 起 `protocol = 2`，并在偏移 22 追加 26 B：
 
-  `freeBytes`、`totalBytes` 和 `maxFile` 是 32 位字段。卷大于 4 GiB 时（启用 microSD 后很常见）
-  固件填 `UINT32_MAX`（`0xFFFFFFFF`）表示“比这更大”，而不是截断或回绕：
+  | 偏移 | 类型 | 字段 |
+  |---:|---|---|
+  | 22 | u64 | `freeBytes` |
+  | 30 | u64 | `maxFile` |
+  | 38 | u64 | `totalBytes` |
+  | 46 | u8 | `backend`（0 无卷，1 内部闪存，2 SD 卡） |
+  | 47 | u8 | `flags` |
 
-  - App 必须把它显示成下界（例如 `≥ 4.0 GB`）。当成真实容量会告诉用户 64 GB 卡只有 4 GB。
-  - 这仍是 `protocol = 1` 的行为。阶段 3 的 v2 扩展用 `protocol = 2` 追加 64 位字段，
-    旧 App 靠这个窐兵判断“该看扩展字段”。
-  - `maxFile` 也会被饱和，但暂存区上限远小于 4 GiB，实际不会碰到。
+  总长 48 B，仍在 `fileData` 的 64 B 上限内。`freeBytes`、`totalBytes` 和 `maxFile` 的前
+  22 B 仍是 32 位字段。卷大于 4 GiB 时固件填 `UINT32_MAX`（`0xFFFFFFFF`）表示“比这更大”，
+  而不是截断或回绕：
+
+  - 只读前 22 B 的旧 App 必须把哨兵显示成下界（例如 `≥ 4.0 GB`）。当成真实容量会告诉
+    用户 64 GB 卡只有 4 GB。
+  - 新 App 检查 `fileData.length >= 48` 后读 64 位字段。长度不足 48 时按 v1 处理，
+    不要把缺失的扩展当成 0。
+  - `flags` 位定义：位 0 卷已加密，位 1 SD 卡存在，位 2 SD 需要格式化，位 3 SD 是外来卷
+    或密钥不匹配，位 4 支持流式大文件（阶段 4，当前为 0），位 5 支持安全擦除，位 6 SD 卡
+    头可读但文件系统挂不上，位 7 本构建接受格式化请求
+    （`TOOTHBRIDGE_STORAGE_ALLOW_FORMAT_SD`）。位 6 不在原计划的表里：没有它，App 只能把
+    “卡存在但活动卷在内部卷上”同时解释成“正在切换”和“文件系统坏了”。位 7 让 kiosk 构建
+    不必提供一个永远被拒绝的入口：App 只在置位时显示格式化。
 - FILE_ERROR：`id u32` + `code u8` + `len u8` + `message[len]`。code 取值：
 
   | code | 含义 |
@@ -210,6 +228,23 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
   0x03，这些回应属于上一轮传输。0x11 表示"没东西可取消"，只在客户端超时迟到时出现，
   把它当成失败会把一次已成功的落盘报成错误。
 
+- FILE_FORMATTED：`status u8`（0 成功，1 失败）+ `code u8` + `len u8` + `message[len]`。code：
+
+  | code | 含义 |
+  |---:|---|
+  | 0 | 成功 |
+  | 1 | 设备忙，本构建没有存储轮询，或格式化被 `TOOTHBRIDGE_STORAGE_ALLOW_FORMAT_SD=n` 禁用 |
+  | 2 | 没有卡 |
+  | 3 | 介质 I/O 失败 |
+  | 4 | 密码学失败 |
+  | 5 | 不支持（例如没有安全擦除能力） |
+  | 6 | 需要重新格式化 |
+  | 7 | 外来卷 |
+  | 8 | 没有卷 |
+  | 9 | 参数非法（例如 `confirm=false`） |
+  | 10 | 扇区范围超出卷（卡容量信息异常） |
+  | 0xFF | 其他 |
+
 DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失败成串出现，逐条通知会刷爆特征，所以每次连接只发第一条。
 
 `firmwareVersion` 字段（上限 50 B）随通知下发，网页端据此做兼容性检查（见 [WEBAPP.md](WEBAPP.md)）。
@@ -223,6 +258,20 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 4. App 发 `fileEndPacket`；固件校验 SHA-256，断开 USB MSC、把整文件写入
    `UPLOADS/<name>`，再重新枚举 USB，回 FILE_OK。
 5. App 刷新 FILE_CAPS；目标机打开 ToothBridge 磁盘即可看到 `UPLOADS/` 下的文件。
+
+### SD 卡格式化流程（固件 ≥ 0.16.0）
+
+1. App 发送 `fileFormatRequest{confirm=true, secureErase}`。
+2. 固件检查 `confirm`、卡槽和格式化权限。拒绝时立刻回 `FILE_FORMATTED`，`status=1`。
+   构建里禁用了格式化（`TOOTHBRIDGE_STORAGE_ALLOW_FORMAT_SD=n`）时，`FILE_CAPS` 的 flags
+   位 7 不置位；App 必须据此隐藏格式化入口。
+3. 接受后固件在主任务的存储轮询里释放活动卷、格式化卡、挂载新卷并重新枚举 USB。期间 MSC 回
+   NOT READY，HID 保持可用。
+4. 完成后回 `FILE_FORMATTED`，随后主动发一条新的 `FILE_CAPS`。
+
+`secureErase=true` 调用卡的 CMD38 `ERASE`，可能耗时数分钟。部分卡只在控制器内部标记块，
+因此文案必须写成“尽力擦除”，不能承诺物理覆写。格式化需要用户二次确认，固件不会自动格式化
+SD 卡。
 
 完整实现与限制见 [FILE_TRANSFER.md](FILE_TRANSFER.md)。
 

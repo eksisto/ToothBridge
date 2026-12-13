@@ -40,13 +40,18 @@ export function formatBytes(bytes: number): string {
 }
 
 /**
- * FILE_CAPS carries 32-bit byte counts, so firmware reports anything larger as
- * `UINT32_MAX` (docs/PROTOCOL.md "FILE_CAPS"). Rendering that as "4.0 GB" would
- * tell a user their 64 GB card is a 4 GB card, so the sentinel becomes a lower
- * bound instead.
+ * FILE_CAPS v1 carries 32-bit byte counts, so old firmware reports anything
+ * larger as exactly `UINT32_MAX` (docs/PROTOCOL.md "FILE_CAPS"). Rendering that
+ * as "4.0 GB" would tell a user their 64 GB card is a 4 GB card, so the
+ * sentinel becomes a lower bound instead.
+ *
+ * The comparison is equality, not `>=`: v2 reports the real 64-bit value, and a
+ * 32 GB card is larger than UINT32_MAX. Treating every value above the sentinel
+ * as saturated would hide the real size of exactly the volumes v2 was added
+ * for.
  */
 export const FILE_CAPS_SATURATED = 0xffffffff;
 
 export function formatCapsBytes(bytes: number): string {
-    return bytes >= FILE_CAPS_SATURATED ? `≥ ${formatBytes(FILE_CAPS_SATURATED)}` : formatBytes(bytes);
+    return bytes === FILE_CAPS_SATURATED ? `≥ ${formatBytes(FILE_CAPS_SATURATED)}` : formatBytes(bytes);
 }

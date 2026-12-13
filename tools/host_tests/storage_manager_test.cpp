@@ -14,8 +14,11 @@
 // docs/SD_STORAGE_PLAN.md 4.3/4.4 define the
 // behaviour.
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "storage/StorageManager.h"
@@ -48,6 +51,7 @@ using storage::StorageError;
 using storage::StorageManager;
 using storage::StoragePlatform;
 using storage::StorageState;
+using storage::StorageStatus;
 using storage::StorageTarget;
 
 // Same shape as the SuperMini's storage partition: a whole number of 4 KB
@@ -659,6 +663,81 @@ void testFormatRefusesWhenTheMediumIsUnreadable()
         storage::kStorageOk);
 }
 
+// A format holds the manager lock for its whole run (f_mkfs is inside it). The
+// USB MSC callback must not block on that lock: it would stall the TinyUSB task,
+// and HID with it, for the minutes a secure erase can take. tryReadSectors()
+// answers NOT READY instead. The hook below parks the formatter inside format()
+// so the test can call tryReadSectors() while the lock is definitely held.
+struct BlockingMkfs {
+  std::atomic<bool> entered{false};
+  std::atomic<bool> release{false};
+
+  static bool hook(void* ctx, StorageManager*)
+  {
+    auto* self = static_cast<BlockingMkfs*>(ctx);
+    self->entered.store(true, std::memory_order_release);
+    while (!self->release.load(std::memory_order_acquire)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+  }
+};
+
+void testTryReadDoesNotWaitForAFormat()
+{
+  Fixture f;
+  BlockingMkfs blocker;
+  int format_err = -1;
+
+  std::thread formatter([&] {
+    format_err = f.mgr().format(StorageTarget::kInternal, true,
+                                &BlockingMkfs::hook, &blocker);
+  });
+  while (!blocker.entered.load(std::memory_order_acquire)) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+
+  std::vector<uint8_t> sector(storage::kSectorSize, 0x5A);
+  CHECK(f.mgr().tryReadSectors(0, sector.data(), 1) ==
+        storage::kStorageErrNotReady);
+
+  blocker.release.store(true, std::memory_order_release);
+  formatter.join();
+  CHECK(format_err == storage::kStorageOk);
+  // The non-blocking path is only special while another operation owns the
+  // lock; afterwards it behaves like readSectors().
+  CHECK(f.mgr().tryReadSectors(0, sector.data(), 1) == storage::kStorageOk);
+}
+
+// FILE_CAPS is answered from the packet task. It needs the same non-blocking
+// rule as the MSC read path: a format holds the lock for its whole run, and a
+// snapshot taken only after the operation finishes is the one that must report
+// the new geometry.
+void testTryStatusDoesNotWaitForAFormat()
+{
+  Fixture f;
+  BlockingMkfs blocker;
+
+  std::thread formatter([&] {
+    f.mgr().format(StorageTarget::kInternal, true, &BlockingMkfs::hook,
+                   &blocker);
+  });
+  while (!blocker.entered.load(std::memory_order_acquire)) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+
+  StorageStatus st;
+  CHECK(!f.mgr().tryStatus(&st));
+
+  blocker.release.store(true, std::memory_order_release);
+  formatter.join();
+  CHECK(f.mgr().tryStatus(&st));
+  CHECK(st.state == StorageState::kReady);
+  // The capability is part of the snapshot, so callers do not need a second
+  // locking call to learn it. The internal-only fixture has no erase hook.
+  CHECK(!st.supports_secure_erase);
+}
+
 void testDriveName()
 {
   Fixture f;
@@ -699,6 +778,8 @@ int main()
   RUN(testCloseIsIdempotentAndDropsTheKey);
   RUN(testNullArgumentsAreRejected);
   RUN(testFormatRefusesWhenTheMediumIsUnreadable);
+  RUN(testTryReadDoesNotWaitForAFormat);
+  RUN(testTryStatusDoesNotWaitForAFormat);
   RUN(testDriveName);
 
   if (failures != 0) {

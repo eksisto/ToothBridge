@@ -76,8 +76,24 @@ KeyStoreStatus deviceMasterKey(void*, uint8_t* out)
 sdmmc_card_t s_card;
 bool s_host_initialized = false;
 bool s_slot_initialized = false;
+int s_sd_slot = -1;
 #if CONFIG_TOOTHBRIDGE_SD_CD_PIN >= 0
 bool s_cd_configured = false;
+SemaphoreHandle_t s_cd_sem = nullptr;
+
+// The ISR only records the edge. Debounce, the actual level and the switch
+// decision belong to the storage task, where blocking calls are allowed.
+void IRAM_ATTR cardDetectIsr(void*)
+{
+  if (s_cd_sem == nullptr) {
+    return;
+  }
+  BaseType_t woken = pdFALSE;
+  xSemaphoreGiveFromISR(s_cd_sem, &woken);
+  if (woken == pdTRUE) {
+    portYIELD_FROM_ISR();
+  }
+}
 
 void configureCardDetect()
 {
@@ -86,6 +102,13 @@ void configureCardDetect()
   }
   s_cd_configured = true;
 
+  if (s_cd_sem == nullptr) {
+    s_cd_sem = xSemaphoreCreateBinary();
+    if (s_cd_sem == nullptr) {
+      ESP_LOGE(TAG, "card-detect semaphore allocation failed");
+    }
+  }
+
   gpio_config_t cfg = {};
   cfg.pin_bit_mask = 1ULL << kSdPinCardDetect;
   cfg.mode = GPIO_MODE_INPUT;
@@ -93,11 +116,24 @@ void configureCardDetect()
                                           : GPIO_PULLUP_DISABLE;
   cfg.pull_down_en = kSdCardDetectPull == 2 ? GPIO_PULLDOWN_ENABLE
                                             : GPIO_PULLDOWN_DISABLE;
-  cfg.intr_type = GPIO_INTR_DISABLE;
+  cfg.intr_type = GPIO_INTR_ANYEDGE;
   const esp_err_t err = gpio_config(&cfg);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "card-detect GPIO%d config failed: %s", kSdPinCardDetect,
              esp_err_to_name(err));
+  }
+
+  // Another component may have brought the service up; that is a success for
+  // this one. The handler is registered either way.
+  const esp_err_t isr = gpio_install_isr_service(0);
+  if (isr != ESP_OK && isr != ESP_ERR_INVALID_STATE) {
+    ESP_LOGE(TAG, "gpio_install_isr_service failed: %s", esp_err_to_name(isr));
+  }
+  const esp_err_t add = gpio_isr_handler_add(
+      static_cast<gpio_num_t>(kSdPinCardDetect), &cardDetectIsr, nullptr);
+  if (add != ESP_OK) {
+    ESP_LOGE(TAG, "card-detect ISR registration failed: %s",
+             esp_err_to_name(add));
   }
 }
 
@@ -107,6 +143,18 @@ bool deviceCardLevel(void*)
   return gpio_get_level(static_cast<gpio_num_t>(kSdPinCardDetect)) != 0;
 }
 
+bool deviceCardEventWait(void*, uint32_t timeout_ms)
+{
+  configureCardDetect();
+  if (s_cd_sem == nullptr) {
+    // Report the timeout instead of returning immediately: the caller treats a
+    // false return as "no edge" and would otherwise spin at full speed.
+    vTaskDelay(pdMS_TO_TICKS(timeout_ms));
+    return false;
+  }
+  return xSemaphoreTake(s_cd_sem, pdMS_TO_TICKS(timeout_ms)) == pdTRUE;
+}
+
 #endif  // CONFIG_TOOTHBRIDGE_SD_CD_PIN >= 0
 
 int deviceSdInit(void*)
@@ -114,6 +162,7 @@ int deviceSdInit(void*)
   sdmmc_host_t host = SDMMC_HOST_DEFAULT();
   host.max_freq_khz = kSdFrequencyKhz;
   host.flags &= ~SDMMC_HOST_FLAG_DDR;  // SDR only
+  s_sd_slot = host.slot;
 
   if (!s_host_initialized) {
     // ESP_ERR_INVALID_STATE means another component already brought the host
@@ -161,6 +210,35 @@ int deviceSdInit(void*)
   return kStorageOk;
 }
 
+// Stop the bus and return the slot pins to GPIO. A card that is pulled while
+// CLK keeps running can power up in a state where it ignores the init sequence;
+// releasing the slot on removal (and before every init) gives the next card a
+// clean start. GPIO3 (card detect) is not part of the slot config, so its ISR
+// stays installed.
+void deviceSdRelease(void*)
+{
+  if (!s_host_initialized && !s_slot_initialized) {
+    return;
+  }
+  if (s_slot_initialized && s_sd_slot >= 0) {
+    const esp_err_t err = sdmmc_host_deinit_slot(s_sd_slot);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+      ESP_LOGW(TAG, "sdmmc_host_deinit_slot failed: %s", esp_err_to_name(err));
+    }
+  }
+  if (s_host_initialized) {
+    // deinit_slot already tears down the host when this was its only slot; the
+    // INVALID_STATE that follows is expected, not an error.
+    const esp_err_t err = sdmmc_host_deinit();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+      ESP_LOGW(TAG, "sdmmc_host_deinit failed: %s", esp_err_to_name(err));
+    }
+  }
+  s_slot_initialized = false;
+  s_host_initialized = false;
+  ESP_LOGI(TAG, "SD host released");
+}
+
 uint32_t deviceSdSectorCount(void*)
 {
   // sdmmc_csd_t.capacity is a signed int (docs/SD_STORAGE_PLAN.md 1.3).
@@ -206,6 +284,22 @@ bool deviceSdSync(void*)
   return true;
 }
 
+bool deviceSdErase(void*, uint32_t first, uint32_t count)
+{
+  // CMD38 with SDMMC_ERASE_ARG. The card decides how much of this is a physical
+  // erase; docs/SD_STORAGE_PLAN.md 5.9 requires the App to say so instead of
+  // promising a wipe. SDMMC_DISCARD_ARG is not used: it is advisory and would
+  // make "secure erase" a lie.
+  const esp_err_t err =
+      sdmmc_erase_sectors(&s_card, first, count, SDMMC_ERASE_ARG);
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "sdmmc_erase_sectors(%lu, %lu) failed: %s",
+             (unsigned long)first, (unsigned long)count, esp_err_to_name(err));
+    return false;
+  }
+  return true;
+}
+
 #endif  // CONFIG_TOOTHBRIDGE_SD_ENABLE
 
 }  // namespace
@@ -226,13 +320,16 @@ StoragePlatform DeviceStoragePlatform()
   platform.sd.read = &deviceSdRead;
   platform.sd.write = &deviceSdWrite;
   platform.sd.sync = &deviceSdSync;
+  platform.sd.erase = &deviceSdErase;
+  platform.sd.release = &deviceSdRelease;
 #if CONFIG_TOOTHBRIDGE_SD_CD_PIN >= 0
   platform.card_level = &deviceCardLevel;
   platform.card_active_level = kSdCardDetectActiveHigh;
+  platform.card_event = &deviceCardEventWait;
 #else
   // No detect pin: openSd() probes the card and treats "no answer" as no
-  // medium. Hot-plug detection needs the pin and a task, and arrives in
-  // phase 3.
+  // medium. There is no edge to wake on, so mscSpike's storage task polls a
+  // timer instead and hot-plug is limited to the probe at open() time.
   platform.card_level = nullptr;
 #endif
 #endif

@@ -6,6 +6,7 @@
 #include "mscSpike.h"
 #include "handshake_reassembly.h"
 #include "esp_system.h"
+#include "storage/StorageError.h"
 
 #include <atomic>
 #include <cstring>
@@ -32,6 +33,12 @@ static_assert(sizeof(((toothpaste_MousePacket*)nullptr)->frames) /
 // callbacks (reset on connect/disconnect).
 static toothpaste::HandshakeReassembler s_handshake;
 static SemaphoreHandle_t s_handshakeLock = nullptr;
+// sendResponse() is called from the packet task and, since phase 3, from the
+// storage task (volume changes and format results). setValue()/notify() are not
+// safe to interleave: the second task would replace the first packet's bytes
+// before NimBLE sent them. Everything that notifies the response characteristic
+// takes this lock.
+static SemaphoreHandle_t s_responseLock = nullptr;
 
 static uint32_t handshakeNowMs()
 {
@@ -67,6 +74,12 @@ static void unlockHandshake()
 
 void handshakeTransportInit()
 {
+  if (s_responseLock == nullptr) {
+    s_responseLock = xSemaphoreCreateMutex();
+    if (s_responseLock == nullptr) {
+      BLE_LOGE(TAG, "Response mutex allocation failed");
+    }
+  }
   if (s_handshakeLock == nullptr) {
     s_handshakeLock = xSemaphoreCreateMutex();
     if (s_handshakeLock == nullptr) {
@@ -136,14 +149,49 @@ static void put32le(uint8_t* p, uint32_t v)
   p[3] = (uint8_t)((v >> 24) & 0xff);
 }
 
+static void put64le(uint8_t* p, uint64_t v)
+{
+  put32le(p, (uint32_t)(v & 0xffffffffu));
+  put32le(p + 4, (uint32_t)(v >> 32));
+}
+
+// FILE_CAPS v1 carries 32-bit byte counts. Saturating instead of truncating
+// turns "this card is bigger than the field" into the documented UINT32_MAX
+// sentinel rather than a wrapped number the App would believe.
+static uint32_t saturate32(uint64_t value)
+{
+  return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
+}
+
 // Returns false when the packet never reached a subscriber. notify() itself is
 // void; ResponseCharacteristicCallbacks::onStatus() runs synchronously inside
 // it and records the failure in responseNotifyFailed.
+namespace {
+class ResponseLock {
+ public:
+  ResponseLock()
+  {
+    if (s_responseLock != nullptr) {
+      xSemaphoreTake(s_responseLock, portMAX_DELAY);
+    }
+  }
+  ~ResponseLock()
+  {
+    if (s_responseLock != nullptr) {
+      xSemaphoreGive(s_responseLock);
+    }
+  }
+  ResponseLock(const ResponseLock&) = delete;
+  ResponseLock& operator=(const ResponseLock&) = delete;
+};
+}  // namespace
+
 static bool sendResponse(toothpaste_ResponsePacket_ResponseType responseType,
                          const uint8_t* challengeData, size_t challengeDataLen,
                          const uint8_t* fileData, size_t fileDataLen,
                          const uint8_t* handshakeData, size_t handshakeDataLen)
 {
+  ResponseLock response_lock;
   // Worst case if every field were set at once: challengeData (150) +
   // firmwareVersion (50) + fileData (64) + handshakeData (480) plus protobuf
   // framing. 800 keeps headroom and still fits the packet task stack.
@@ -319,22 +367,131 @@ static void sendFileCaps()
     maxChunk = (uint16_t)chunk;
   }
 
-  uint8_t d[22] = {};
-  d[0] = 1; // file protocol version
+  // v1 prefix (22 B) is unchanged for old clients. v2 appends the real 64-bit
+  // values plus the backend and flags; a client that only reads 22 bytes sees
+  // saturated counts, which docs/PROTOCOL.md defines as "at least 4 GiB".
+  uint8_t d[48] = {};
+  d[0] = 2; // file protocol version
   d[1] = (txPhy == BLE_GAP_LE_PHY_2M) ? 2 : (txPhy != 0 ? 1 : 0);
   d[2] = (uint8_t)(mtu & 0xff);
   d[3] = (uint8_t)(mtu >> 8);
   d[4] = (uint8_t)(maxChunk & 0xff);
   d[5] = (uint8_t)(maxChunk >> 8);
-  put32le(d + 6, caps.free_bytes);
-  put32le(d + 10, caps.max_file);
+  put32le(d + 6, saturate32(caps.free_bytes));
+  put32le(d + 10, saturate32(caps.max_file));
   put32le(d + 14, caps.buffer_bytes);
-  put32le(d + 18, caps.total_bytes);
+  put32le(d + 18, saturate32(caps.total_bytes));
+  // v2 extension, offset 22: free u64, max_file u64, total u64, backend u8,
+  // flags u8. 26 bytes, total 48, still below the 64-byte fileData cap.
+  put64le(d + 22, caps.free_bytes);
+  put64le(d + 30, caps.max_file);
+  put64le(d + 38, caps.total_bytes);
+  d[46] = caps.backend;
+  d[47] = caps.flags;
 
-  BLE_LOGI(TAG, "FILE_CAPS mtu=%u phy=%u maxChunk=%u free=%lu maxFile=%lu buffer=%lu",
-           mtu, d[1], maxChunk, (unsigned long)caps.free_bytes,
-           (unsigned long)caps.max_file, (unsigned long)caps.buffer_bytes);
+  BLE_LOGI(TAG, "FILE_CAPS v2 mtu=%u phy=%u maxChunk=%u free=%llu maxFile=%llu "
+           "buffer=%lu backend=%u flags=0x%02x",
+           mtu, d[1], maxChunk, (unsigned long long)caps.free_bytes,
+           (unsigned long long)caps.max_file, (unsigned long)caps.buffer_bytes,
+           (unsigned)caps.backend, (unsigned)caps.flags);
   notifyFileResponse(toothpaste_ResponsePacket_ResponseType_FILE_CAPS, d, sizeof(d));
+}
+
+static uint8_t fileFormatErrorCode(int err)
+{
+  switch (err) {
+    case storage::kStorageOk:
+      return 0;
+    case storage::kStorageErrNotReady:
+      return 1;  // busy, no storage task, or the format permission is off
+    case storage::kStorageErrNoMedium:
+      return 2;
+    case storage::kStorageErrIo:
+      return 3;
+    case storage::kStorageErrCrypto:
+      return 4;
+    case storage::kStorageErrUnsupported:
+      return 5;
+    case storage::kStorageErrNeedsFormat:
+      return 6;
+    case storage::kStorageErrForeign:
+      return 7;
+    case storage::kStorageErrNoVolume:
+      return 8;
+    case storage::kStorageErrInvalid:
+      return 9;
+    case storage::kStorageErrRange:
+      return 10;
+    default:
+      return 0xff;
+  }
+}
+
+// Local copy of the storage error names. The storage component compiles no
+// sources in HID-only builds, so StorageErrorName() is not linkable there, and
+// this response still has to be compiled into the shared packet path.
+static const char* fileFormatErrorMessage(int err)
+{
+  switch (err) {
+    case storage::kStorageOk:
+      return "formatted";
+    case storage::kStorageErrInvalid:
+      return "invalid argument";
+    case storage::kStorageErrNoMedium:
+      return "no medium";
+    case storage::kStorageErrNoVolume:
+      return "no volume";
+    case storage::kStorageErrForeign:
+      return "foreign volume";
+    case storage::kStorageErrNeedsFormat:
+      return "needs format";
+    case storage::kStorageErrIo:
+      return "medium i/o failed";
+    case storage::kStorageErrCrypto:
+      return "crypto failed";
+    case storage::kStorageErrUnsupported:
+      return "unsupported";
+    case storage::kStorageErrNotReady:
+      return "not ready";
+    case storage::kStorageErrRange:
+      return "sector range outside the volume";
+    default:
+      return "unknown storage error";
+  }
+}
+
+// FILE_FORMATTED fileData: status u8 (0 = ok), code u8, len u8, message. The
+// message duplicates the code in words; the App shows it when it has no
+// translation. Called from the storage task, so it must be safe to notify from
+// a task that is not the packet task - NimBLE's notify is.
+static void sendFileFormatted(int err)
+{
+  uint8_t d[64] = {};
+  d[0] = err == storage::kStorageOk ? 0 : 1;
+  d[1] = fileFormatErrorCode(err);
+  const char* msg = fileFormatErrorMessage(err);
+  size_t len = strlen(msg);
+  if (len > sizeof(d) - 3) len = sizeof(d) - 3;
+  d[2] = (uint8_t)len;
+  memcpy(d + 3, msg, len);
+  notifyFileResponse(toothpaste_ResponsePacket_ResponseType_FILE_FORMATTED, d,
+                     3 + len);
+}
+
+// Storage task -> BLE. A card switch can happen with nobody connected; the
+// notify then fails harmlessly and the next FILE_CAPS request re-synchronises.
+static void storageEvent(void*, int event, int error)
+{
+  if (event == kMscSpikeVolumeChanged) {
+    sendFileCaps();
+  } else if (event == kMscSpikeFormatFinished) {
+    sendFileFormatted(error);
+  }
+}
+
+void fileTransferInit()
+{
+  mscSpikeSetEventSink(&storageEvent, nullptr);
 }
 
 // A packet arrived with a cryptoSuite this firmware does not implement.
@@ -630,6 +787,7 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
     case toothpaste_EncryptedData_fileAbortPacket_tag:
     case toothpaste_EncryptedData_fileCapsRequest_tag:
     case toothpaste_EncryptedData_fileClearRequest_tag:
+    case toothpaste_EncryptedData_fileFormatRequest_tag:
       payloadClass = toothpaste::PayloadClass::kFile;
       break;
     case toothpaste_EncryptedData_renamePacket_tag:
@@ -849,6 +1007,28 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
       uint8_t status = mscSpikeClearUploads(err, sizeof(err));
       uint8_t d[1] = {status};
       notifyFileResponse(toothpaste_ResponsePacket_ResponseType_FILE_CLEARED, d, sizeof(d));
+      break;
+    }
+
+    case toothpaste_EncryptedData_fileFormatRequest_tag:
+    {
+      auto& ff = decrypted.packetData.fileFormatRequest;
+      if (!ff.confirm) {
+        // A request without the explicit confirmation is not a user decision.
+        // Refuse it before the storage task ever sees it.
+        BLE_LOGW(TAG, "FILE_FORMAT refused: confirm=false");
+        sendFileFormatted(storage::kStorageErrInvalid);
+        break;
+      }
+      // Queued; FILE_FORMATTED arrives from the storage task when the card and
+      // the USB volume are done. A queue full or a build without the feature
+      // answers immediately so the App does not wait for its long timeout.
+      if (!mscSpikeRequestFormatSd(ff.secureErase)) {
+        BLE_LOGW(TAG, "FILE_FORMAT refused: storage task unavailable or busy");
+        sendFileFormatted(storage::kStorageErrNotReady);
+        break;
+      }
+      BLE_LOGI(TAG, "FILE_FORMAT queued secure=%d", ff.secureErase ? 1 : 0);
       break;
     }
 

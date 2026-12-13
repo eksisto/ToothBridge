@@ -18,11 +18,11 @@
 | `sdkconfig.defaults.4mb_mbedtls_led10` | 4 MB | 软件 | GPIO 10 |
 | `sdkconfig.defaults.4mb_mbedtls_led48` | 4 MB | 软件 | GPIO 48 |
 | `sdkconfig.defaults.4mb_mbedtls_led48_msc` | 4 MB | 软件 | GPIO 48 |
-| `sdkconfig.defaults.16mb_mbedtls_sd` | 16 MB | 软件 | Kconfig 默认值 |
+| `sdkconfig.defaults.16mb_mbedtls_sd` | 16 MB | 软件 | GPIO 2 |
 
 `4mb_mbedtls_led48_msc` 不单独使用。SuperMini 依次叠加三个 defaults 文件：`sdkconfig.defaults`、`4mb_mbedtls_led48`、`4mb_mbedtls_led48_msc`。编译命令见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)。
 
-`16mb_mbedtls_sd` 叠加在 `sdkconfig.defaults` 上，给带 microSD 的 16 MB 板用。它同时启用 MSC、SD 后端、`partitions_16mb_storage.csv`，并填入 TF-123 参考接线的引脚。换板时只改这个文件里的引脚。
+`16mb_mbedtls_sd` 叠加在 `sdkconfig.defaults` 上，给带 microSD 的 16 MB 板用。它同时启用 MSC、SD 后端、`partitions_16mb_storage.csv`，并填入 TF-123 参考接线的引脚与状态 LED 的 GPIO 2。换板时只改这个文件里的引脚。
 
 Release 产物（`ToothBridgeFirmware_*.bin`）与变体文件的对应关系：
 
@@ -89,7 +89,8 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 | `StorageCryptoSelfTest.h/.cpp` | 启动自检 | mbedTLS |
 | `KeyStore.h/.cpp` | 设备主密钥的读取/生成，目前存 NVS 明文 | Preferences（Arduino）、`esp_random` |
 | `StorageManager.h/.cpp` | 打开/关闭卷、扇区读写、格式化、容量、状态。平台相关部分由 `StoragePlatform` 注入 | `esp_log`（主机测试用 stub） |
-| `StorageManagerDevice.h/.cpp` | 设备版平台注入：`storage` 分区、mbedTLS、KeyStore、SDMMC 与卡检测电平 | esp_partition、mbedTLS、esp_driver_sdmmc、esp_driver_gpio |
+| `CardWatcher.h/.cpp` | 卡检测去抖，输入是对齐过极性的电平和单调毫秒时钟 | 无 |
+| `StorageManagerDevice.h/.cpp` | 设备版平台注入：`storage` 分区、mbedTLS、KeyStore、SDMMC、卡检测电平和双边沿中断 | esp_partition、mbedTLS、esp_driver_sdmmc、esp_driver_gpio |
 | `PartitionFlashRegion.h/.cpp` | `FlashRegion` 的 esp_partition 实现 | esp_partition |
 | `CryptoVectors.h` | 由 `tools/storage_vectors.py` 生成的测试向量 | 无 |
 
@@ -105,7 +106,17 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 
 启动顺序不能换：自检 → `mscdisk::bind()` → `open()`（必要时 `format()`）→ `f_mount()`。`format()` 内部同步调用 `f_mkfs`，而 `f_mkfs` 会经 diskio 问 `GET_SECTOR_COUNT`；驱动没注册时 IDF 的 `ff_diskio_*` 会解引用空槽，返回 0 则 `f_mkfs` 直接 `FR_MKFS_ABORTED`。`diskIoctl(GET_SECTOR_COUNT)` 因此直接转发 `StorageManager::volumeSectors()`，不读本地副本。
 
-启用 `TOOTHBRIDGE_SD_ENABLE` 时，`open(kActive)` 先探测 SD 卡：卡检测引脚说有卡（或没配检测引脚）时初始化卡并读卷头。卡可用就用 SD 卷，无卡、卷头无效、卷属于别的设备或卡初始化失败都回退内部卷，卡的结论留在 `StorageStatus::sd_state`。**SD 卷不会被自动格式化：** 卷头有效但 FAT 挂不上时，启动路径改开内部卷并打日志。只有 App 的格式化请求（阶段 3）或台架的 `TOOTHBRIDGE_SD_FORMAT_ON_BOOT` 会重建卡。
+启用 `TOOTHBRIDGE_SD_ENABLE` 时，`open(kActive)` 先探测 SD 卡：卡检测引脚说有卡（或没配检测引脚）时初始化卡并读卷头。卡可用就用 SD 卷，无卡、卷头无效、卷属于别的设备或卡初始化失败都回退内部卷，卡的结论留在 `StorageStatus::sd_state`。**SD 卷不会被自动格式化：** 卷头有效但 FAT 挂不上时，启动路径改开内部卷并打日志。只有 App 的格式化请求或台架的 `TOOTHBRIDGE_SD_FORMAT_ON_BOOT` 会重建卡。
+
+`hidSetup()` 在 `tudsetup()` 之后调用 `mscSpikeStorageInit()`，它只分配一个小队列；`app_main` 的主循环每次调用 `mscSpikeStoragePoll()`。卡事件和格式化请求跑在主任务已有的 16 KiB 内部栈上。单独建一个 6 KiB 的 Storage 任务会和 hwUI 争抢最大内部块，正是 0.15.0 BOOT 键失效那类预算悬崖（见上文「hwUI 任务与内部 RAM 预算」）。BLE、USB 和 hwUI 各有自己的任务，格式化期间照常运行。
+
+- 卡检测 GPIO 配成双边沿中断。ISR 只 give 一个二值信号量，去抖和切换都在主任务里做。
+- 主循环每 10 ms 轮询一次，用 `CardWatcher` 确认电平稳定 150 ms 后才报告插入或拔出。GPIO 双边沿中断仍然配置并记录边沿，主循环是它的消费者；10 ms 的轮询就是最长延迟。
+- 拔出时如果活动卷在 SD 上，轮询先把 `s_ready` 置 false，MSC 回 NOT READY。进行中的传输在下一片看到 `s_card_gone`，以 `FILE_ERROR` 结束。轮询等到 `s_storage_busy` 释放后打开内部卷。
+- 插入时如果卷有效且没有传输，轮询打开 SD 卷并 `tud_disconnect()/tud_connect()` 让主机重新枚举。空白或外来卷留在内部卷，只更新 `FILE_CAPS` 的 flags。
+- 没有检测引脚时轮询仍处理格式化，但不跟踪热插拔。
+
+格式化请求进入同一个轮询。格式化期间 MSC 回 NOT READY，USB 保持枚举，所以安全擦除跑几分钟也不会让 HID 消失。结束前轮询重新挂载卷并 `tud_disconnect()/tud_connect()`，然后发 `FILE_FORMATTED` 和新的 `FILE_CAPS`。安全擦除先写 FORMATTING 头部，再分两段 `sdmmc_erase_sectors(..., SDMMC_ERASE_ARG)`（数据区、头部区），擦完再 `sdmmc_card_init()`。这样擦除中途断电不会留下一个能挂载的半擦除卷。部分卡只标记块，App 文案写明这是尽力擦除。
 
 `mscSpikeInit()` 在开机时对同一组向量跑一遍 mbedTLS 路径。**自检失败是硬门禁：** 密码学路径与向量不一致时，固件不会挂载或格式化任何卷，USB 卷也不会出现——打印 `storage disabled; not mounting or formatting any volume` 后直接返回。日志里的成功行是 `storage crypto self-test: pass`。
 
@@ -123,7 +134,7 @@ tools/test_storage.sh                      # 主机侧交叉验证
 - **`f_mkfs()` 不需要挂载，`f_setlabel()` 需要。** `f_setlabel()` 内部调 `mount_volume()`，第一句是 `if (!FatFs[vol]) return FR_NOT_ENABLED;`，而这个工作区只有 `f_mount()` 会建。格式化钩子里两者相邻，很容易想当然 —— 症状是卷建好了但卷标永远为空，日志里 `f_setlabel failed: 12`。
 - **FAT 卷序列号不能当“卷是否重建”的判据。** FatFS 拿 `get_fattime()` 当卷序列号，板子没有 RTC，每次建卷都得到同一个 UUID。判断是否重建看日志里的 `rebuilding` / `formatted`。
 - **验密文要看 flash 分区，不要看主机可见的块设备。** MSC 读路径逐扇区解密，`/dev/sdX` 拿到的就是明文 FAT，拿它做熵判据必然失败。
-- **格式化很慢。** 4976 扇区建卷实测 23.4 s，写 307 KB 测试文件 7.1 s（≈ 43 KB/s），期间 USB 是断开的。
+- **格式化很慢。** 4976 扇区建卷实测 23.4 s，写 307 KB 测试文件 7.1 s（≈ 43 KB/s）。阶段 2 的写文件路径在写盘期间断开 USB，阶段 3 的格式化不这样做：MSC 只是回 NOT READY，HID 一直可用。
 
 **组件只注册一次。** `components/storage/CMakeLists.txt` 调用一次 `idf_component_register()`，用条件化的 `SRCS` 决定是否编译源码。不要改成先注册再 `return()` 的写法：在同一个 `CMakeLists.txt` 里第二次调用会覆盖第一次记录的 `REQUIRES`，mbedtls 和 esp_partition 的头文件路径会静默消失。依赖走 `REQUIRES`（不是 `PRIV_REQUIRES`），因为 `MbedTlsCrypto.h` 和 `PartitionFlashRegion.h` 的 include 必须传给使用方。
 

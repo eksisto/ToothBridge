@@ -13,15 +13,59 @@
 // File writes happen only while the USB MSC interface is disconnected. The
 // volume is re-enumerated after the write so the host sees a consistent FAT.
 
+// FILE_CAPS v2 backend byte. 0 means no volume, 1 the internal flash
+// partition, 2 the microSD card. The numbers are wire values, not an enum the
+// firmware branches on.
+enum MscSpikeBackend : uint8_t {
+  kMscBackendNone = 0,
+  kMscBackendInternal = 1,
+  kMscBackendSd = 2,
+};
+
+// FILE_CAPS v2 flags. docs/PROTOCOL.md "FILE_CAPS" is the authority.
+enum MscSpikeCapFlags : uint8_t {
+  kMscCapEncrypted = 1u << 0,
+  kMscCapSdPresent = 1u << 1,
+  kMscCapSdNeedsFormat = 1u << 2,
+  kMscCapSdForeign = 1u << 3,
+  kMscCapStreaming = 1u << 4,  // phase 4; clear in this build
+  kMscCapSecureErase = 1u << 5,
+  // Not in docs/SD_STORAGE_PLAN.md 6.5's original table. A card whose header
+  // opened but whose filesystem did not mount has no other wire value, and
+  // "present but the active volume is internal" alone also covers the one
+  // tick between inserting a good card and switching to it.
+  kMscCapSdError = 1u << 6,
+  // This build acts on FileFormatRequest (TOOTHBRIDGE_STORAGE_ALLOW_FORMAT_SD).
+  // Without it the App must not offer a destructive entry point that the
+  // firmware always refuses with "not ready".
+  kMscCapFormatAllowed = 1u << 7,
+};
+
 struct MscSpikeCaps {
   bool ready;             // volume is attached and the buffer exists
-  uint32_t total_bytes;   // active volume size; UINT32_MAX when larger
-  uint32_t free_bytes;    // free space on the active volume; UINT32_MAX when larger
+  uint64_t total_bytes;   // active volume size
+  uint64_t free_bytes;    // free space on the active volume
   uint32_t buffer_bytes;  // PSRAM staging buffer size
-  uint32_t max_file;      // min(buffer, free - margin); UINT32_MAX when larger
+  uint64_t max_file;      // min(buffer, free - margin)
+  uint8_t backend;        // MscSpikeBackend
+  uint8_t flags;          // MscSpikeCapFlags
 };
 
 void mscSpikeInit();
+
+// Prepares card watching and format handling. Called from hidSetup() right after
+// tudsetup(), so the queue exists before a client can send a format request.
+// It allocates only the small queue; the format itself runs later on the main
+// task's existing 16 KiB stack. A separate 6 KiB task is what pushed the hwUI
+// task over the internal-RAM cliff in 0.15.0 (docs/FIRMWARE.md, "hwUI 任务与
+// 内部 RAM 预算"). Returns false when this build has no card slot or storage was
+// not initialized.
+bool mscSpikeStorageInit();
+
+// One non-blocking slice of card/format work, called from the main loop. Card
+// events are debounced across calls (150 ms). A format request can keep this
+// call busy for minutes; that is why it must never run on the BLE packet task.
+void mscSpikeStoragePoll();
 
 bool mscSpikeGetCaps(MscSpikeCaps* caps);
 
@@ -51,6 +95,31 @@ void mscSpikeAbortActive();
 // Delete all files in UPLOADS/ (the spike test files at the root stay).
 // Returns 0 on success, 1 on failure.
 uint8_t mscSpikeClearUploads(char* err, size_t errlen);
+
+// Asynchronous SD format. The request is queued for the main-task poll, which
+// releases the active volume, formats the card, mounts it, re-enumerates USB and
+// then reports kMscSpikeFormatFinished through the event sink, followed by
+// kMscSpikeVolumeChanged. Returns false when this build has no card slot, the
+// format permission is compiled out, or a request is already queued; in that
+// case no event follows and the caller answers immediately.
+bool mscSpikeRequestFormatSd(bool secure_erase);
+
+// Events the storage poll reports to the BLE layer. Plain integers so this
+// header does not pull in a protocol dependency.
+enum MscSpikeEvent : int {
+  // The active backend, its capacity or the card's verdict changed. The App's
+  // cached FILE_CAPS is stale; send a fresh one.
+  kMscSpikeVolumeChanged = 1,
+  // A format request finished. `error` is the storage error code; the BLE layer
+  // answers FILE_FORMATTED with it.
+  kMscSpikeFormatFinished = 2,
+};
+using MscSpikeEventSink = void (*)(void* ctx, int event, int error);
+
+// Installs the receiver for the events above. Called once from BLE setup, after
+// the response characteristic exists. The callbacks run on the main task's
+// storage poll. Null disables reporting.
+void mscSpikeSetEventSink(MscSpikeEventSink sink, void* ctx);
 
 // Log correlation only: the BLE layer passes the client's `s<n>` log id on AUTH
 // so transfer lines carry the same key as the connection lines

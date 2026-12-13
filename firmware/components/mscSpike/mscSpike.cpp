@@ -26,6 +26,7 @@ void mscSpikeSetLogSession(uint64_t id)
 
 #if CONFIG_TOOTHPASTE_MSC_SPIKE
 
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -45,6 +46,7 @@ void mscSpikeSetLogSession(uint64_t id)
 #include "mscSpikeDiskio.h"
 #include "mscSpikeTestFiles.h"
 #include "storage/BlockDevice.h"
+#include "storage/CardWatcher.h"
 #include "storage/StorageCryptoSelfTest.h"
 #include "storage/StorageManager.h"
 #include "storage/StorageManagerDevice.h"
@@ -58,14 +60,6 @@ static const char* TAG = "MSC_SPIKE";
 
 static const uint32_t kBlockSize = storage::kSectorSize;
 
-// FILE_CAPS v1 carries 32-bit byte counts. Saturating instead of truncating
-// turns "this card is bigger than the field" into the documented UINT32_MAX
-// sentinel rather than a wrapped number the App would believe.
-static uint32_t saturate32(uint64_t value)
-{
-  return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
-}
-
 // The volume lives behind StorageManager: it owns the partition, the volume
 // header and the XTS layer. This file only mounts FatFS on the drive the manager
 // exposes and serves the MSC callbacks from it.
@@ -75,7 +69,14 @@ static uint32_t saturate32(uint64_t value)
 // mounts the volume.
 static storage::StorageManager* s_storage = nullptr;
 static FATFS s_fs;
-static bool s_ready = false;
+// Read by the USB MSC callbacks on the TinyUSB task and written by the packet
+// and storage tasks. Atomic because the two cores really do run these at the
+// same time, and a switch sets it false before it touches the volume.
+static std::atomic<bool> s_ready{false};
+// Capacity of the mounted volume, published for the MSC callbacks. They run on
+// the TinyUSB task and must not take the manager lock: a format holds it for its
+// whole run, and blocking there would stall HID too. 0 means "no volume".
+static std::atomic<uint32_t> s_capacity_blocks{0};
 static uint8_t s_bounce[8192];
 
 // File staging: whole file lives in PSRAM until EndTransfer(), then the USB
@@ -94,6 +95,45 @@ static mbedtls_sha256_context s_sha;
 
 static FIL s_upload_fil;
 static bool s_fat_mounted = false;
+
+// One storage operation at a time: a file transfer (which owns the volume from
+// BEGIN to END), a format, a clear, or a card switch. The storage task and the
+// packet task race for it, so the flag is atomic and the winner keeps it.
+static std::atomic<bool> s_storage_busy{false};
+// Set while the card in use has been pulled out. Chunk writes check it before
+// touching the buffer, so an in-flight transfer ends with FILE_ERROR instead of
+// waiting for the driver to time out on every remaining chunk.
+static std::atomic<bool> s_card_gone{false};
+
+// Card events and format requests are serialized by one task. Formatting can
+// take minutes with secure erase and must not run on the packet task.
+struct FormatRequest {
+  bool secure_erase;
+};
+static QueueHandle_t s_format_queue = nullptr;
+// Owned by mscSpikeStorageInit() on the main task. The watcher needs a stable
+// address across polls, so it lives in a function-local static.
+static storage::CardWatcher* s_card_watcher = nullptr;
+static bool s_watch_cards = false;
+static std::atomic<bool> s_switch_pending{false};
+// True from the moment the storage task picks up a format until it finishes.
+// A second request while the first is still erasing would format the card twice
+// (and the App can already be back at its UI after a timeout).
+static std::atomic<bool> s_format_active{false};
+
+static MscSpikeEventSink s_event_sink = nullptr;
+static void* s_event_sink_ctx = nullptr;
+
+static bool acquireStorageOp()
+{
+  bool expected = false;
+  return s_storage_busy.compare_exchange_strong(expected, true);
+}
+
+static void releaseStorageOp()
+{
+  s_storage_busy.store(false, std::memory_order_release);
+}
 
 // StorageManager::format() calls this between writing the FORMATTING header and
 // clearing it. f_mkfs writes through the diskio driver, which is already
@@ -119,12 +159,16 @@ static bool mscSpikeMkfs(void* ctx, storage::StorageManager* manager)
   opt.n_root = 512;
   opt.au_size = sd ? 0 : kBlockSize;
 
+  // The manager owns the drive letter; using mscdisk::drive() here would bind
+  // the hook to the primary FatFS slot and break a format that runs on any
+  // other one.
+  const char* drive = manager != nullptr ? manager->drive() : mscdisk::drive();
   void* work = heap_caps_malloc(8192, MALLOC_CAP_8BIT);
   if (work == nullptr) {
     MSC_LOGE(TAG, "no memory for mkfs work buffer");
     return false;
   }
-  FRESULT fr = f_mkfs(mscdisk::drive(), &opt, work, 8192);
+  FRESULT fr = f_mkfs(drive, &opt, work, 8192);
   free(work);
   if (fr != FR_OK) {
     MSC_LOGE(TAG, "f_mkfs failed: %d", (int)fr);
@@ -140,20 +184,20 @@ static bool mscSpikeMkfs(void* ctx, storage::StorageManager* manager)
   // for the drive yet - which is the case inside format(), before the caller's
   // f_mount(). So mount, label, unmount here: the caller still mounts from a
   // clean state, and s_fat_mounted stays false.
-  const FRESULT mr = f_mount(&s_fs, mscdisk::drive(), 1);
+  const FRESULT mr = f_mount(&s_fs, drive, 1);
   if (mr != FR_OK) {
     MSC_LOGW(TAG, "cannot mount the new volume to label it: %d", (int)mr);
   } else {
     char label[16];
-    snprintf(label, sizeof(label), "%sTOOTHBRIDGE", mscdisk::drive());
+    snprintf(label, sizeof(label), "%sTOOTHBRIDGE", drive);
     const FRESULT lr = f_setlabel(label);
     if (lr != FR_OK) {
       MSC_LOGW(TAG, "f_setlabel failed: %d", (int)lr);
     }
-    f_mount(nullptr, mscdisk::drive(), 0);
+    f_mount(nullptr, drive, 0);
   }
 
-  MSC_LOGI(TAG, "formatted %s as FAT", mscdisk::drive());
+  MSC_LOGI(TAG, "formatted %s as FAT", drive);
   return true;
 }
 
@@ -365,7 +409,12 @@ static bool bringUpInternal()
 static bool bringUpVolume()
 {
 #if CONFIG_TOOTHBRIDGE_SD_FORMAT_ON_BOOT
-  if (formatSdForBench()) {
+  // Only once, at boot. bringUpVolume() also runs for every card switch now, and
+  // a bench build that re-formatted a just-inserted card would destroy whatever
+  // the previous format wrote.
+  static bool bench_format_attempted = false;
+  if (!bench_format_attempted && formatSdForBench()) {
+    bench_format_attempted = true;
     // format() leaves the fresh volume open. Mount it directly instead of
     // re-initializing the card: a second sdmmc_card_init right after f_mkfs
     // can fail while the card is still finishing its internal programming.
@@ -376,6 +425,7 @@ static bool bringUpVolume()
     }
     MSC_LOGE(TAG, "mount of the formatted SD volume failed: %d", (int)fr);
   }
+  bench_format_attempted = true;
 #endif
 
   const int err = s_storage->open(storage::StorageTarget::kActive);
@@ -430,7 +480,10 @@ static void detachUsbForWrite()
 static void attachUsbAfterWrite()
 {
   tud_connect();
-  s_ready = true;
+  // A card that was pulled while the write was running is not a usable volume,
+  // even though TinyUSB is connected again. The storage task switches to the
+  // internal volume as soon as the operation releases it.
+  s_ready = !s_card_gone;
 }
 
 static bool isReservedBase(const char* name)
@@ -597,6 +650,294 @@ done:
   return ok;
 }
 
+// -------------------------------------------------- volume lifecycle ------
+
+static uint32_t cardNowMs()
+{
+  return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+static void emitStorageEvent(int event, int error)
+{
+  if (s_event_sink != nullptr) {
+    s_event_sink(s_event_sink_ctx, event, error);
+  }
+}
+
+// A card whose header authenticated but whose filesystem did not mount ends up
+// with the internal volume active and sd_state still kReady, because the probe
+// succeeded. Nothing else produces that combination: no card, a blank card, a
+// foreign card and a card that did not answer all leave a different verdict.
+// Record it as an error so the App offers a format instead of "SD ready".
+static void normalizeCardVerdict()
+{
+  if (s_storage == nullptr) return;
+  const storage::StorageStatus st = s_storage->status();
+  if (st.backend == storage::StorageBackend::kInternal && st.sd_present &&
+      st.sd_state == storage::StorageState::kReady) {
+    MSC_LOGW(TAG, "SD header opened but its filesystem did not mount");
+    s_storage->noteSdState(storage::StorageState::kError);
+  }
+}
+
+// Creates the entries every usable volume carries. Called with the volume
+// mounted, both at boot and after a switch or a format. The compatibility files
+// belong to the internal cache; a card only gets UPLOADS/.
+static void prepareVolumeContents()
+{
+  if (s_storage == nullptr) return;
+
+  if (s_storage->backend() == storage::StorageBackend::kInternal) {
+    FILINFO info;
+    if (f_stat(mscdisk::Path("README.TXT"), &info) != FR_OK) {
+      mscfiles::createTestFiles();
+    }
+  }
+  if (!ensureUploads(nullptr, 0)) {
+    MSC_LOGW(TAG, "UPLOADS directory unavailable; file transfers will fail");
+  }
+  updateFreeBytes();
+}
+
+// Re-opens and mounts whichever volume the card socket and the card's header
+// allow. The caller holds the storage operation. Returns true when a volume is
+// mounted and s_ready has been raised.
+static bool switchVolumeNow()
+{
+  if (s_storage == nullptr) return true;
+  if (!acquireStorageOp()) return false;
+
+  const storage::StorageBackend before = s_storage->backend();
+  const uint32_t sectors_before = s_storage->volumeSectors();
+
+  // Stop serving the old volume before a single byte of it is detached. The MSC
+  // callbacks answer NOT READY from here until the new one is mounted.
+  s_ready = false;
+  if (s_fat_mounted) {
+    f_mount(nullptr, mscdisk::drive(), 0);
+    s_fat_mounted = false;
+  }
+  s_storage->close();
+
+  if (!bringUpVolume()) {
+    MSC_LOGE(TAG, "no volume after a card event; MSC stays not ready");
+    s_ready = false;
+    s_capacity_blocks = 0;
+    releaseStorageOp();
+    emitStorageEvent(kMscSpikeVolumeChanged, 0);
+    return true;
+  }
+
+  normalizeCardVerdict();
+  prepareVolumeContents();
+
+  const storage::StorageBackend after = s_storage->backend();
+  const uint32_t sectors_after = s_storage->volumeSectors();
+  // Release FatFS before the host can read again. The flush inside is what
+  // makes a freshly created UPLOADS/ visible to the first MSC read.
+  unmountFatAfterWrite();
+
+  // The host keeps the old capacity and partition table until it re-enumerates.
+  // A switch between media changes both; a fallback that kept the internal
+  // volume does not, so it avoids a pointless USB disconnect.
+  if (before != after || sectors_before != sectors_after) {
+    tud_disconnect();
+    vTaskDelay(pdMS_TO_TICKS(500));
+  }
+  // Publish the new geometry before connecting: the host may read the capacity
+  // immediately after enumeration, and it must not see the previous volume's
+  // numbers.
+  s_ready = true;
+  s_capacity_blocks = s_storage->volumeSectors();
+  if (before != after || sectors_before != sectors_after) {
+    tud_connect();
+  }
+  s_card_gone = false;
+  releaseStorageOp();
+  MSC_LOGI(TAG, "active volume is now %s (%s), %lu sectors",
+           backendName(after), storageStateName(s_storage->state()),
+           (unsigned long)sectors_after);
+  emitStorageEvent(kMscSpikeVolumeChanged, 0);
+  return true;
+}
+
+// Runs on the storage task. The active volume is released so f_mkfs can use the
+// one diskio drive; USB stays enumerated, because a secure erase can run for
+// minutes and HID must keep working. MSC reports NOT READY meanwhile, and the
+// host is forced to re-enumerate at the end because the capacity changed.
+//
+// Reports nothing itself: the caller publishes the result, because
+// mscSpikeGetCaps() answers "not ready" while s_format_active is set and the
+// FILE_CAPS that follows a format must carry the new geometry. Returns the
+// storage error and sets *volume_changed when the active volume or its geometry
+// may have changed (so the App owes itself a fresh FILE_CAPS).
+static int handleFormatRequest(const FormatRequest& req, bool* volume_changed)
+{
+  const int64_t started = esp_timer_get_time();
+  *volume_changed = false;
+
+  if (s_storage == nullptr) {
+    return storage::kStorageErrNotReady;
+  }
+  if (!acquireStorageOp()) {
+    return storage::kStorageErrNotReady;
+  }
+
+  s_ready = false;
+  int err = s_storage->format(storage::StorageTarget::kSd,
+                              /*confirmed=*/true, &mscSpikeMkfs, nullptr,
+                              req.secure_erase);
+  if ((err == storage::kStorageErrNoMedium ||
+       err == storage::kStorageErrUnsupported) &&
+      s_storage->state() == storage::StorageState::kReady) {
+    // A request refused before anything was released (no slot, empty socket,
+    // no erase hook) leaves the open volume serving. A card that was present at
+    // the pin but did not answer also reports kStorageErrNoMedium, but by then
+    // format() has already released the volume - that case must fall through to
+    // the recovery below.
+    s_ready = true;
+    releaseStorageOp();
+    MSC_LOGW(TAG, "SD format refused: %s", storage::StorageErrorName(err));
+    return err;
+  }
+
+  bool have_volume = false;
+  bool sd_mount_failed = false;
+  if (err == storage::kStorageOk) {
+    // format() leaves the new volume open. Mount it from here instead of
+    // re-initializing the card: the phase-2 bench note applies, a second
+    // sdmmc_card_init() right after f_mkfs can fail while the card finishes its
+    // internal programming.
+    const FRESULT fr = mountActive();
+    if (fr == FR_OK) {
+      s_fat_mounted = true;
+      prepareVolumeContents();
+      unmountFatAfterWrite();
+      have_volume = true;
+    } else {
+      MSC_LOGE(TAG, "formatted card did not mount: %d", (int)fr);
+      sd_mount_failed = true;
+      err = storage::kStorageErrIo;
+    }
+  }
+
+  if (!have_volume) {
+    // A format that failed halfway must not leave the device without a volume.
+    // Fall back to the internal cache; the card's verdict stays visible.
+    if (s_fat_mounted) unmountFatAfterWrite();
+    s_storage->close();
+    if (!bringUpVolume()) {
+      s_ready = false;
+    } else {
+      normalizeCardVerdict();
+      prepareVolumeContents();
+      unmountFatAfterWrite();
+      have_volume = true;
+      if (sd_mount_failed) {
+        // bringUpVolume() probed the card again and reported kReady because its
+        // header authenticated; the filesystem is what failed, so say that.
+        s_storage->noteSdState(storage::StorageState::kError);
+      }
+    }
+  }
+
+  // Even a failed format can have changed the active medium. Re-enumerate so a
+  // host never keeps a capacity or partition table that does not exist. Publish
+  // the geometry before connecting so the first capacity query after
+  // enumeration is the new one.
+  tud_disconnect();
+  vTaskDelay(pdMS_TO_TICKS(500));
+  s_ready = have_volume;
+  s_capacity_blocks = have_volume ? s_storage->volumeSectors() : 0;
+  tud_connect();
+  s_card_gone = false;
+  releaseStorageOp();
+
+  MSC_LOGI(TAG, "format request finished: %s in %lld ms",
+           storage::StorageErrorName(err),
+           (esp_timer_get_time() - started) / 1000);
+  *volume_changed = true;
+  return err;
+}
+
+void mscSpikeStoragePoll()
+{
+  if (s_storage == nullptr) return;
+
+  FormatRequest req;
+  if (s_format_queue != nullptr &&
+      xQueueReceive(s_format_queue, &req, 0) == pdTRUE) {
+    bool volume_changed = false;
+    const int err = handleFormatRequest(req, &volume_changed);
+    // Cleared before the reports below: mscSpikeGetCaps() answers "not ready"
+    // while the flag is set, and the FILE_CAPS that follows a format must carry
+    // the new geometry, not a zeroed snapshot.
+    s_format_active = false;
+    // The socket may have changed while the format held the task.
+    if (s_card_watcher != nullptr) {
+      s_card_watcher->reset(s_storage->cardPresent());
+    }
+    // Result first, then the new geometry: the App needs FILE_FORMATTED before
+    // it can make sense of the FILE_CAPS that follows.
+    emitStorageEvent(kMscSpikeFormatFinished, err);
+    if (volume_changed) {
+      emitStorageEvent(kMscSpikeVolumeChanged, 0);
+    }
+    return;
+  }
+
+  if (s_switch_pending.exchange(false)) {
+    if (!switchVolumeNow()) {
+      // A transfer or a write still owns the volume. Keep the request and try
+      // again on the next poll; the in-flight operation will finish or fail.
+      s_switch_pending.store(true);
+    }
+  }
+
+  if (!s_watch_cards || s_card_watcher == nullptr) return;
+
+  // Drain an interrupt edge, then sample. The main loop runs every 10 ms, which
+  // is the real latency bound; draining keeps the binary semaphore from staying
+  // full and lets a future blocking caller use it.
+  s_storage->waitForCardEvent(0);
+  const bool present = s_storage->cardPresent();
+  switch (s_card_watcher->update(present, cardNowMs())) {
+    case storage::CardEvent::kRemoved:
+      s_storage->noteCardPresence(false);
+      MSC_LOGW(TAG, "SD card removed");
+      if (s_storage->backend() == storage::StorageBackend::kSd) {
+        // The active medium is gone, so stop serving it immediately. The
+        // switch waits for an in-flight transfer to unwind; chunk writes see
+        // s_card_gone and fail with FILE_ERROR.
+        s_card_gone = true;
+        s_ready = false;
+        s_switch_pending.store(true);
+      } else {
+        // The internal volume is unaffected; only the card verdict changed.
+        // Clearing s_card_gone matters here: a blank card can be pulled while
+        // the internal volume is active, and the flag must not then block
+        // every later transfer.
+        s_card_gone = false;
+        emitStorageEvent(kMscSpikeVolumeChanged, 0);
+      }
+      break;
+
+    case storage::CardEvent::kInserted:
+      s_storage->noteCardPresence(true);
+      s_card_gone = false;
+      MSC_LOGI(TAG, "SD card inserted");
+      if (s_storage->backend() != storage::StorageBackend::kSd) {
+        s_switch_pending.store(true);
+      } else {
+        emitStorageEvent(kMscSpikeVolumeChanged, 0);
+      }
+      break;
+
+    case storage::CardEvent::kNone:
+      break;
+  }
+}
+
 // ------------------------------------------------------------- public ------
 
 void mscSpikeInit()
@@ -664,6 +1005,7 @@ void mscSpikeInit()
     s_ready = false;
     return;
   }
+  normalizeCardVerdict();
 
   uint32_t volume_sectors = s_storage->volumeSectors();
   const storage::StorageStatus status = s_storage->status();
@@ -677,19 +1019,7 @@ void mscSpikeInit()
     MSC_LOGW(TAG, "SD card verdict: %s", storageStateName(status.sd_state));
   }
 
-  if (status.backend == storage::StorageBackend::kInternal) {
-    // The compatibility files are small and belong to the device cache. A card
-    // is the user's medium: only UPLOADS/ is created on it.
-    FILINFO info;
-    if (f_stat(mscdisk::Path("README.TXT"), &info) != FR_OK) {
-      mscfiles::createTestFiles();
-    }
-  }
-
-  if (!ensureUploads(nullptr, 0)) {
-    MSC_LOGW(TAG, "UPLOADS directory unavailable; file transfers will fail");
-  }
-  updateFreeBytes();
+  prepareVolumeContents();
   MSC_LOGI(TAG, "free bytes after init: %llu",
            (unsigned long long)s_free_bytes);
 
@@ -700,10 +1030,71 @@ void mscSpikeInit()
   // next mountFatForWrite() would return success with no filesystem mounted.
   unmountFatAfterWrite();
 
+  s_capacity_blocks = s_storage->volumeSectors();
   s_ready = true;
   MSC_LOGI(TAG, "MSC ready: %lu blocks x %lu bytes (read-only), staging=%u",
            (unsigned long)volume_sectors, (unsigned long)kBlockSize,
            (unsigned)s_file_buf_size);
+}
+
+bool mscSpikeStorageInit()
+{
+#if CONFIG_TOOTHBRIDGE_SD_ENABLE
+  if (s_storage == nullptr) {
+    return false;
+  }
+  if (s_card_watcher != nullptr) {
+    return true;
+  }
+
+  // The queue is the only heap allocation this path needs. One slot: a second
+  // request while one is queued is a duplicate, not work to schedule.
+  s_format_queue = xQueueCreate(1, sizeof(FormatRequest));
+  if (s_format_queue == nullptr) {
+    MSC_LOGE(TAG, "format queue allocation failed; card watching continues");
+  }
+
+  static storage::CardWatcher watcher(s_storage->status().sd_present, 150);
+  s_card_watcher = &watcher;
+  s_watch_cards = s_storage->hasCardDetect();
+
+  MSC_LOGI(TAG, "storage polling started (card detect %s)",
+           s_watch_cards ? "wired" : "absent; boot-time probe only");
+  return true;
+#else
+  return false;
+#endif
+}
+
+bool mscSpikeRequestFormatSd(bool secure_erase)
+{
+#if CONFIG_TOOTHBRIDGE_SD_ENABLE && CONFIG_TOOTHBRIDGE_STORAGE_ALLOW_FORMAT_SD
+  if (s_format_queue == nullptr) {
+    return false;
+  }
+  // The flag covers the whole request, from queueing to the end of the report.
+  // Without the compare-exchange two near-simultaneous requests could both see
+  // false, queue (one is dropped by the depth-1 queue) and format twice.
+  bool expected = false;
+  if (!s_format_active.compare_exchange_strong(expected, true)) {
+    return false;
+  }
+  const FormatRequest req{secure_erase};
+  if (xQueueSend(s_format_queue, &req, 0) != pdTRUE) {
+    s_format_active = false;
+    return false;
+  }
+  return true;
+#else
+  (void)secure_erase;
+  return false;
+#endif
+}
+
+void mscSpikeSetEventSink(MscSpikeEventSink sink, void* ctx)
+{
+  s_event_sink = sink;
+  s_event_sink_ctx = ctx;
 }
 
 // ------------------------------------------------------- file transfer ------
@@ -711,9 +1102,26 @@ void mscSpikeInit()
 bool mscSpikeGetCaps(MscSpikeCaps* caps)
 {
   if (caps == nullptr) return false;
+  *caps = MscSpikeCaps{};
+  if (!s_ready || s_storage == nullptr || s_format_active.load()) {
+    // During a switch or a format the manager lock is held for a long time.
+    // Answer "not ready" from the flags we already have instead of blocking
+    // this (packet) task, which would hold up every other BLE message.
+    return false;
+  }
+
+  // tryStatus() rather than status(): a switch or a format that started after
+  // the flag check above still owns the manager lock, and this task must not
+  // wait for it. A failed snapshot means "not ready now"; the operation that
+  // holds the lock publishes a fresh FILE_CAPS when it finishes.
+  storage::StorageStatus st;
+  if (!s_storage->tryStatus(&st)) {
+    return false;
+  }
 
   const bool buffer_ok = (s_file_buf != nullptr && s_file_buf_size > 0);
-  caps->ready = s_ready && buffer_ok && s_storage != nullptr;
+  const bool mounted = st.state == storage::StorageState::kReady;
+  caps->ready = buffer_ok && mounted;
 
   // Volume geometry and free space come from the manager, which owns both. The
   // 8 KB header area is not addressable by the host or by FatFS, so reporting
@@ -721,21 +1129,44 @@ bool mscSpikeGetCaps(MscSpikeCaps* caps)
   // volume would expose. max_file is the manager's answer too: it already holds
   // back the FatFS metadata margin, and a second copy of that formula here is
   // how the host and the App start disagreeing.
-  const storage::StorageStatus st =
-      s_storage != nullptr ? s_storage->status() : storage::StorageStatus{};
-  // FILE_CAPS v1 has 32-bit fields. Saturation tells a new App "look at the
-  // extension" instead of wrapping a 64 GB card to a few hundred MB (the v2
-  // extension lands in phase 3). The App renders UINT32_MAX as ">= 4 GiB";
-  // see docs/PROTOCOL.md "FILE_CAPS".
-  caps->total_bytes = saturate32(st.total_bytes);
-  caps->free_bytes = saturate32(st.free_bytes);
+  caps->total_bytes = st.total_bytes;
+  caps->free_bytes = st.free_bytes;
   caps->buffer_bytes = static_cast<uint32_t>(s_file_buf_size);
 
   // The staging buffer is a second ceiling the manager knows nothing about.
   const uint64_t by_volume = st.max_file;
-  caps->max_file = saturate32(by_volume < (uint64_t)s_file_buf_size
-                                  ? by_volume
-                                  : (uint64_t)s_file_buf_size);
+  caps->max_file = by_volume < (uint64_t)s_file_buf_size ? by_volume
+                                                         : (uint64_t)s_file_buf_size;
+
+  switch (st.backend) {
+    case storage::StorageBackend::kInternal:
+      caps->backend = kMscBackendInternal;
+      break;
+    case storage::StorageBackend::kSd:
+      caps->backend = kMscBackendSd;
+      break;
+    case storage::StorageBackend::kNone:
+      caps->backend = kMscBackendNone;
+      break;
+  }
+
+  caps->flags = 0;
+  if (st.encrypted) caps->flags |= kMscCapEncrypted;
+  if (st.sd_present) caps->flags |= kMscCapSdPresent;
+  if (st.sd_state == storage::StorageState::kNeedsFormat) {
+    caps->flags |= kMscCapSdNeedsFormat;
+  } else if (st.sd_state == storage::StorageState::kForeign) {
+    caps->flags |= kMscCapSdForeign;
+  }
+  if (st.sd_state == storage::StorageState::kError) {
+    caps->flags |= kMscCapSdError;
+  }
+  if (st.supports_secure_erase) {
+    caps->flags |= kMscCapSecureErase;
+  }
+#if CONFIG_TOOTHBRIDGE_SD_ENABLE && CONFIG_TOOTHBRIDGE_STORAGE_ALLOW_FORMAT_SD
+  caps->flags |= kMscCapFormatAllowed;
+#endif
   return caps->ready;
 }
 
@@ -750,20 +1181,41 @@ bool mscSpikeBeginTransfer(uint32_t id, const char* name, uint32_t size,
     setErr(err, errlen, "transfer already active");
     return false;
   }
+  // The volume is owned from BEGIN to END/ABORT. A card switch or a format must
+  // not slip in between two chunks, so the transfer holds the same operation
+  // flag as the storage task.
+  if (!acquireStorageOp()) {
+    setErr(err, errlen, "storage busy");
+    return false;
+  }
+  if (s_card_gone) {
+    releaseStorageOp();
+    setErr(err, errlen, "storage medium removed");
+    return false;
+  }
   if (size == 0 || size > s_file_buf_size) {
+    releaseStorageOp();
     setErr(err, errlen, "file too large for PSRAM buffer");
     return false;
   }
   if (sha256 == nullptr) {
+    releaseStorageOp();
     setErr(err, errlen, "missing sha256");
+    return false;
+  }
+  if (s_storage == nullptr || s_storage->state() != storage::StorageState::kReady) {
+    releaseStorageOp();
+    setErr(err, errlen, "storage not ready");
     return false;
   }
   // max_file already carries the FatFS metadata margin and the volume ceiling.
   if (s_storage->status().max_file < size) {
+    releaseStorageOp();
     setErr(err, errlen, "not enough flash space");
     return false;
   }
   if (!sanitizeName(name, s_xfer_name, sizeof(s_xfer_name))) {
+    releaseStorageOp();
     setErr(err, errlen, "invalid file name");
     return false;
   }
@@ -788,6 +1240,15 @@ bool mscSpikeWriteChunk(uint32_t id, uint32_t offset, const uint8_t* data,
     setErr(err, errlen, "no matching transfer");
     return false;
   }
+  if (s_card_gone) {
+    // The transfer cannot land. Drop it here rather than letting every
+    // remaining chunk fill PSRAM for a store that must fail.
+    setErr(err, errlen, "storage medium removed");
+    mbedtls_sha256_free(&s_sha);
+    resetTransfer();
+    releaseStorageOp();
+    return false;
+  }
   if (offset != s_xfer_received) {
     setErr(err, errlen, "offset mismatch");
     return false;
@@ -810,10 +1271,18 @@ bool mscSpikeEndTransfer(uint32_t id, char* err, size_t errlen)
     setErr(err, errlen, "no matching transfer");
     return false;
   }
+  if (s_card_gone) {
+    setErr(err, errlen, "storage medium removed");
+    mbedtls_sha256_free(&s_sha);
+    resetTransfer();
+    releaseStorageOp();
+    return false;
+  }
   if (s_xfer_received != s_xfer_size) {
     setErr(err, errlen, "incomplete file");
     mbedtls_sha256_free(&s_sha);
     resetTransfer();
+    releaseStorageOp();
     return false;
   }
 
@@ -824,6 +1293,7 @@ bool mscSpikeEndTransfer(uint32_t id, char* err, size_t errlen)
   if (memcmp(digest, s_xfer_sha, sizeof(digest)) != 0) {
     setErr(err, errlen, "sha256 mismatch");
     resetTransfer();
+    releaseStorageOp();
     return false;
   }
 
@@ -833,6 +1303,7 @@ bool mscSpikeEndTransfer(uint32_t id, char* err, size_t errlen)
   resetTransfer();
 
   bool ok = storeFile(name, s_file_buf, size, err, errlen);
+  releaseStorageOp();
   MSC_LOGI(TAG, "end transfer id=%lu stored=%d", (unsigned long)id, ok ? 1 : 0);
   return ok;
 }
@@ -842,6 +1313,7 @@ bool mscSpikeAbortTransfer(uint32_t id)
   if (!s_xfer_active || id != s_xfer_id) return false;
   mbedtls_sha256_free(&s_sha);
   resetTransfer();
+  releaseStorageOp();
   MSC_LOGW(TAG, "transfer id=%lu aborted", (unsigned long)id);
   return true;
 }
@@ -856,10 +1328,21 @@ void mscSpikeAbortActive()
   if (!s_xfer_active) return;
   MSC_LOGW(TAG, "transfer id=%lu aborted on disconnect", (unsigned long)s_xfer_id);
   resetTransfer();
+  releaseStorageOp();
 }
 
 uint8_t mscSpikeClearUploads(char* err, size_t errlen)
 {
+  if (!acquireStorageOp()) {
+    setErr(err, errlen, "storage busy");
+    return 1;
+  }
+  if (s_card_gone) {
+    setErr(err, errlen, "storage medium removed");
+    releaseStorageOp();
+    return 1;
+  }
+
   detachUsbForWrite();
 
   bool ok = false;
@@ -920,6 +1403,7 @@ uint8_t mscSpikeClearUploads(char* err, size_t errlen)
     unmountFatAfterWrite();
   }
   attachUsbAfterWrite();
+  releaseStorageOp();
   return ok ? 0 : 1;
 }
 
@@ -965,10 +1449,9 @@ bool tud_msc_test_unit_ready_cb(uint8_t lun)
 void tud_msc_capacity_cb(uint8_t lun, uint32_t* block_count, uint16_t* block_size)
 {
   (void)lun;
-  // The manager owns the geometry. It reports 0 unless the volume is ready, so a
-  // host that asks during a rebuild sees an empty medium instead of a capacity
-  // with unreadable sectors behind it.
-  *block_count = s_storage != nullptr ? s_storage->volumeSectors() : 0;
+  // s_capacity_blocks is published by the tasks that mount a volume, so this
+  // callback never waits on the manager lock. It is 0 unless a volume is ready.
+  *block_count = s_capacity_blocks.load();
   *block_size = (uint16_t)kBlockSize;
 }
 
@@ -995,9 +1478,13 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void* buff
     return -1;
   }
 
+  const uint32_t volume_blocks = s_capacity_blocks.load();
+  if (volume_blocks == 0) {
+    tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x3A, 0x00);
+    return -1;
+  }
   const uint64_t start = (uint64_t)lba * kBlockSize + offset;
-  const uint64_t volume_bytes =
-      (uint64_t)s_storage->volumeSectors() * kBlockSize;
+  const uint64_t volume_bytes = (uint64_t)volume_blocks * kBlockSize;
   if (start + bufsize > volume_bytes) {
     tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00); // LBA out of range
     return -1;
@@ -1007,7 +1494,10 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void* buff
   // into it. Reads of an aligned range are what the host issues for the block
   // layer.
   if (offset == 0 && (bufsize % kBlockSize) == 0) {
-    const int err = s_storage->readSectors(lba, buffer, bufsize / kBlockSize);
+    // tryReadSectors(): a format holds the manager lock for its whole run. A
+    // blocking read here would stall the TinyUSB task (and HID) for minutes; the
+    // host retries a NOT READY read.
+    const int err = s_storage->tryReadSectors(lba, buffer, bufsize / kBlockSize);
     if (err != storage::kStorageOk) {
       setReadSense(lun, err);
       return -1;
@@ -1025,7 +1515,7 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void* buff
     tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00);
     return -1;
   }
-  const int err = s_storage->readSectors(first, s_bounce, last - first + 1);
+  const int err = s_storage->tryReadSectors(first, s_bounce, last - first + 1);
   if (err != storage::kStorageOk) {
     setReadSense(lun, err);
     return -1;
@@ -1111,6 +1601,14 @@ static void setStubErr(char* err, size_t errlen, const char* msg)
 }
 
 void mscSpikeInit() {}
+
+bool mscSpikeStorageInit() { return false; }
+
+void mscSpikeStoragePoll() {}
+
+bool mscSpikeRequestFormatSd(bool) { return false; }
+
+void mscSpikeSetEventSink(MscSpikeEventSink, void*) {}
 
 bool mscSpikeGetCaps(MscSpikeCaps* caps)
 {

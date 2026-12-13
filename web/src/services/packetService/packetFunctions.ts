@@ -239,7 +239,8 @@ function createFileEncryptedData(
         | "fileEndPacket"
         | "fileAbortPacket"
         | "fileCapsRequest"
-        | "fileClearRequest" }>
+        | "fileClearRequest"
+        | "fileFormatRequest" }>
 ): EncryptedData {
     return create(ToothPacketPB.EncryptedDataSchema, {
         packetType: ToothPacketPB.EncryptedData_PacketType.FILE_TRANSFER,
@@ -306,6 +307,22 @@ export function createFileClearRequest(): EncryptedData {
     return createFileEncryptedData({
         case: "fileClearRequest",
         value: create(ToothPacketPB.FileClearRequestSchema, {}),
+    });
+}
+
+/**
+ * Format the device's SD card. `confirm` is the user's second confirmation and
+ * must be true; the firmware refuses the request without it. `secureErase`
+ * asks the card to erase all blocks first, which can take minutes and is not a
+ * guarantee on every card.
+ */
+export function createFileFormatRequest(secureErase: boolean): EncryptedData {
+    return createFileEncryptedData({
+        case: "fileFormatRequest",
+        value: create(ToothPacketPB.FileFormatRequestSchema, {
+            confirm: true,
+            secureErase,
+        }),
     });
 }
 

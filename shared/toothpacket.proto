@@ -68,6 +68,7 @@ message EncryptedData{
         FileAbortPacket fileAbortPacket = 12;
         FileCapsRequest fileCapsRequest = 13;
         FileClearRequest fileClearRequest = 14;
+        FileFormatRequest fileFormatRequest = 15;
     }
 
 }
@@ -96,6 +97,10 @@ message ResponsePacket{
         // to fit leaves the transmitter waiting for a signature that was
         // never sent. Transmitter answers by telling the user, not by retrying.
         HANDSHAKE_MTU_TOO_SMALL = 13;
+        // SD format finished (fileData: status, code, message). Number 14, not
+        // 13: HANDSHAKE_MTU_TOO_SMALL already owns 13 and protobuf cannot alias
+        // two meanings onto one wire value.
+        FILE_FORMATTED = 14;
     }
 
     ResponseType responseType = 1;
@@ -210,6 +215,16 @@ message FileCapsRequest{
 
 // Delete all app-uploaded files (UPLOADS directory), keep the spike test files.
 message FileClearRequest{
+}
+
+// Format the microSD card with a fresh device-bound volume. The firmware only
+// acts when `confirm` is true; the App's second confirmation sets it.
+message FileFormatRequest{
+    bool confirm = 1;
+    // Ask the card to erase all sectors before the new volume is written. This
+    // can take minutes, and on some cards CMD38 only marks blocks as unused, so
+    // the App must describe it as best-effort rather than a guaranteed wipe.
+    bool secureErase = 2;
 }
 
 

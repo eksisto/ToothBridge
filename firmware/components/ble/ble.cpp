@@ -326,6 +326,9 @@ void bleSetup(SecureSession* session)
   // notify() is void and swallows every failure; this callback is the only
   // place the error surfaces (B02-O5).
   responseCharacteristic->setCallbacks(new ResponseCharacteristicCallbacks());
+  // The storage task may report a card switch or a finished format at any time
+  // after this point. Registering here keeps mscSpike ignorant of NimBLE.
+  fileTransferInit();
 
   macCharacteristic = pService->createCharacteristic(
     MAC_CHARACTERISTIC_UUID,
