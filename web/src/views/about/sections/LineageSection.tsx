@@ -85,14 +85,6 @@ export default function LineageSection() {
                         <FaGithub className="h-5 w-5 text-dust" />
                         {t('about.lineage.upstreamRepo')}
                     </a>
-                    <a
-                        href="https://www.toothpasteapp.com"
-                        target="_blank"
-                        rel="noreferrer"
-                        className="flex items-center gap-2.5 border border-ash hover:border-graphite hover:bg-ash/40 text-text font-header font-medium px-5 py-3 rounded-lg transition-colors"
-                    >
-                        {t('about.lineage.website')}
-                    </a>
                 </div>
 
                 {/* Footer note */}

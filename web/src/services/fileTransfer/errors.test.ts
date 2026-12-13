@@ -148,7 +148,7 @@ describe("local file transfer errors", () => {
     // The zh-CN template renders the limit and does not fall back to English.
     const template = (zhCN.files.errors as Record<string, string>).fileTooLarge;
     expect(template.replace("{{max}}", "1097216")).toContain("1097216");
-    expect(template).toContain("超过设备上限");
+    expect(template).toContain("超出设备上限");
   });
 
   it("returns null for errors that are not FileTransferError", () => {
