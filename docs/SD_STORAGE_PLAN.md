@@ -200,11 +200,14 @@ mscSpike / BLE → FatFS → diskio.read/write → SecureBlockDevice
 
 `mscSpike` 不再直接碰 `esp_partition` 和 SDMMC。盘符和路径集中在一处：`mscSpikeDiskio.cpp` 注册 diskio、持有 pdrv 与 `"<n>:"`，其余文件通过 `mscdisk::Path()` 拼路径；容量和剩余空间只向 `StorageManager` 要，不在别处缓存第二份。
 
-`mscSpike` 的源文件按职责拆开，避免一个文件同时承担卷生命周期、FatFS 接线和测试夹具：
+`mscSpike` 的源文件按职责拆开，避免一个文件同时承担卷生命周期、FatFS 接线和测试夹具。跨文件的共享状态和内部函数声明在 `mscSpikeInternal.h`：
 
 | 文件 | 职责 |
 |---|---|
-| `mscSpike.cpp` | BLE 暂存、`FILE_*`、USB 断开/重连、MSC 回调、启动流程 |
+| `mscSpike.cpp` | 启动流程、事件回调与日志会话前缀、HID-only 构建的桩 |
+| `mscSpikeStorage.cpp` | 卷打开与重建、卡事件、格式化请求、`mscSpikeStoragePoll()` |
+| `mscSpikeTransfer.cpp` | BLE 暂存、`UPLOADS/` 写盘、`FILE_CAPS` |
+| `mscSpikeMsc.cpp` | TinyUSB MSC 回调 |
 | `mscSpikeDiskio.cpp` | diskio 驱动、pdrv 与盘符、`Path()`、`GET_SECTOR_COUNT` |
 | `mscSpikeTestFiles.cpp` | 首次建卷时写入的兼容性测试文件 |
 
@@ -992,7 +995,7 @@ storage,  data, fat,     0x210000, 0x3F0000,
 |---|---|---|
 | 卡检测去抖 | `storage/CardWatcher.h/.cpp` | `tools/host_tests/storage_card_watcher_test.cpp` |
 | GPIO 中断 + 主任务轮询 | `StorageManagerDevice.cpp`、`mscSpikeStorageInit()` / `mscSpikeStoragePoll()` | 固件编译（4 MB MSC、16 MB SD、16 MB 台架格式化） |
-| 插拔切换、回退与 USB 重新枚举 | `mscSpike.cpp` 的 `mscSpikeStoragePoll()` / `switchVolumeNow()` | 主机侧状态机测试、固件编译 |
+| 插拔切换、回退与 USB 重新枚举 | `mscSpikeStorage.cpp` 的 `mscSpikeStoragePoll()` / `switchVolumeNow()` | 主机侧状态机测试、固件编译 |
 | SD 格式化与安全擦除 | `StorageManager::format(..., secure_erase)`、`SdBackend::erase()` | `storage_sd_test.cpp` |
 | 协议入口 | `FileFormatRequest` (15)、`FILE_FORMATTED` (14)、`FILE_CAPS` v2 | `tools/test_storage.sh` + Web 单测 |
 | App 入口 | `Files.tsx`、`caps.ts` | `npm run typecheck && npm test && npx vite build` |
@@ -1308,7 +1311,7 @@ A/B 都有效时按 seq 选新，这是设计规则，原型没有单独测选�
 | FatFS exFAT 关闭 | `components/fatfs/src/ffconf.h:282` |
 | FatFS `f_mkfs` 类型选择 | `components/fatfs/src/ff.c:6020-6300` |
 | TinyUSB MSC 4 KB 回调缓冲 | `managed_components/espressif__tinyusb/src/class/msc/msc_device.c:850` |
-| 当前 MSC 实现 | `firmware/components/mscSpike/mscSpike.cpp` |
+| 当前 MSC 实现 | `firmware/components/mscSpike/` |
 | 当前 USB 初始化顺序 | `firmware/components/espHID/espHID.cpp:48-55` |
 | SuperMini 引脚与 PSRAM | `docs/ESP32-S3-SuperMini.md` |
 | 文件传输现状与吞吐 | `docs/FILE_TRANSFER.md` |

@@ -102,7 +102,7 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 
 `InternalBackend` 只有一块 4 KB 缓存：写不满一块时数据留在缓存里，读该块也走缓存；块是干净的（已经 flush）或换了块，读就落回 flash，所以 `sync()` 之后的回读是真在验证介质。写放大和擦除次数见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md) 5.7。
 
-`mscSpike` 不再直接碰 `esp_partition`，也不再自带宽带缓存。它拆成三个文件：`mscSpike.cpp`（BLE 暂存、MSC 回调、启动流程）、`mscSpikeDiskio.cpp`（diskio 驱动、pdrv 与盘符、`mscdisk::Path()`）、`mscSpikeTestFiles.cpp`（首次建卷的兼容性测试文件）。容量、剩余空间和 `max_file` 只向 `StorageManager` 要，没有第二份缓存。
+`mscSpike` 不再直接碰 `esp_partition`，也不再自带宽带缓存。它按职责分成六个文件：`mscSpike.cpp`（启动流程、事件回调、日志会话前缀、HID-only 构建的桩）、`mscSpikeStorage.cpp`（打开或重建卷、卡事件、格式化请求）、`mscSpikeTransfer.cpp`（PSRAM 暂存、`UPLOADS/` 写盘、`FILE_CAPS`）、`mscSpikeMsc.cpp`（TinyUSB MSC 回调）、`mscSpikeDiskio.cpp`（diskio 驱动、pdrv 与盘符、`mscdisk::Path()`）、`mscSpikeTestFiles.cpp`（首次建卷的兼容性测试文件）。共享状态和内部函数声明放在 `mscSpikeInternal.h`。容量、剩余空间和 `max_file` 只向 `StorageManager` 要，没有第二份缓存。
 
 启动顺序不能换：自检 → `mscdisk::bind()` → `open()`（必要时 `format()`）→ `f_mount()`。`format()` 内部同步调用 `f_mkfs`，而 `f_mkfs` 会经 diskio 问 `GET_SECTOR_COUNT`；驱动没注册时 IDF 的 `ff_diskio_*` 会解引用空槽，返回 0 则 `f_mkfs` 直接 `FR_MKFS_ABORTED`。`diskIoctl(GET_SECTOR_COUNT)` 因此直接转发 `StorageManager::volumeSectors()`，不读本地副本。
 

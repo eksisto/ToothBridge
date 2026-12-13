@@ -1,7 +1,32 @@
-idf_component_register(
-    SRCS "mscSpike.cpp" "mscSpikeDiskio.cpp" "mscSpikeTestFiles.cpp"
+set(msc_spike_srcs
+    "mscSpike.cpp"
+    "mscSpikeDiskio.cpp"
+    "mscSpikeTestFiles.cpp"
+)
+
+set(msc_spike_register_args
     INCLUDE_DIRS "."
     REQUIRES esp_tinyusb espressif__tinyusb fatfs mbedtls esp_timer storage
+)
+
+if(CONFIG_TOOTHPASTE_MSC_SPIKE)
+    # The storage paths only exist in the MSC build. The HID-only build keeps
+    # mscSpike.cpp, which carries the public entry points and their stubs.
+    list(APPEND msc_spike_srcs
+        "mscSpikeMsc.cpp"
+        "mscSpikeStorage.cpp"
+        "mscSpikeTransfer.cpp"
+    )
+    # TinyUSB's MSC class calls tud_msc_*_cb() by symbol. This archive is
+    # scanned before the TinyUSB objects that reference them, and that first
+    # scan only pulls mscSpike.cpp for its public entry points, so the callbacks
+    # in mscSpikeMsc.cpp would stay undefined. Force-link the whole archive.
+    list(APPEND msc_spike_register_args WHOLE_ARCHIVE)
+endif()
+
+idf_component_register(
+    SRCS ${msc_spike_srcs}
+    ${msc_spike_register_args}
 )
 
 if(CONFIG_TOOTHPASTE_MSC_SPIKE)
