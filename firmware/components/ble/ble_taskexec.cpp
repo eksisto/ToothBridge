@@ -349,10 +349,10 @@ static void sendFileCaps(bool streaming_client)
   MscSpikeCaps caps = {};
   mscSpikeGetCaps(&caps);
 
-  uint16_t mtu = (bleConnId != 0) ? ble_att_mtu(bleConnId) : 0;
+  uint16_t mtu = bleLinkConnected ? ble_att_mtu(bleConnId) : 0;
   uint8_t txPhy = 0;
   uint8_t rxPhy = 0;
-  if (bleConnId != 0) {
+  if (bleLinkConnected) {
     if (ble_gap_read_le_phy(bleConnId, &txPhy, &rxPhy) != 0) {
       txPhy = 0;
       rxPhy = 0;
@@ -382,13 +382,18 @@ static void sendFileCaps(bool streaming_client)
   d[3] = (uint8_t)(mtu >> 8);
   d[4] = (uint8_t)(maxChunk & 0xff);
   d[5] = (uint8_t)(maxChunk >> 8);
-  // A pre-0.17.0 client keeps the PSRAM-sized ceiling: it stages the whole
-  // file in memory and has a fixed 30 s store timeout. Only a client that said
-  // it understands staged transfers sees the larger staging limit.
+  // A pre-0.17.0 client stages the whole file in memory and has a fixed 30 s
+  // store timeout, so it must not be told about a staging-sized limit. The
+  // honest ceiling is the PSRAM buffer; when that allocation failed there is no
+  // number to give a legacy client, and 0 makes the App report the transfer as
+  // unavailable instead of letting it run into that timeout.
   uint64_t reported_max = caps.max_file;
-  if (!streaming_client && caps.buffer_bytes > 0 &&
-      reported_max > caps.buffer_bytes) {
-    reported_max = caps.buffer_bytes;
+  if (!streaming_client) {
+    if (caps.buffer_bytes == 0) {
+      reported_max = 0;
+    } else if (reported_max > caps.buffer_bytes) {
+      reported_max = caps.buffer_bytes;
+    }
   }
   put32le(d + 6, saturate32(caps.free_bytes));
   put32le(d + 10, saturate32(reported_max));

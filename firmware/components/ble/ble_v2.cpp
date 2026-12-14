@@ -174,7 +174,7 @@ bool v2Offer(SecureSession* session)
         return failV2(session);
     }
 
-    uint16_t mtu = (bleConnId != 0) ? ble_att_mtu(bleConnId) : 0;
+    uint16_t mtu = bleLinkConnected ? ble_att_mtu(bleConnId) : 0;
     const size_t payload = fragmentPayloadForMtu(mtu);
     if (payload < kMinFragmentPayload) {
         BLE_LOGE(TAG, "ATT MTU %u too small for KEM_PUB fragments", mtu);

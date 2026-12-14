@@ -103,7 +103,7 @@ bool failV3(SecureSession* session)
 
 size_t fragmentPayloadForMtu()
 {
-    const uint16_t mtu = (bleConnId != 0) ? ble_att_mtu(bleConnId) : 0;
+    const uint16_t mtu = bleLinkConnected ? ble_att_mtu(bleConnId) : 0;
     // 0 means the MTU exchange has not completed; < 146 means the link cannot
     // carry the 50 B minimum fragment. Report failure instead of using the
     // 420 B preference, which would exceed the link's notify capacity and
@@ -119,7 +119,7 @@ bool sendBoardMessage(uint8_t type, const uint8_t* payload, size_t len)
 {
     if (payload == nullptr && len != 0) return false;
 
-    const uint16_t mtu = (bleConnId != 0) ? ble_att_mtu(bleConnId) : 0;
+    const uint16_t mtu = bleLinkConnected ? ble_att_mtu(bleConnId) : 0;
     const size_t fragmentSize = fragmentPayloadForMtu();
     if (fragmentSize < kMinFragmentPayload) {
         BLE_LOGE(TAG, "ATT MTU %u too small for suite-2 fragments (need >= %u)",
@@ -366,7 +366,7 @@ bool completeHandshake(SecureSession* session, const uint8_t* sig, size_t sigLen
 // sent, then reports a generic handshake timeout.
 void v3ReportMtuTooSmall()
 {
-    reportMtuTooSmall((bleConnId != 0) ? ble_att_mtu(bleConnId) : 0);
+    reportMtuTooSmall(bleLinkConnected ? ble_att_mtu(bleConnId) : 0);
 }
 
 bool v3FragmentsFitLink(size_t messageBytes)

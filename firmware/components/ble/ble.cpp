@@ -28,6 +28,10 @@ bool          manualDisconnect = false;
 char   clientPubKey[BLE_CLIENT_PUBKEY_B64_SIZE];
 size_t clientPubKeyLen = 0;
 uint16_t bleConnId = 0;
+// NimBLE assigns connection handles from 0 upwards, so a handle cannot double
+// as the "no connection" sentinel. Every guard that needs "is a link up?"
+// asks this flag; bleConnId is only valid while it is true.
+bool bleLinkConnected = false;
 
 // Set when a DECRYPT_FAILED notification has been sent for the current
 // connection; reset on disconnect so the next connection can report again
@@ -73,7 +77,9 @@ static const char* TAG = "BLE";
 // The BLEServer callback has no disconnect reason. A GAP listener is the only
 // place event->disconnect.reason is available: it tells whether the peer
 // terminated the link, the supervision timeout fired, or the local host ended
-// it. NimBLE calls every registered listener.
+// it. The same handler logs the interval a connection actually runs with,
+// because that value - not anything the firmware measures - decides
+// file-transfer throughput. NimBLE calls every registered listener.
 // Connection-parameter pacing. The request cannot be sent from onConnect: the
 // central is still running the MTU exchange and service discovery there, and
 // the controller rejects the update with HCI 0x2A ("different transaction
@@ -86,7 +92,7 @@ constexpr uint64_t kConnParamDelayUs = 1500 * 1000;
 
 static void requestFastConnParams()
 {
-  if (bleConnId == 0 || s_conn_param_attempts >= kConnParamMaxAttempts) {
+  if (!bleLinkConnected || s_conn_param_attempts >= kConnParamMaxAttempts) {
     return;
   }
   s_conn_param_attempts++;
@@ -113,6 +119,8 @@ static void connParamTimerCb(void*)
 // throughput more than anything the firmware measures: with one
 // write-without-response per connection event, a 30 ms interval caps a 420 B
 // chunk at ~14 KiB/s, while 7.5 ms lifts the same stream past 50 KiB/s.
+// The handle is printed as a handle, never as a session id: this line can run
+// before AUTH has assigned one.
 static void logConnParams(const char* what, uint16_t conn)
 {
   struct ble_gap_conn_desc desc;
@@ -127,7 +135,7 @@ static void logConnParams(const char* what, uint16_t conn)
            (unsigned)((unsigned)desc.supervision_timeout * 10));
 }
 
-static int logGapDisconnect(struct ble_gap_event* event, void* arg)
+static int logGapEvents(struct ble_gap_event* event, void* arg)
 {
   (void)arg;
   switch (event->type) {
@@ -216,6 +224,7 @@ void DeviceServerCallbacks::onConnect(BLEServer* bluServer)
   if (connectedCount == 0) {
     esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_CONN_HDL0, ESP_PWR_LVL_P9); // max power once connected
     bleConnId = bluServer->getConnId();
+    bleLinkConnected = true;
     int phyRc = ble_gap_set_prefered_le_phy(bleConnId, BLE_GAP_LE_PHY_2M_MASK,
                                             BLE_GAP_LE_PHY_2M_MASK, 0);
     // Ask for 7.5-15 ms once the link settles. This is the throughput lever
@@ -264,6 +273,7 @@ void DeviceServerCallbacks::onDisconnect(BLEServer* bluServer)
   const uint16_t closingConn = bleConnId;
   if (bluServer->getConnectedCount() <= 1) {
     BLE_LOGI(TAG, "conn=%u disconnected", closingConn);
+    bleLinkConnected = false;
     bleConnId = 0;
     decryptFailedNotified = false; // re-arm the per-connection DECRYPT_FAILED throttle
     unsupportedSuiteNotified = false;
@@ -383,7 +393,7 @@ void bleSetup(SecureSession* session)
   BLEDevice::init(gapName);
   // Must run after init(). Registered before advertising so every link that
   // ends gets a reason line, including the one lost while the board restarts.
-  BLEDevice::setCustomGapHandler(logGapDisconnect);
+  BLEDevice::setCustomGapHandler(logGapEvents);
   if (s_conn_param_timer == nullptr) {
     esp_timer_create_args_t args = {};
     args.callback = &connParamTimerCb;

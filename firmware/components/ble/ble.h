@@ -79,7 +79,8 @@ extern char               clientPubKey[BLE_CLIENT_PUBKEY_B64_SIZE];
 extern size_t             clientPubKeyLen;
 extern bool               decryptFailedNotified; // DECRYPT_FAILED notify throttle: one per connection
 extern bool               unsupportedSuiteNotified; // UNSUPPORTED_SUITE throttle: one per connection
-extern uint16_t           bleConnId;              // NimBLE connection handle, 0 when disconnected
+extern uint16_t           bleConnId;              // NimBLE connection handle, valid while bleLinkConnected
+extern bool               bleLinkConnected;       // a central is connected (handles start at 0)
 
 // ------------------------------------------------------------ log scope ---
 // The transmitter assigns its `s<n>` log id to this connection and sends it in
