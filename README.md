@@ -45,7 +45,7 @@ Typical use cases are BIOS/UEFI setup, air-gapped machines, recovery consoles, b
 | `src-tauri/` | ToothBrush desktop shell (Tauri 2 + Rust) | [docs/WEBAPP.md](docs/WEBAPP.md) |
 | `shared/` | Protobuf wire definitions | [docs/PROTOCOL.md](docs/PROTOCOL.md) |
 | `tools/` | BLE probe, host tests, flashing and MSC helpers | [docs/PROTOCOL.md](docs/PROTOCOL.md) |
-| `hardware/` | Gerbers, renders, and the 3D model for the V1 board | [docs/ESP32-S3-SuperMini.md](docs/ESP32-S3-SuperMini.md) |
+| `hardware/` | Gerbers, renders, the V1 board 3D model, and enclosure STLs | [Board notes](docs/ESP32-S3-SuperMini.md) · [Enclosure STLs](hardware/ToothBridge/enclosure/README.md) |
 | `docs/` | Architecture, protocol, firmware, security, and build notes | [PROJECT_SUMMARY.md](PROJECT_SUMMARY.md) |
 
 ## How it works
