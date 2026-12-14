@@ -404,10 +404,11 @@ async def run(args) -> int:
         if resume_offset > len(data):
             bp.log(f"resume offset {resume_offset} > file size {len(data)}")
             return 5
-        # The App sends the digest with FILE_END only, because it hashes the
-        # file in slices and BEGIN leaves before the last slice is read. That is
-        # why the App requires firmware 0.17.0, which accepts the END copy; the
-        # two flags keep the other shapes testable against older firmware.
+        # The App sends the digest with FILE_END only, even though it has one
+        # before BEGIN: it hashes the whole file up front. Sending it with END
+        # is the shape firmware 0.17.0 accepts, and keeping it out of BEGIN
+        # costs nothing because BEGIN is already the size-limited packet on a
+        # low-MTU link. The flags keep the other shapes testable.
         if args.legacy_begin_sha:
             begin_sha, end_sha = sha, None
         elif args.end_only_sha:

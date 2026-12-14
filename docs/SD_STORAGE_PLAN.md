@@ -418,7 +418,7 @@ KEK = HKDF-SHA256(ikm = master_key, salt = hkdf_salt,
                   info = "ToothBridge storage KEK v1", len = 32)
 wrapped_key || tag = AES-256-GCM(KEK, nonce = gcm_nonce,
                                  plaintext = volume_key,
-                                 aad = header[0..67])
+                                 aad = header[0..75])
 ```
 
 头部本身不加密。它不是用户数据，只含 magic、随机 ID、盐、nonce、包装后的密钥和标签，没有明文密钥、文件名或文件内容。卡上的用户数据区全部是密文。
@@ -754,7 +754,7 @@ SuperMini 2 MB PSRAM 实际约 1.7 MB。8 MB PSRAM 板约 6 MB。SD 卡容量再
 
 暂存区只在 SD 卷启用。内部 storage 只有约 12.94 MB，放不下 256 MB 暂存区，继续走 PSRAM 整文件路径。`FILE_CAPS` 的流式 bit 只在 SD 卷置 1，内部卷的 `max_file` 仍受 PSRAM 和内部剩余空间限制。
 
-暂存区用同一卷密钥加密，tweak 用暂存区的物理 LBA。卷布局需要知道暂存区大小。可以固定为编译期常量，或者在头部 reserved 区加 `staging_sectors` 并纳入 AAD。后者要升头部 version 或定义 v2，阶段 4 再定。暂存区大小是卷格式的一部分，改 Kconfig 后旧卷要重新格式化或迁移。
+暂存区用同一卷密钥加密，tweak 用暂存区的物理 LBA。卷布局需要知道暂存区大小。**已实现：**头部 version 2 记录 `volume_sectors` 与 `staging_sectors`，两者都在 AAD 里（见 5.3）。换 `CONFIG_TOOTHBRIDGE_SD_STAGING_MB` 后旧卷挂载前就被判为布局不符，报“需要格式化”，不会把旧卷尾部当暂存区写。
 
 ### 7.3 方案 B：直接流式写 FAT（需要主机兼容性测试）
 
@@ -1359,7 +1359,7 @@ CONFIG_TOOTHBRIDGE_SD_CD_PULL=0           // 外部下拉
 - AES-256-XTS 对 512 B 扇区加密/解密往返。
 - 同一明文在不同 LBA 得到不同密文。
 - 把密文从 LBA 123 移到 LBA 124 解密后不是原文。
-- AES-256-GCM 包装 64 B 卷密钥，AAD 为头部前 68 B。
+- AES-256-GCM 包装 64 B 卷密钥并认证 AAD。原型阶段 AAD 为头部前 68 B；v2 加入 `volume_sectors`/`staging_sectors` 后扩到 76 B（偏移 0..75，见 5.3）。
 - 错误主密钥解包失败。
 - 头部单字节篡改导致解包失败。
 - A 副本损坏、B 副本有效时能恢复。

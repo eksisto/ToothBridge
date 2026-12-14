@@ -251,9 +251,11 @@ function createFileEncryptedData(
 /**
  * FILE_BEGIN. `sha256` may be null since firmware 0.17.0: the digest can travel
  * with FILE_END instead, and the firmware checks it after the whole file has
- * been written. That is the shape the App uses - it hashes the file in slices
- * and sends the digest with FILE_END - which is why it requires firmware
- * 0.17.0: 0.16.0 and older read this field and reject the transfer without it.
+ * been written. The App hashes the whole file before BEGIN, so it has the
+ * digest at this point and still sends it with FILE_END - that is the 0.17.0
+ * shape, and sending it once keeps BEGIN small on a low-MTU link. It requires
+ * firmware 0.17.0 precisely because 0.16.0 and older read this field and
+ * reject the transfer without it.
  * `offset` resumes a staged transfer after a dropped link; 0 starts a new one.
  */
 export function createFileBeginPacket(
