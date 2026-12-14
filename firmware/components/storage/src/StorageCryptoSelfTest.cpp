@@ -93,9 +93,12 @@ bool testHeaderWrap(char* err, size_t errlen)
   }
 
   MbedTlsKeyWrapper wrapper(vectors::kMasterKey);
+  VolumeGeometry geometry;
+  geometry.volume_sectors = vectors::kHeaderVolumeSectors;
+  geometry.staging_sectors = vectors::kHeaderStagingSectors;
   VolumeHeader header;
-  if (!BuildHeader(secrets, vectors::kHeaderSeq, vectors::kHeaderFlags, wrapper,
-                   &header)) {
+  if (!BuildHeader(secrets, geometry, vectors::kHeaderSeq,
+                   vectors::kHeaderFlags, wrapper, &header)) {
     std::snprintf(err, errlen, "header: wrap failed");
     return false;
   }

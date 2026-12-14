@@ -128,4 +128,26 @@ void ClearStagingRecord(uint8_t out[kSectorSize])
   }
 }
 
+ResumeCheck CheckResume(const StagingRecord* record, uint32_t transfer_id,
+                        uint32_t size, uint32_t name_hash, uint32_t offset)
+{
+  if (record == nullptr) {
+    return ResumeCheck::kNoRecord;
+  }
+  // The name is only stored as a hash, so a collision here means a resume of a
+  // different file with the same size and id. The final SHA-256 rejects that.
+  if (record->transfer_id != transfer_id || record->size != size ||
+      record->name_hash != name_hash) {
+    return ResumeCheck::kMismatch;
+  }
+  // The journal is written after the bytes it describes were issued to the
+  // card, so `received` is a prefix that was written in order. It is not proof
+  // of durability (the SD sync is a no-op), but a client offset past it would
+  // leave a hole the final digest could only report after the whole copy.
+  if (offset > record->received || offset > record->size) {
+    return ResumeCheck::kOffsetAhead;
+  }
+  return ResumeCheck::kAccepted;
+}
+
 }  // namespace storage

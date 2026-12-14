@@ -601,6 +601,26 @@ int StorageManager::openVolumeLocked(const char* kind)
       break;
   }
 
+  // The header records the layout the filesystem was built for. A build with a
+  // different staging split (a changed CONFIG_TOOTHBRIDGE_SD_STAGING_MB) or a
+  // volume written by a build that had none would otherwise mount a FAT whose
+  // geometry no longer matches the volume the firmware exposes: the last
+  // staging_sectors of the old volume would be reused as staging space while
+  // the FAT still counts them as data clusters. FatFS does not compare the BPB
+  // with the device size, so this check is the only thing that catches it.
+  const VolumeGeometry expected{volume_sectors_, staging_sectors_};
+  if (header.geometry() != expected) {
+    ESP_LOGW(TAG,
+             "%s volume was built for %lu+%lu sectors, this build uses "
+             "%lu+%lu; format required",
+             kind, (unsigned long)header.volume_sectors,
+             (unsigned long)header.staging_sectors,
+             (unsigned long)volume_sectors_, (unsigned long)staging_sectors_);
+    headers_.reset();
+    state_ = StorageState::kNeedsFormat;
+    return kStorageErrNeedsFormat;
+  }
+
   if (header.hasFlag(kHeaderFlagFormatting)) {
     // A previous format did not finish, so the filesystem on the medium is not
     // trustworthy. Mounting it would hand the host a half-built FAT.
@@ -705,9 +725,15 @@ int StorageManager::beginFormatLocked(const HeaderSecrets& secrets,
     return kStorageErrInvalid;
   }
 
+  // The header records the layout the filesystem is about to be built for, so
+  // the geometry has to be current before the store. It only reads the medium
+  // and the platform, not the cipher below.
+  updateGeometryLocked();
+  const VolumeGeometry geometry{volume_sectors_, staging_sectors_};
+
   // The header store works on the raw backend, so the new key pair is written
   // before the XTS layer can touch a volume sector.
-  if (!headers_->store(secrets, kHeaderFlagFormatting)) {
+  if (!headers_->store(secrets, geometry, kHeaderFlagFormatting)) {
     ESP_LOGE(TAG, "could not write the FORMATTING header");
     return kStorageErrIo;
   }
@@ -716,7 +742,6 @@ int StorageManager::beginFormatLocked(const HeaderSecrets& secrets,
   if (!cipher_) {
     return kStorageErrCrypto;
   }
-  updateGeometryLocked();
   bool began = sectors_.begin(medium_, cipher_.get(), secrets.volume_id,
                               secrets.volume_key, 0, volume_sectors_);
   if (began && staging_sectors_ > 0) {
@@ -826,8 +851,9 @@ int StorageManager::formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx,
     // then erase in two ranges: user data, then the header area that holds the
     // marker. Whatever stage loses power, the next boot either finds the marker
     // or no header at all, and asks for a format.
+    const VolumeGeometry geometry{volume_sectors_, staging_sectors_};
     if (headers_ == nullptr ||
-        !headers_->store(secrets, kHeaderFlagFormatting)) {
+        !headers_->store(secrets, geometry, kHeaderFlagFormatting)) {
       ESP_LOGE(TAG, "could not write the pre-erase FORMATTING header");
       releaseLocked();
       state_ = StorageState::kError;
@@ -873,7 +899,6 @@ int StorageManager::formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx,
       state_ = StorageState::kError;
       return kStorageErrUnsupported;
     }
-    updateGeometryLocked();
   }
 
   // The internal partition is a device cache, so its rebuild wipes the old
@@ -905,7 +930,8 @@ int StorageManager::formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx,
   // Clearing the flag rewrites both header copies with the same volume key. If
   // this fails the medium keeps FORMATTING, and the next open() asks for another
   // rebuild instead of mounting a volume whose key nobody recorded.
-  if (!headers_->store(secrets, 0)) {
+  const VolumeGeometry geometry{volume_sectors_, staging_sectors_};
+  if (!headers_->store(secrets, geometry, 0)) {
     ESP_LOGE(TAG, "could not clear the FORMATTING flag");
     secureZero(&secrets, sizeof(secrets));
     releaseLocked();

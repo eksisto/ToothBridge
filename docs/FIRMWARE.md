@@ -81,7 +81,7 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 | `BlockDevice.h` | 密文块设备接口（`read` / `write` / `sync` / `sectorCount`） | 无 |
 | `StorageError.h/.cpp` | 存储错误码与错误名。`SdBackend` 要返回这些码，所以单独放一个头，避免后端反向包含 `StorageManager.h` | 无 |
 | `StorageCrypto.h` | `XtsCipher`、`KeyWrapper` 接口与密钥长度常量 | 无 |
-| `VolumeHeader.h/.cpp` | 卷头序列化、A/B 双副本、seq 选择、掉电恢复。同时定义卷/头部/暂存区三段的几何计算 | 无 |
+| `VolumeHeader.h/.cpp` | 卷头序列化（version 2，含 `volume_sectors`/`staging_sectors` 布局字段，均在 AAD 内）、A/B 双副本、seq 选择、掉电恢复。同时定义卷/头部/暂存区三段的几何计算 | 无 |
 | `SecureBlockDevice.h/.cpp` | 扇区 XTS 加解密、tweak 构造、范围检查。可绑定任意一段物理扇区，暂存区用同一实现 | 无 |
 | `StagingArea.h/.cpp` | 暂存区日志的编码/解码、文件名哈希、CRC-32 | 无 |
 | `InternalBackend.h/.cpp` | 把 4 KB 擦除粒度的 flash 呈现为 512 B 扇区；分区必须是 4 KB 的整数倍，否则构造后 `valid()` 为 false、所有 I/O 失败 | 无（底层 `FlashRegion` 可注入） |

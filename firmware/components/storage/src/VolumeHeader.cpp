@@ -17,11 +17,17 @@ constexpr size_t kOffCipher = 18;
 constexpr size_t kOffVolumeId = 20;
 constexpr size_t kOffFlags = 36;
 constexpr size_t kOffHkdfSalt = 40;
-constexpr size_t kOffGcmNonce = 56;
-constexpr size_t kOffWrappedKey = 68;
-constexpr size_t kOffGcmTag = 132;
-constexpr size_t kOffReserved = 148;
+constexpr size_t kOffVolumeSectors = 56;
+constexpr size_t kOffStagingSectors = 60;
+constexpr size_t kOffGcmNonce = 64;
+constexpr size_t kOffWrappedKey = 76;
+constexpr size_t kOffGcmTag = 140;
+constexpr size_t kOffReserved = 156;
 
+static_assert(kOffVolumeSectors == kOffHkdfSalt + kHkdfSaltBytes,
+              "geometry follows the salt");
+static_assert(kOffGcmNonce == kOffStagingSectors + 4,
+              "nonce follows the geometry");
 static_assert(kOffGcmNonce + kGcmNonceBytes == kHeaderAadBytes,
               "AAD must end where the nonce ends");
 static_assert(kOffWrappedKey == kHeaderAadBytes, "wrapped key follows the AAD");
@@ -69,6 +75,8 @@ void EncodeHeader(const VolumeHeader& header, uint8_t out[kHeaderBytes])
   std::memcpy(out + kOffVolumeId, header.volume_id, kVolumeIdBytes);
   put32(out + kOffFlags, header.flags);
   std::memcpy(out + kOffHkdfSalt, header.hkdf_salt, kHkdfSaltBytes);
+  put32(out + kOffVolumeSectors, header.volume_sectors);
+  put32(out + kOffStagingSectors, header.staging_sectors);
   std::memcpy(out + kOffGcmNonce, header.gcm_nonce, kGcmNonceBytes);
   std::memcpy(out + kOffWrappedKey, header.wrapped_key, kXtsKeyBytes);
   std::memcpy(out + kOffGcmTag, header.gcm_tag, kGcmTagBytes);
@@ -94,6 +102,8 @@ HeaderDecode DecodeHeader(const uint8_t in[kHeaderBytes], VolumeHeader* out)
   header.flags = get32(in + kOffFlags);
   std::memcpy(header.volume_id, in + kOffVolumeId, kVolumeIdBytes);
   std::memcpy(header.hkdf_salt, in + kOffHkdfSalt, kHkdfSaltBytes);
+  header.volume_sectors = get32(in + kOffVolumeSectors);
+  header.staging_sectors = get32(in + kOffStagingSectors);
   std::memcpy(header.gcm_nonce, in + kOffGcmNonce, kGcmNonceBytes);
   std::memcpy(header.wrapped_key, in + kOffWrappedKey, kXtsKeyBytes);
   std::memcpy(header.gcm_tag, in + kOffGcmTag, kGcmTagBytes);
@@ -110,10 +120,11 @@ void DeriveNonce(uint32_t seq, uint8_t out[kGcmNonceBytes])
   put32(out, seq);
 }
 
-bool BuildHeader(const HeaderSecrets& secrets, uint32_t seq, uint32_t flags,
-                 KeyWrapper& wrapper, VolumeHeader* out)
+bool BuildHeader(const HeaderSecrets& secrets, const VolumeGeometry& geometry,
+                 uint32_t seq, uint32_t flags, KeyWrapper& wrapper,
+                 VolumeHeader* out)
 {
-  if (out == nullptr) {
+  if (out == nullptr || geometry.volume_sectors == 0) {
     return false;
   }
 
@@ -122,6 +133,8 @@ bool BuildHeader(const HeaderSecrets& secrets, uint32_t seq, uint32_t flags,
   header.flags = flags;
   std::memcpy(header.volume_id, secrets.volume_id, kVolumeIdBytes);
   std::memcpy(header.hkdf_salt, secrets.hkdf_salt, kHkdfSaltBytes);
+  header.volume_sectors = geometry.volume_sectors;
+  header.staging_sectors = geometry.staging_sectors;
   DeriveNonce(seq, header.gcm_nonce);
 
   // The AAD is the canonical encoding of everything before the wrapped key, so
@@ -266,7 +279,8 @@ bool VolumeHeaderStore::writeAndVerify(HeaderSlot slot,
   return std::memcmp(want, got, kHeaderBytes) == 0;
 }
 
-bool VolumeHeaderStore::store(const HeaderSecrets& secrets, uint32_t flags,
+bool VolumeHeaderStore::store(const HeaderSecrets& secrets,
+                              const VolumeGeometry& geometry, uint32_t flags,
                               VolumeHeader* out)
 {
   if (backend_ == nullptr || wrapper_ == nullptr || volumeSectors() == 0) {
@@ -298,14 +312,14 @@ bool VolumeHeaderStore::store(const HeaderSecrets& secrets, uint32_t flags,
       first == HeaderSlot::kA ? HeaderSlot::kB : HeaderSlot::kA;
 
   VolumeHeader header;
-  if (!BuildHeader(secrets, base + 1, flags, *wrapper_, &header)) {
+  if (!BuildHeader(secrets, geometry, base + 1, flags, *wrapper_, &header)) {
     return false;
   }
   if (!writeAndVerify(first, header)) {
     return false;
   }
 
-  if (!BuildHeader(secrets, base + 2, flags, *wrapper_, &header)) {
+  if (!BuildHeader(secrets, geometry, base + 2, flags, *wrapper_, &header)) {
     return false;
   }
   if (!writeAndVerify(second, header)) {

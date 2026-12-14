@@ -15,8 +15,10 @@ inline constexpr size_t kHkdfSaltBytes = 16;
 inline constexpr size_t kGcmNonceBytes = 12;
 inline constexpr size_t kGcmTagBytes = 16;
 
-// AAD of the volume header: bytes 0..67 of the encoded header.
-inline constexpr size_t kHeaderAadBytes = 68;
+// AAD of the volume header: bytes 0..75 of the encoded header. Covers the
+// layout fields too, so a header cannot be re-labelled as a different geometry
+// without failing the key unwrap. Version 2 layout, see VolumeHeader.h.
+inline constexpr size_t kHeaderAadBytes = 76;
 
 // HKDF info string. Changing it re-keys every existing volume.
 //

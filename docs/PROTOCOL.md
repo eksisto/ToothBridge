@@ -143,7 +143,7 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 | consumerControlPacket (6) | `ConsumerControlPacket{code[], length}` | 消费控制（标准 HID Usage，如音量+ `0x00E9`、音量− `0x00EA`、电源 `0x0030`） |
 | mouseJigglePacket (7) | `MouseJigglePacket{enable}` | 鼠标抖动开关 |
 | verifyPacket (8) | `VerifyPacket{nonce, transcriptHash}`，nonce 16 B，transcriptHash 32 B（仅 v2） | 连接验证，固件 ≥ 0.10.0，回 PONG |
-| fileBeginPacket (9) | `FileBeginPacket{transferId, name, size, sha256, mime, offset}`，name ≤ 120 B、mime ≤ 40 B（均为 UTF-8 字节数），sha256 32 B 或空，offset 为已暂存字节数 | 开始文件传输，固件 ≥ 0.11.0。0.17.0 起 sha256 可省，offset 用于续传 |
+| fileBeginPacket (9) | `FileBeginPacket{transferId, name, size, sha256, mime, offset}`，name ≤ 120 B、mime ≤ 40 B（均为 UTF-8 字节数），sha256 32 B 或空，offset 为已暂存字节数 | 开始文件传输，固件 ≥ 0.11.0。0.17.0 起 sha256 可省，offset 用于续传。本 App 要求固件 ≥ 0.17.0 |
 | fileChunkPacket (10) | `FileChunkPacket{transferId, offset, data}`，data ≤ 420 B | 文件分片 |
 | fileEndPacket (11) | `FileEndPacket{transferId, sha256}`，sha256 32 B 或空 | 校验 SHA、写盘、USB 重新枚举 |
 | fileAbortPacket (12) | `FileAbortPacket{transferId}` | 放弃当前传输 |
@@ -256,13 +256,16 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 
 ### 文件传输流程（固件 ≥ 0.11.0，暂存路径 ≥ 0.17.0）
 
+**版本门槛。** ToothBrush App 只接受固件 ≥ 0.17.0（`MIN_FIRMWARE_VERSION`）。旧固件仍按下面第 2 步的旧形状工作，但 App 不会连它。兼容范围与升级步骤见 [WEBAPP.md](WEBAPP.md)「固件版本兼容」。
+
 1. App 加密发送 `fileCapsRequest{streaming=true}`，固件回 `FILE_CAPS`。`maxFile` 是本次
    传输的实际上限。
-2. App 用 `file.slice()` 分块读文件并增量计算 SHA-256。读到末尾后才发 `fileBeginPacket`，
-   此时不带 `sha256`，`offset=0`。固件检查空间并回 FILE_ACK（`received` = 起始 offset）。
+2. App 用 `file.slice()` 分块读文件并增量计算 SHA-256。读完整个文件后才发
+   `fileBeginPacket`（`sha256` 为空，`offset=0`），摘要随第 4 步的 `fileEndPacket` 到达。
+   固件检查空间并回 FILE_ACK（`received` = 起始 offset）。
 3. App 按 `maxChunk` 分片发送。内部卷把分片复制进 PSRAM。SD 卡写入卷尾的暂存区，
-   主机看到的仍是旧卷。每 8 片（或最后一片）固件先落盘并写暂存日志，再回 FILE_ACK。
-   ACK 里的 `received` 是已落盘的 offset，App 记录下来作为断点。
+   主机看到的仍是旧卷。每 8 片（或最后一片）固件先写暂存数据并写暂存日志，再回 FILE_ACK。
+   ACK 里的 `received` 是被接受的 offset，App 记录下来作为断点。
 4. App 发 `fileEndPacket{sha256}`。内部卷校验摘要后写盘。SD 卡把暂存区的字节拷进
    `UPLOADS/<name>`，边拷贝边算摘要。写完后断开 USB MSC、重新枚举，回 FILE_OK。
 5. App 刷新 FILE_CAPS；目标机打开 ToothBridge 磁盘即可看到 `UPLOADS/` 下的文件。
@@ -271,10 +274,14 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 和一个非零 `offset`（它最后收到的 ACK 值）。固件在下列条件全部成立时接受：
 
 - 暂存日志的 `transferId`、`size` 和文件名哈希与请求一致。
-- `offset` 不大于日志里的 `received`。
+- `offset` 不大于日志里的 `received`。日志在它描述的数据写出之后才写，所以 `received`
+  是一个按顺序写过的前缀。它不证明掉电后仍在：`SdBackend::sync()` 在板上是空实现，
+  真正的落盘由卡的写缓存决定。
 
 否则回 FILE_ERROR（code 2），App 从 0 重新开始。接受后续传从 ACK 回的 offset 继续。
 `fileEndPacket` 仍带整个文件的 SHA-256，所以固件不信任暂存内容本身。
+
+续传只保证跨 BLE 断线。掉电续传依赖卡的写缓存，未验证。
 
 `fileBeginPacket` 和 `fileEndPacket` 至少要有一个 32 B 的 `sha256`。两者都有时都要匹配。
 

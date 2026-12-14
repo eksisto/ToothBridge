@@ -386,7 +386,7 @@ MSC 报告的容量是 `volume_sectors`，所以主机看不到头部。FatFS �
 | 偏移 | 长度 | 字段 | 说明 |
 |---:|---:|---|---|
 | 0 | 8 | magic | `"TBSTOR01"` |
-| 8 | 2 | version | 1 |
+| 8 | 2 | version | 2 |
 | 10 | 2 | header_bytes | 512 |
 | 12 | 4 | seq | 单调递增，A/B 选新 |
 | 16 | 2 | key_bytes | 64 |
@@ -394,12 +394,18 @@ MSC 报告的容量是 `volume_sectors`，所以主机看不到头部。FatFS �
 | 20 | 16 | volume_id | 随机，参与 XTS tweak |
 | 36 | 4 | flags | bit0 dirty，bit1 formatting |
 | 40 | 16 | hkdf_salt | 随机，每卷固定 |
-| 56 | 12 | gcm_nonce | `le32(seq) \|\| 0`，由 seq 派生 |
-| 68 | 64 | wrapped_key | AES-256-GCM 密文 |
-| 132 | 16 | gcm_tag | GCM 标签 |
-| 148 | 364 | reserved | 全 0，忽略 |
+| 56 | 4 | volume_sectors | 格式化时的 FAT 卷扇区数 |
+| 60 | 4 | staging_sectors | 格式化时预留的暂存区扇区数 |
+| 64 | 12 | gcm_nonce | `le32(seq) \|\| 0`，由 seq 派生 |
+| 76 | 64 | wrapped_key | AES-256-GCM 密文 |
+| 140 | 16 | gcm_tag | GCM 标签 |
+| 156 | 356 | reserved | 全 0，忽略 |
 
-AAD 是偏移 0..67 的 68 字节，包含 magic、version、header_bytes、seq、key_bytes、cipher、volume_id、flags、hkdf_salt、gcm_nonce。GCM 同时认证 AAD 和 `wrapped_key`。攻击者改任一字段都会导致解包失败。
+AAD 是偏移 0..75 的 76 字节，包含 magic、version、header_bytes、seq、key_bytes、cipher、volume_id、flags、hkdf_salt、volume_sectors、staging_sectors、gcm_nonce。GCM 同时认证 AAD 和 `wrapped_key`。攻击者改任一字段都会导致解包失败。
+
+**布局字段是格式的一部分。** `volume_sectors` 与 `staging_sectors` 记录 FAT 卷和暂存区各占多少扇区。`StorageManager::openVolumeLocked()` 在挂载前把它们与本次构建算出的几何逐项比对，不相等就报“需要格式化”，既不挂载也不自动改写。FatFS 挂载时不比对 BPB 的总扇区数和设备容量，所以没有这个字段时，换过 `CONFIG_TOOTHBRIDGE_SD_STAGING_MB` 的卡会照常挂载，而暂存区的写入会覆盖旧卷尾部仍被 FAT 当作数据簇的扇区。
+
+**version 从 1 升到 2 表示引入这两个字段。** 旧固件写的 v1 头部在 `DecodeHeader()` 阶段就被拒，表现为 `kNoVolume` → 需要格式化。以后改动布局规则必须同时升 version，否则旧卷会被按新几何挂载。
 
 **nonce 由 seq 派生，不是随机值。** `gcm_nonce = le32(seq) || 8 个 0`。原因：GCM 的 nonce 在同一个 KEK 下必须唯一。同一卷的 `hkdf_salt` 是固定的，所以 KEK 也是固定的；如果 nonce 取随机值或由调用方提供，同一次 `store()` 写的 A/B 两份就会共用同一对 `(KEK, nonce)`，此时两份 `wrapped_key` 完全相同（两次一密），而 `tag_A ^ tag_B` 变成 GHASH 密钥 H 的低次多项式，攻击者拿到卡就能解出 H 并伪造任意 tag——AAD 保护的 `seq`/`flags`/`volume_id` 全部失效。
 
@@ -775,7 +781,9 @@ SuperMini 2 MB PSRAM 实际约 1.7 MB。8 MB PSRAM 板约 6 MB。SD 卡容量再
 1. **SHA 移到 END。** `FileBeginPacket.sha256` 变可选，`FileEndPacket` 增加 `bytes sha256 = 3`，并在 `shared/toothpacket.options` 加 `toothpaste.FileEndPacket.sha256 max_size:32`。App 边读边算，END 时发摘要。固件增量算 SHA，END 校验。旧 App 仍可发 BEGIN SHA，固件兼容。
 2. **App 预哈希两遍。** 先流式读一遍算 SHA，再读一遍发送。不改协议，但读盘两次。
 
-推荐第 1 种。`FILE_CAPS.protocol` 在阶段 3 已经升到 2，阶段 4 用 `flags` 的 bit4 表示支持流式。新 App 看到 protocol 1 或 bit4=0 时退回旧行为（整文件、BEGIN SHA）。
+推荐第 1 种。`FILE_CAPS.protocol` 在阶段 3 已经升到 2，阶段 4 用 `flags` 的 bit4 表示支持流式。
+
+> 实际实现放弃了上面这条兼容分支。App 只随 FILE_END 发摘要，也不在 caps 不满足时退回旧行为；它直接要求固件 ≥ 0.17.0（`MIN_FIRMWARE_VERSION`）。旧固件在握手阶段就被拒，文件页提示升级。原因：退回旧行为需两套传输路径与两套超时，而 0.17.0 本身已要求重新格式化卡，升级门槛不再额外增加成本。
 
 固件 API 相应调整：`mscSpikeBeginTransfer` 允许 `sha256 = nullptr`，`mscSpikeEndTransfer` 增加 `expected_sha` 参数。BEGIN 和 END 至少有一个 32 B 摘要。两者都有时都要匹配。
 
@@ -1083,7 +1091,7 @@ storage,  data, fat,     0x210000, 0x3F0000,
 
 **实现细节与计划的差异**
 
-- **暂存区大小是编译期常量，不写进卷头。** 计划允许这种做法。代价是换 `CONFIG_TOOTHBRIDGE_SD_STAGING_MB` 后旧卷挂不上：FAT 几何与固件报告的卷大小不一致，固件报“需要格式化”，不自动改写。默认 256 MiB，超过卡容量一半时按一半算。
+- **暂存区大小写进卷头（头部 version 2）并纳入 AAD。** 换 `CONFIG_TOOTHBRIDGE_SD_STAGING_MB`（包括 0 与非 0 互换）后旧卷挂不上：固件在挂载前比对卷头记录的 `volume_sectors` / `staging_sectors`，不等就报“需要格式化”，不自动改写。旧固件写的 v1 头部在解码阶段就被拒绝，表现相同。默认 256 MiB，超过卡容量一半时按一半算。
 - **暂存日志用 CRC-32，不用 HMAC。** 日志和暂存数据都在 XTS 范围内，卡上只有密文。改动 offset/size 只能让续传落到错误的字节上，最终 SHA-256 会拒绝，不会泄漏明文。XTS 本身不提供数据完整性（5.6 节），单独给日志加 HMAC 不改变这个边界。
 - **续传 offset 放在 `FileBeginPacket.offset`，没有新增 `FILE_RESUME`。** 计划里两种做法二选一。
 - **吞吐靠连接参数，不靠加大写窗口。** 分片必须按 offset 顺序到达，加大在途写窗口会让并发写乱序。实测把连接间隔从 45 ms 降到 15 ms 就达到 53.3 KiB/s。ACK 仍是每 8 片一次。
@@ -1091,7 +1099,9 @@ storage,  data, fat,     0x210000, 0x3F0000,
 - **正常 SD 变体固定 INFO 日志。** 原先继承基线的 VERBOSE：SDMMC 每 4 KB 打约 30 行，套件 2 握手期间 NimBLE 通知分配失败（`Malloc failed`、GATT rc=6），BOARD_SIG 分片丢失，握手失败。台架格式化变体本来就用 INFO。
 - **上板发现并修复：XTS 视图的物理地址。** `SecureBlockDevice` 原来用 `first_sector + lba` 算 tweak，却用 `lba` 读写介质，暂存区的第一个扇区覆盖了卷的 MBR。`storage_sbd_test.cpp` 的 `testRegionViewAddressesTheMedium` 和 `storage_sd_test.cpp` 的卷快照断言钉住这一点。
 
-仍未覆盖：App 本体的 64 MB 计时（本次是 `ble_file_probe.py` 路径）；Windows/macOS；暂存区 256 MB 上限的满额写入；断电续传（只测了 BLE 断开，没在暂存写入中断电）。
+仍未覆盖：App 本体的 64 MB 计时（本次是 `ble_file_probe.py` 路径）；Windows/macOS；暂存区 256 MB 上限的满额写入；卷头 version 2 的设备侧验证（0.17.0 的实测都跑在改布局之前）。
+
+**续传的耐用性边界。** `SdBackend::sync()` 在板上是空实现：`sdmmc_write_sectors()` 返回即认为卡已接收，协议里没有能真正刷卡的命令（`CTRL_SYNC` 也一样）。所以 checkpoint 只能保证“数据按顺序先于日志发出”，不能保证“掉电后仍在”。BLE 断线续传是可靠的；掉电续传依赖卡自己的写缓存，**未验证**。
 
 ### 阶段 5：加固、文档、发布（2–4 天）
 

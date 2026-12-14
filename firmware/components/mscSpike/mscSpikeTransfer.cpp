@@ -31,8 +31,13 @@ static mbedtls_sha256_context s_sha;
 
 // Staging append window. s_stage_buf holds bytes [s_stage_sector*512, ...);
 // s_stage_len of them are valid, at most half a sector are the tail that has
-// not been written yet. Staged sectors always cover a prefix of the file, so a
-// journal offset is never ahead of the bytes on the medium.
+// not been written yet. Staged sectors always cover a prefix of the file, so
+// the journal never names a sector that was not issued to the card.
+//
+// That is weaker than "already durably on the medium": SdBackend::sync() is a
+// no-op on this hardware (sdmmc_write_sectors() has no flush command), so the
+// card's own write cache decides what survives a power cut. Resume is
+// guaranteed across a BLE disconnect, not across a power loss.
 static size_t s_stage_len = 0;
 static uint32_t s_stage_sector = 0;
 
@@ -159,10 +164,14 @@ static bool stagingEnabled()
          s_stage_buf_size >= kBlockSize && s_storage->stagingSectors() > 1;
 }
 
-static uint32_t stagingCapBytes()
+// Largest file the staging area can hold. 64-bit on purpose: at the Kconfig
+// maximum the sector count times 512 fits uint32 with only 512 B to spare, and
+// a future range bump would wrap silently.
+static uint64_t stagingCapBytes()
 {
-  return storage::StagingDataSectors(s_storage->stagingSectors()) *
-         storage::kSectorSize;
+  const uint64_t sectors =
+      storage::StagingDataSectors(s_storage->stagingSectors());
+  return sectors * storage::kSectorSize;
 }
 
 // -------------------------------------------------------- staging journal --
@@ -178,6 +187,15 @@ static bool writeJournal(uint32_t received, char* err, size_t errlen)
   uint8_t sector[storage::kSectorSize];
   if (!storage::EncodeStagingRecord(record, sector)) {
     setErr(err, errlen, "staging journal rejected");
+    return false;
+  }
+  // Every byte the journal names has been issued to the card in order, and the
+  // journal itself is written after them. The storage layer's sync is a no-op
+  // on SD (no flush command exists), so this orders writes but cannot promise
+  // they reached the NAND: a power cut may still lose the tail. Resume is
+  // therefore guaranteed across a BLE disconnect, not across a power loss.
+  if (s_storage->stagingSync() != storage::kStorageOk) {
+    setErr(err, errlen, "staging sync failed");
     return false;
   }
   if (s_storage->stagingWrite(storage::kStagingJournalSector, sector, 1) !=
@@ -196,7 +214,12 @@ static bool clearJournal()
          storage::kStorageOk;
 }
 
-static bool readJournal(storage::StagingRecord* out, char* err, size_t errlen)
+// Reads the journal sector. Returns false only when the medium could not be
+// read; `*decoded` says whether the sector held a record. The two are different
+// answers: an I/O error fails the BEGIN, a blank or stale sector simply means
+// there is nothing to resume and the client starts over.
+static bool readJournal(storage::StagingRecord* out, bool* decoded, char* err,
+                        size_t errlen)
 {
   uint8_t sector[storage::kSectorSize];
   if (s_storage->stagingRead(storage::kStagingJournalSector, sector, 1) !=
@@ -204,10 +227,7 @@ static bool readJournal(storage::StagingRecord* out, char* err, size_t errlen)
     setErr(err, errlen, "staging journal read failed");
     return false;
   }
-  if (!storage::DecodeStagingRecord(sector, out)) {
-    setErr(err, errlen, "no resumable transfer");
-    return false;
-  }
+  *decoded = storage::DecodeStagingRecord(sector, out);
   return true;
 }
 
@@ -627,25 +647,36 @@ bool mscSpikeBeginTransfer(uint32_t id, const char* name, uint32_t size,
     s_xfer_mode = XferMode::kStaging;
     if (offset > 0) {
       storage::StagingRecord record;
-      if (!readJournal(&record, err, errlen)) {
+      bool have_record = false;
+      if (!readJournal(&record, &have_record, err, errlen)) {
         resetTransfer();
         releaseStorageOp();
         return false;
       }
-      if (record.transfer_id != id || record.size != size ||
-          record.name_hash != storage::StagingNameHash(s_xfer_name)) {
-        resetTransfer();
-        releaseStorageOp();
-        setErr(err, errlen, "staged transfer does not match");
-        return false;
-      }
-      if (offset > record.received || offset > size) {
-        // The client's last ACK is ahead of what the medium holds. Resuming
-        // there would leave a hole; the client restarts at 0.
-        resetTransfer();
-        releaseStorageOp();
-        setErr(err, errlen, "resume offset ahead of staged data");
-        return false;
+      // The decision lives in storage::CheckResume() so every branch is
+      // covered by a host test; this only maps it to a message.
+      switch (storage::CheckResume(
+          have_record ? &record : nullptr, id, size,
+          storage::StagingNameHash(s_xfer_name), offset)) {
+        case storage::ResumeCheck::kAccepted:
+          break;
+        case storage::ResumeCheck::kNoRecord:
+          resetTransfer();
+          releaseStorageOp();
+          setErr(err, errlen, "no resumable transfer");
+          return false;
+        case storage::ResumeCheck::kMismatch:
+          resetTransfer();
+          releaseStorageOp();
+          setErr(err, errlen, "staged transfer does not match");
+          return false;
+        case storage::ResumeCheck::kOffsetAhead:
+          // The client's last ACK is ahead of what the medium holds. Resuming
+          // there would leave a hole; the client restarts at 0.
+          resetTransfer();
+          releaseStorageOp();
+          setErr(err, errlen, "resume offset ahead of staged data");
+          return false;
       }
 
       s_xfer_received = offset;

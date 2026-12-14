@@ -401,7 +401,8 @@ void testGeneratedKeyOpensAVolume()
               sizeof(secrets.volume_id));
   std::memcpy(secrets.hkdf_salt, storage::vectors::kHkdfSalt,
               sizeof(secrets.hkdf_salt));
-  CHECK(headers.store(secrets, 0));
+  const storage::VolumeGeometry geometry{storage::VolumeSectors(128), 0};
+  CHECK(headers.store(secrets, geometry, 0));
 
   storage::VolumeHeader header;
   CHECK(headers.load(&header) == storage::HeaderLoad::kOk);

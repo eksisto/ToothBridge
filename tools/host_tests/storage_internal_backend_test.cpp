@@ -476,12 +476,14 @@ void testWorksAsVolumeHeaderBackend()
   storage::VolumeHeader header;
   CHECK(store.load(&header) == storage::HeaderLoad::kNoVolume);
 
-  CHECK(store.store(secrets, 0, &header));
+  const storage::VolumeGeometry geometry{
+      storage::VolumeSectors(backend.sectorCount()), 0};
+  CHECK(store.store(secrets, geometry, 0, &header));
   CHECK(header.seq == 2);
 
   // Rewriting the header erases the same block twice: the dirty-bit style
   // updates in the plan go through this path.
-  CHECK(store.store(secrets, storage::kHeaderFlagDirty));
+  CHECK(store.store(secrets, geometry, storage::kHeaderFlagDirty));
   CHECK(store.load(&header) == storage::HeaderLoad::kOk);
   CHECK(header.seq == 4);
   CHECK(header.hasFlag(storage::kHeaderFlagDirty));

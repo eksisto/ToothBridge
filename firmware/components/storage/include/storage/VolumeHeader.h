@@ -22,7 +22,7 @@ namespace storage {
 inline constexpr uint32_t kHeaderSectors = 16;
 inline constexpr uint32_t kHeaderCopySectors = 8;
 inline constexpr uint32_t kHeaderBytes = 512;
-inline constexpr uint16_t kHeaderVersion = 1;
+inline constexpr uint16_t kHeaderVersion = 2;
 inline constexpr char kHeaderMagic[8] = {'T', 'B', 'S', 'T', 'O', 'R', '0', '1'};
 inline constexpr uint16_t kHeaderCipherXtsAes256 = 1;
 
@@ -87,16 +87,46 @@ constexpr uint32_t StagingSectors(uint32_t backend_sectors, uint32_t configured)
 inline constexpr uint32_t kHeaderFlagDirty = 1u << 0;
 inline constexpr uint32_t kHeaderFlagFormatting = 1u << 1;
 
+// The on-medium layout a volume was built with: the FAT volume's sector count
+// and the staging area reserved behind it. Stored in the header and covered by
+// the GCM AAD, so a build that reserves a different number of sectors rejects
+// the volume as needing a format instead of mounting a FAT whose geometry no
+// longer matches - which would let a staged transfer overwrite the tail of the
+// old volume. Bump kHeaderVersion whenever the layout rules change; a v1
+// header (pre-0.17.0) is rejected as "no volume" and reported for formatting.
+struct VolumeGeometry {
+  uint32_t volume_sectors = 0;
+  uint32_t staging_sectors = 0;
+
+  bool operator==(const VolumeGeometry& other) const
+  {
+    return volume_sectors == other.volume_sectors &&
+           staging_sectors == other.staging_sectors;
+  }
+  bool operator!=(const VolumeGeometry& other) const
+  {
+    return !(*this == other);
+  }
+};
+
 struct VolumeHeader {
   uint32_t seq = 0;
   uint32_t flags = 0;
   uint8_t volume_id[kVolumeIdBytes] = {};
   uint8_t hkdf_salt[kHkdfSaltBytes] = {};
+  // Geometry the volume was formatted with. Compared against this build's
+  // geometry before the volume is mounted.
+  uint32_t volume_sectors = 0;
+  uint32_t staging_sectors = 0;
   uint8_t gcm_nonce[kGcmNonceBytes] = {};
   uint8_t wrapped_key[kXtsKeyBytes] = {};
   uint8_t gcm_tag[kGcmTagBytes] = {};
 
   bool hasFlag(uint32_t flag) const { return (flags & flag) != 0; }
+  VolumeGeometry geometry() const
+  {
+    return VolumeGeometry{volume_sectors, staging_sectors};
+  }
 };
 
 // Random values for one header. It is a struct rather than a call to
@@ -119,7 +149,10 @@ enum class HeaderDecode {
 // always zero. Field offsets follow docs/SD_STORAGE_PLAN.md 5.3.
 void EncodeHeader(const VolumeHeader& header, uint8_t out[kHeaderBytes]);
 
-// Parses the fixed fields without touching the wrapped key.
+// Parses the fixed fields without touching the wrapped key. A header whose
+// magic, version, sizes or cipher do not match this build is rejected: the
+// version bump that introduced the geometry fields is what makes a pre-0.17.0
+// volume report as "no volume" instead of mounting a stale layout.
 HeaderDecode DecodeHeader(const uint8_t in[kHeaderBytes], VolumeHeader* out);
 
 // GCM nonce of the header copy with this sequence number:
@@ -135,10 +168,14 @@ HeaderDecode DecodeHeader(const uint8_t in[kHeaderBytes], VolumeHeader* out);
 // authentication key, so this is a security property, not a style choice.
 void DeriveNonce(uint32_t seq, uint8_t out[kGcmNonceBytes]);
 
-// Builds a header for `secrets` at the given sequence number and flag value.
-// The nonce comes from DeriveNonce(seq), so callers cannot reuse one.
-bool BuildHeader(const HeaderSecrets& secrets, uint32_t seq, uint32_t flags,
-                 KeyWrapper& wrapper, VolumeHeader* out);
+// Builds a header for `secrets` at the given sequence number, geometry and flag
+// value. The nonce comes from DeriveNonce(seq), so callers cannot reuse one.
+// A header is only ever written for a volume that has at least one sector;
+// `geometry.volume_sectors == 0` is rejected instead of producing a header no
+// manager would accept.
+bool BuildHeader(const HeaderSecrets& secrets, const VolumeGeometry& geometry,
+                 uint32_t seq, uint32_t flags, KeyWrapper& wrapper,
+                 VolumeHeader* out);
 
 // Authenticates the header and returns the plaintext volume key. Returns false
 // when the header was made by another device or any AAD-protected field or the
@@ -178,10 +215,14 @@ class VolumeHeaderStore {
   // only the flags, pass the existing volume key and volume ID in `secrets`.
   // Each copy gets its own nonce (DeriveNonce), so the two never share one.
   //
+  // `geometry` is recorded in the header and authenticated by the AAD: it is
+  // the layout the filesystem is about to be built for, so a later build with
+  // a different split refuses the volume at load time.
+  //
   // Returns false once the sequence number is exhausted; the caller then has
   // to reformat, which mints a new volume key.
-  bool store(const HeaderSecrets& secrets, uint32_t flags,
-             VolumeHeader* out = nullptr);
+  bool store(const HeaderSecrets& secrets, const VolumeGeometry& geometry,
+             uint32_t flags, VolumeHeader* out = nullptr);
 
   // sectorCount() - kHeaderSectors, i.e. everything above the header area.
   // StorageManager owns the real volume size (which also excludes the staging

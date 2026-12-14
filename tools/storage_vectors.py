@@ -29,16 +29,25 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 MAGIC = b"TBSTOR01"
-VERSION = 1
+VERSION = 2
 HEADER_BYTES = 512
 KEY_BYTES = 64
 CIPHER_XTS_AES_256 = 1
 KEK_INFO = b"ToothBridge storage KEK v1"
 NONCE_BYTES = 12
+# AAD = offsets 0..75, i.e. everything before the wrapped key. The layout
+# fields sit before the nonce so they are covered too.
+AAD_BYTES = 76
+
+# Geometry recorded in the header and checked before the volume is mounted.
+# Arbitrary but realistic values: a 1 MiB volume plus a 256 KiB staging area.
+HEADER_VOLUME_SECTORS = 2048
+HEADER_STAGING_SECTORS = 512
 
 
-def encode_header(seq, flags, volume_id, salt, nonce, wrapped, tag):
-    """Serialize a v1 header, per the field table in SD_STORAGE_PLAN.md 5.3."""
+def encode_header(seq, flags, volume_sectors, staging_sectors, volume_id, salt,
+                  nonce, wrapped, tag):
+    """Serialize a v2 header, per the field table in SD_STORAGE_PLAN.md 5.3."""
     out = bytearray(HEADER_BYTES)
     out[0:8] = MAGIC
     out[8:10] = VERSION.to_bytes(2, "little")
@@ -49,9 +58,11 @@ def encode_header(seq, flags, volume_id, salt, nonce, wrapped, tag):
     out[20:36] = volume_id
     out[36:40] = flags.to_bytes(4, "little")
     out[40:56] = salt
-    out[56:68] = nonce
-    out[68:132] = wrapped
-    out[132:148] = tag
+    out[56:60] = volume_sectors.to_bytes(4, "little")
+    out[60:64] = staging_sectors.to_bytes(4, "little")
+    out[64:76] = nonce
+    out[76:140] = wrapped
+    out[140:156] = tag
     return bytes(out)
 
 
@@ -117,11 +128,18 @@ def build():
     plaintext = bytes(range(256)) * 2
     ciphertext = xts_encrypt(volume_key, tweak, plaintext)
 
-    # Header vector: the AAD is bytes 0..67 of the encoded header.
-    placeholder = encode_header(seq, flags, volume_id, salt, nonce, bytes(KEY_BYTES), bytes(16))
-    wrapped, tag = wrap_key(master, salt, nonce, placeholder[0:68], volume_key)
-    header = encode_header(seq, flags, volume_id, salt, nonce, wrapped, tag)
-    assert header[0:68] == placeholder[0:68]
+    # Header vector: the AAD is bytes 0..75 of the encoded header, which now
+    # includes the layout fields the volume is checked against.
+    placeholder = encode_header(
+        seq, flags, HEADER_VOLUME_SECTORS, HEADER_STAGING_SECTORS, volume_id,
+        salt, nonce, bytes(KEY_BYTES), bytes(16)
+    )
+    wrapped, tag = wrap_key(master, salt, nonce, placeholder[0:AAD_BYTES], volume_key)
+    header = encode_header(
+        seq, flags, HEADER_VOLUME_SECTORS, HEADER_STAGING_SECTORS, volume_id,
+        salt, nonce, wrapped, tag
+    )
+    assert header[0:AAD_BYTES] == placeholder[0:AAD_BYTES]
 
     ikm, hkdf_salt, hkdf_info, okm = check_rfc5869_case1()
 
@@ -165,6 +183,10 @@ def build():
         "",
         "inline constexpr uint32_t kHeaderSeq = 5;",
         "inline constexpr uint32_t kHeaderFlags = 0;",
+        "",
+        "// Geometry the header was built with; also part of the AAD.",
+        f"inline constexpr uint32_t kHeaderVolumeSectors = {HEADER_VOLUME_SECTORS};",
+        f"inline constexpr uint32_t kHeaderStagingSectors = {HEADER_STAGING_SECTORS};",
         "",
         cpp_array("kWrappedKey", wrapped),
         "",

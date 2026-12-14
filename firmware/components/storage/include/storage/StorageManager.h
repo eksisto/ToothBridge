@@ -229,7 +229,8 @@ class StorageManager {
   // failure the caller must treat the count as unknown, not as "partly done".
   // A range outside [0, volumeSectors()) is rejected before the medium is
   // touched and returns kStorageErrRange.
-  int readSectors(uint32_t lba, void* buf, size_t count);  // Same as readSectors(), but never waits for the manager lock. Returns
+  int readSectors(uint32_t lba, void* buf, size_t count);
+  // Same as readSectors(), but never waits for the manager lock. Returns
   // kStorageErrNotReady when another operation (a format or a card switch)
   // currently owns it, which lets the USB MSC callback answer NOT READY instead
   // of blocking the TinyUSB task - and HID with it - for the minutes a secure

@@ -302,6 +302,16 @@ struct Fixture {
 
   StorageManager& mgr() { return *manager; }
 
+  // Throws the manager away and builds a new one over the same medium, the way
+  // a firmware update does: the card keeps whatever the previous build wrote.
+  void reopen(uint32_t new_staging_sectors)
+  {
+    manager->close();
+    manager.reset();
+    g_platform.staging_sectors = new_staging_sectors;
+    manager = std::make_unique<StorageManager>(fakePlatform());
+  }
+
   storage::test::FakeFlashRegion* flash;
   FakeSdCard* sd;
   std::unique_ptr<StorageManager> manager;
@@ -1114,6 +1124,110 @@ void testStagingSurvivesASecureErase()
   CHECK(f.mgr().status().staging_sectors == 512);
 }
 
+// ------------------------------------------------- resume decisions ------
+
+// The four outcomes of a resume request. Resume moved out of the BLE task so
+// the rules are testable here, without a card or a running transfer.
+void testStagingResumeDecision()
+{
+  using storage::ResumeCheck;
+  storage::StagingRecord record;
+  record.transfer_id = 0x1234;
+  record.size = 4096;
+  record.received = 2048;
+  record.name_hash = storage::StagingNameHash("report.pdf");
+  const uint32_t hash = record.name_hash;
+
+  // Accepted: the start, the last checkpoint, and a rewound offset. Rewinding
+  // truncates the journal, so it is a legal request, not an error.
+  CHECK(storage::CheckResume(&record, record.transfer_id, record.size, hash, 0) ==
+        ResumeCheck::kAccepted);
+  CHECK(storage::CheckResume(&record, record.transfer_id, record.size, hash,
+                             record.received) == ResumeCheck::kAccepted);
+  CHECK(storage::CheckResume(&record, record.transfer_id, record.size, hash,
+                             record.received / 2) == ResumeCheck::kAccepted);
+
+  // A journal that already covers the whole file still resumes at the end.
+  storage::StagingRecord complete = record;
+  complete.received = complete.size;
+  CHECK(storage::CheckResume(&complete, complete.transfer_id, complete.size,
+                             hash, complete.size) == ResumeCheck::kAccepted);
+
+  // No journal at all: the client restarts from zero.
+  CHECK(storage::CheckResume(nullptr, record.transfer_id, record.size, hash,
+                             1024) == ResumeCheck::kNoRecord);
+
+  // A journal describing a different transfer.
+  CHECK(storage::CheckResume(&record, record.transfer_id + 1, record.size, hash,
+                             1024) == ResumeCheck::kMismatch);
+  CHECK(storage::CheckResume(&record, record.transfer_id, record.size + 1, hash,
+                             1024) == ResumeCheck::kMismatch);
+  CHECK(storage::CheckResume(&record, record.transfer_id, record.size,
+                             hash ^ 1, 1024) == ResumeCheck::kMismatch);
+
+  // An offset past the staged prefix, or past the file, would leave a hole.
+  CHECK(storage::CheckResume(&record, record.transfer_id, record.size, hash,
+                             record.received + 1) ==
+        ResumeCheck::kOffsetAhead);
+  CHECK(storage::CheckResume(&record, record.transfer_id, record.size, hash,
+                             record.size + 1) == ResumeCheck::kOffsetAhead);
+}
+
+// ------------------------------------------------- layout migration ------
+
+// A card formatted by a build with a different staging split must not mount.
+// FatFS does not compare the BPB's total sector count with the device it is
+// mounted on, so without the geometry check the old volume would mount and the
+// first staged transfer would overwrite the tail of the old filesystem - the
+// exact sectors its FAT still hands out as data clusters.
+void testLayoutMismatchNeedsFormat()
+{
+  // Old layout (no staging) handed to a build that reserves one.
+  {
+    Fixture f(/*detect_pin=*/true, /*sd_hooks=*/true, /*erase_hook=*/true,
+              /*staging_sectors=*/0);
+    CHECK(f.mgr().format(StorageTarget::kSd, true, nullptr, nullptr) ==
+          storage::kStorageOk);
+    const uint32_t old_volume = f.mgr().volumeSectors();
+
+    f.reopen(/*new_staging_sectors=*/512);
+    CHECK(f.mgr().open(StorageTarget::kSd) == storage::kStorageErrNeedsFormat);
+    CHECK(f.mgr().state() == StorageState::kNeedsFormat);
+    CHECK(f.mgr().status().volume_sectors == 0);
+    CHECK(f.mgr().status().staging_sectors == 0);
+
+    // After the user confirms a format, the new layout is what gets recorded
+    // and the next open matches it.
+    CHECK(f.mgr().format(StorageTarget::kSd, true, nullptr, nullptr) ==
+          storage::kStorageOk);
+    CHECK(f.mgr().volumeSectors() == old_volume - 512);
+    f.mgr().close();
+    CHECK(f.mgr().open(StorageTarget::kSd) == storage::kStorageOk);
+    CHECK(f.mgr().state() == StorageState::kReady);
+  }
+
+  // The reverse direction: a staged volume handed to a build without staging.
+  {
+    Fixture f(/*detect_pin=*/true, /*sd_hooks=*/true, /*erase_hook=*/true,
+              /*staging_sectors=*/512);
+    CHECK(f.mgr().format(StorageTarget::kSd, true, nullptr, nullptr) ==
+          storage::kStorageOk);
+    f.reopen(/*new_staging_sectors=*/0);
+    CHECK(f.mgr().open(StorageTarget::kSd) == storage::kStorageErrNeedsFormat);
+    CHECK(f.mgr().state() == StorageState::kNeedsFormat);
+  }
+
+  // A changed size, not just on and off, is a mismatch too.
+  {
+    Fixture f(/*detect_pin=*/true, /*sd_hooks=*/true, /*erase_hook=*/true,
+              /*staging_sectors=*/256);
+    CHECK(f.mgr().format(StorageTarget::kSd, true, nullptr, nullptr) ==
+          storage::kStorageOk);
+    f.reopen(/*new_staging_sectors=*/512);
+    CHECK(f.mgr().open(StorageTarget::kSd) == storage::kStorageErrNeedsFormat);
+  }
+}
+
 void testWaitForCardEventWithoutAHookIsFalse()
 {
   Fixture f;
@@ -1162,6 +1276,8 @@ int main()
   RUN(testStagingSectorsAreEncryptedAndDistinct);
   RUN(testStagingCapsMaxFile);
   RUN(testStagingSurvivesASecureErase);
+  RUN(testStagingResumeDecision);
+  RUN(testLayoutMismatchNeedsFormat);
 
   if (failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);
