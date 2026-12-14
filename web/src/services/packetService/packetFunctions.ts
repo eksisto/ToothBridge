@@ -249,10 +249,12 @@ function createFileEncryptedData(
 }
 
 /**
- * FILE_BEGIN. `sha256` may be null since firmware 0.17.0: a streaming client
- * sends the digest with FILE_END instead, and the firmware checks it after the
- * whole file has been written. `offset` resumes a staged transfer after a
- * dropped link; 0 starts a new one.
+ * FILE_BEGIN. `sha256` may be null since firmware 0.17.0: the digest can travel
+ * with FILE_END instead, and the firmware checks it after the whole file has
+ * been written. That is the shape the App uses - it hashes the file in slices
+ * and sends the digest with FILE_END - which is why it requires firmware
+ * 0.17.0: 0.16.0 and older read this field and reject the transfer without it.
+ * `offset` resumes a staged transfer after a dropped link; 0 starts a new one.
  */
 export function createFileBeginPacket(
     transferId: number,
@@ -418,6 +420,20 @@ function isVersionGreaterOrEqual(version1: string, version2: string): boolean {
 
     return true; // Versions are equal
 }
+
+// First firmware version this build can talk to at all.
+//
+// 0.17.0 is the floor because the file-transfer path depends on it: the App
+// sends resume offsets and an END-carried digest, and it requests the staging
+// ceiling through FileCapsRequest.streaming. None of that exists in earlier
+// firmware, so a device below the floor would fail at the first FILE_BEGIN -
+// or, worse, report the PSRAM-sized maxFile the App's staging code does not
+// expect. Rather than probe features per connection, the App states one range
+// and refuses the link below it; the Files view then names the upgrade.
+//
+// It is a floor, not a pin: `supportedFirmwareVersions` appends `^`, which
+// accepts anything newer.
+export const MIN_FIRMWARE_VERSION = "0.17.0";
 
 // First firmware version that answers a VERIFY packet with PONG.
 // Older firmware silently drops VERIFY, so sending it there would only

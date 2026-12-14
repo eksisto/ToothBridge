@@ -79,7 +79,8 @@
         "unpaired": "Not paired",
         "scanning": "Scanning",
         "noDevice": "No device",
-        "encryptedHint": "Input is AES-256-GCM encrypted before it is sent over BLE"
+        "encryptedHint": "Input is AES-256-GCM encrypted before it is sent over BLE",
+        "unsupported": "Firmware too old"
     },
     "liveCapture": {
         "title": "Live Capture",
@@ -409,7 +410,7 @@
         "remove": "Remove",
         "notReady": "Connect and verify a ToothBridge device first.",
         "connectAction": "Connect device",
-        "unsupported": "File transfer needs firmware 0.11.0 or newer.",
+        "unsupported": "The device did not report file-transfer caps. Refresh, or update its firmware.",
         "refresh": "Retry",
         "linkTooSmall": "The BLE link's MTU is too small to carry file chunks.",
         "noStorage": "The device has no PSRAM staging buffer or free space.",
@@ -428,7 +429,11 @@
         },
         "cleared": "Uploaded files cleared.",
         "clearFailed": "The device did not confirm the clear request.",
-        "note": "The USB disk re-enumerates after each transfer and after a card switch; the keyboard may briefly disconnect."
+        "note": "The USB disk re-enumerates after each transfer and after a card switch; the keyboard may briefly disconnect.",
+        "hashing": "Hashing the file…",
+        "firmwareTooOld": "Firmware {{version}} cannot work with this App; {{min}} or newer is required.",
+        "firmwareTooOldHint": "Update the device firmware, then reconnect. File transfer needs the resume and staging support that arrived in 0.17.0.",
+        "firmwareVersionUnknown": "unknown"
     },
     "failure": {
         "diagnostics": "Diagnostics",

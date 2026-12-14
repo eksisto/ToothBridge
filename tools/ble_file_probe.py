@@ -404,10 +404,16 @@ async def run(args) -> int:
         if resume_offset > len(data):
             bp.log(f"resume offset {resume_offset} > file size {len(data)}")
             return 5
-        # New clients send the digest with FILE_END, not BEGIN, so the file is
-        # read once. --legacy-begin-sha keeps the old shape testable.
-        begin_sha = sha if args.legacy_begin_sha else None
-        end_sha = None if args.legacy_begin_sha else sha
+        # The App sends the digest with FILE_END only, because it hashes the
+        # file in slices and BEGIN leaves before the last slice is read. That is
+        # why the App requires firmware 0.17.0, which accepts the END copy; the
+        # two flags keep the other shapes testable against older firmware.
+        if args.legacy_begin_sha:
+            begin_sha, end_sha = sha, None
+        elif args.end_only_sha:
+            begin_sha, end_sha = None, sha
+        else:
+            begin_sha, end_sha = sha, sha
         await send_inner(
             client, key,
             file_begin_inner(tid, name, len(data), begin_sha, mime, resume_offset),
@@ -483,7 +489,7 @@ async def run(args) -> int:
 
         # A staged store copies the file out of the staging area, so the wait
         # scales with the size (docs/FILE_TRANSFER.md, timeouts).
-        end_timeout = max(30.0, 30.0 + (len(data) / (1024 * 1024)) * 20.0)
+        end_timeout = 30.0 + (len(data) / (1024 * 1024)) * 20.0
         await send_inner(client, key, file_end_inner(tid, end_sha), "FILE_END", suite)
         event = await wait_event(queue, lambda e: e[0] in (8, 9), end_timeout)
         if event is None:
@@ -535,7 +541,10 @@ def main() -> int:
     ap.add_argument("--clear", action="store_true", help="clear UPLOADS/ after verification")
     ap.add_argument("--timeout", type=int, default=300, help="overall timeout")
     ap.add_argument("--legacy-begin-sha", action="store_true",
-                    help="send the digest with FILE_BEGIN (pre-0.17.0 shape)")
+                    help="send the digest only with FILE_BEGIN (pre-0.17.0 shape)")
+    ap.add_argument("--end-only-sha", action="store_true",
+                    help="send the digest only with FILE_END (what the App does; "
+                         "the default sends both)")
     ap.add_argument("--stop-after", type=int, default=0,
                     help="stop after this many bytes without FILE_END (resume test)")
     ap.add_argument("--resume-tid", type=int, default=0,

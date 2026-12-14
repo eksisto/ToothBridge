@@ -10,7 +10,7 @@ import {
     TrashIcon,
     XMarkIcon,
 } from "@heroicons/react/24/outline";
-import { useBLEContext, ConnectionStatus } from "../context/BLEContext";
+import { useBLEContext, ConnectionStatus, MIN_FIRMWARE_VERSION } from "../context/BLEContext";
 import type { FileCaps, FilePhase } from "../context/BLEContext";
 import {
     FILE_BACKEND_INTERNAL,
@@ -32,7 +32,9 @@ import { StatusDot, useLinkLabel } from "../components/shared/console";
 import { requestConnect } from "../lib/appEvents";
 
 function phaseLabel(phase: FilePhase, t: (key: string) => string): string {
-    return phase === "storing" ? t("files.storing") : t("files.sending");
+    if (phase === "storing") return t("files.storing");
+    if (phase === "hashing") return t("files.hashing");
+    return t("files.sending");
 }
 
 function ReadoutCell({ label, value, detail }: { label: string; value: string; detail?: string }) {
@@ -47,7 +49,7 @@ function ReadoutCell({ label, value, detail }: { label: string; value: string; d
 
 export default function Files() {
     const { t } = useTranslation();
-    const { status, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, formatSd } = useBLEContext()!;
+    const { status, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, formatSd, unsupportedFirmwareVersion } = useBLEContext()!;
     const linkLabel = useLinkLabel(status);
 
     const [files, setFiles] = useState<File[]>([]);
@@ -194,11 +196,17 @@ export default function Files() {
         }
     };
 
-    const notReady = status !== ConnectionStatus.ready;
+    const notReady = status !== ConnectionStatus.ready && status !== ConnectionStatus.unsupported;
+    // The device answered, but with a firmware this build refuses to talk to.
+    // The banner names the version it reported and the floor to reach, so the
+    // upgrade path is on screen instead of "unsupported".
+    const firmwareTooOld = status === ConnectionStatus.unsupported;
     const unsupported = status === ConnectionStatus.ready && fileCaps === null;
     const noTransfer = status === ConnectionStatus.ready && fileCaps !== null && fileCaps.maxFile <= 0;
     const linkTooSmall = status === ConnectionStatus.ready && fileCaps !== null && fileCaps.maxChunk <= 0;
-    const canSend = !busy && files.length > 0 && fileCaps !== null
+    // A device on unsupported firmware never yields caps, so canSend is already
+    // false there; stating it keeps the reason next to the disable.
+    const canSend = !busy && !firmwareTooOld && files.length > 0 && fileCaps !== null
         && fileCaps.maxFile > 0 && fileCaps.maxChunk > 0;
 
     const totalSelected = files.reduce((sum, file) => sum + file.size, 0);
@@ -266,6 +274,18 @@ export default function Files() {
                             <LinkIcon className="h-4 w-4" />
                             {t("files.connectAction")}
                         </button>
+                    </div>
+                )}
+
+                {firmwareTooOld && (
+                    <div className="flex flex-col gap-1.5 rounded-lg border border-orange/40 bg-orange/10 px-4 py-3 text-sm text-orange">
+                        <span className="font-medium">
+                            {t("files.firmwareTooOld", {
+                                version: unsupportedFirmwareVersion ?? t("files.firmwareVersionUnknown"),
+                                min: MIN_FIRMWARE_VERSION,
+                            })}
+                        </span>
+                        <span className="text-xs text-orange/80">{t("files.firmwareTooOldHint")}</span>
                     </div>
                 )}
 
@@ -514,7 +534,7 @@ export default function Files() {
                         <ArrowUpTrayIcon className="h-4 w-4" />
                         {busy ? t("files.working") : t("files.send")}
                     </button>
-                    {busy && current?.phase === "sending" && (
+                    {busy && (current?.phase === "sending" || current?.phase === "hashing") && (
                         <button
                             type="button"
                             className="inline-flex items-center gap-2 rounded-md border border-ash px-4 py-2 text-sm font-medium text-text transition-colors hover:bg-ash/60 cursor-pointer"

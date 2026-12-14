@@ -79,7 +79,8 @@
         "unpaired": "未配对",
         "scanning": "扫描中",
         "noDevice": "无设备",
-        "encryptedHint": "输入经 AES-256-GCM 加密后通过 BLE 传输"
+        "encryptedHint": "输入经 AES-256-GCM 加密后通过 BLE 传输",
+        "unsupported": "固件版本过低"
     },
     "liveCapture": {
         "title": "实时捕获",
@@ -408,7 +409,7 @@
         "remove": "移除",
         "notReady": "请先连接并验证 ToothBridge 设备。",
         "connectAction": "连接设备",
-        "unsupported": "文件传输需升级至 0.11.0 或更高版本固件。",
+        "unsupported": "设备没有返回文件传输能力，请刷新，或升级其固件。",
         "refresh": "重试",
         "linkTooSmall": "当前 BLE 链路 MTU 过小，无法传输文件分片。",
         "noStorage": "设备缺少 PSRAM 缓冲区，或剩余空间不足。",
@@ -427,7 +428,11 @@
         },
         "cleared": "已清空上传文件。",
         "clearFailed": "设备未确认清空指令。",
-        "note": "每次传输完成或存储卷切换后，USB 磁盘都会重新挂载，期间键盘可能会短暂断连。"
+        "note": "每次传输完成或存储卷切换后，USB 磁盘都会重新挂载，期间键盘可能会短暂断连。",
+        "hashing": "正在计算文件摘要…",
+        "firmwareTooOld": "固件 {{version}} 无法与本 App 配合，需要 {{min}} 或更高版本。",
+        "firmwareTooOldHint": "先升级设备固件再重新连接。断点续传与暂存区支持从 0.17.0 开始。",
+        "firmwareVersionUnknown": "未知"
     },
     "failure": {
         "diagnostics": "排查信息",

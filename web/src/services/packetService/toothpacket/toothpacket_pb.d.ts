@@ -768,9 +768,12 @@ export declare type FileBeginPacket = Message<"toothpaste.FileBeginPacket"> & {
   size: number;
 
   /**
-   * SHA-256 of the whole file (32 bytes). Optional since 0.17.0: a client that
-   * streams the file computes the digest while reading and sends it in
-   * FileEndPacket.sha256 instead. At least one of the two must be present.
+   * SHA-256 of the whole file (32 bytes). Optional since 0.17.0: the digest
+   * may travel with FileEndPacket.sha256 instead, after the whole file has
+   * been read. At least one of the two must be present. The App sends it with
+   * FILE_END only; firmware 0.16.0 and older, which read this copy, therefore
+   * cannot be driven by this client - see MIN_FIRMWARE_VERSION in
+   * web/src/services/packetService/packetFunctions.ts.
    *
    * @generated from field: bytes sha256 = 4;
    */

@@ -22,6 +22,10 @@ export type SliceReader = (start: number, end: number) => Promise<ArrayBuffer>;
  * `sliceBytes`. The returned digest is the same 32-byte value Web Crypto
  * produces for the whole file.
  *
+ * `onSlice` runs after each slice with the number of bytes hashed so far. It is
+ * on the read path, so a caller can report progress or abort by throwing: the
+ * exception propagates and no further slice is read.
+ *
  * A zero-length file hashes the empty input; callers reject empty files earlier
  * (a file transfer needs at least one chunk).
  */
@@ -29,6 +33,7 @@ export async function sha256Slices(
     size: number,
     read: SliceReader,
     sliceBytes: number = FILE_HASH_SLICE_BYTES,
+    onSlice?: (hashed: number) => void,
 ): Promise<Uint8Array> {
     if (!Number.isFinite(size) || size < 0) {
         throw new Error(`invalid file size ${size}`);
@@ -49,6 +54,7 @@ export async function sha256Slices(
             );
         }
         hash.update(new Uint8Array(buffer));
+        onSlice?.(end);
     }
     return hash.digest();
 }

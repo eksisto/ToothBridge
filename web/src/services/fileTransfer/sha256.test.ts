@@ -65,6 +65,32 @@ describe("sha256Slices", () => {
         ]);
     });
 
+    it("reports the bytes hashed so far", async () => {
+        const data = new Uint8Array(10);
+        const seen: number[] = [];
+        await sha256Slices(10, slicesOf(data), 3, (hashed) => seen.push(hashed));
+        expect(seen).toEqual([3, 6, 9, 10]);
+    });
+
+    it("stops reading when onSlice aborts", async () => {
+        const data = new Uint8Array(10);
+        let reads = 0;
+        await expect(
+            sha256Slices(
+                10,
+                async (start, end) => {
+                    reads++;
+                    return data.slice(start, end).buffer;
+                },
+                3,
+                () => {
+                    throw new Error("cancelled");
+                },
+            ),
+        ).rejects.toThrow(/cancelled/);
+        expect(reads).toBe(1);
+    });
+
     it("rejects a short read instead of hashing fewer bytes", async () => {
         await expect(
             sha256Slices(4, async (_start, _end) => new ArrayBuffer(2)),

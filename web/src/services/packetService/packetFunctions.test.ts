@@ -12,9 +12,14 @@ import {
     createFileBeginPacket,
     createFileEndPacket,
     isVersionCompatible,
+    MIN_FIRMWARE_VERSION,
     VERIFY_MIN_FIRMWARE_VERSION,
 } from "./packetFunctions";
 import * as ToothPacketPB from "./toothpacket/toothpacket_pb.js";
+
+// The range the App's BLE provider passes to isVersionCompatible. Kept in sync
+// by reading the same constant instead of restating "0.17.0" here.
+const supportedFirmwareVersions = [`${MIN_FIRMWARE_VERSION}^`];
 
 // Hand-encoded ResponsePacket wire bytes: field 1 (responseType) as varint,
 // so any enum value — including ones this build doesn't know — can be decoded
@@ -157,6 +162,22 @@ describe("isVersionCompatible (moved from BLEContext)", () => {
         expect(isVersionCompatible("0.8.0", ["0.9.0^"])).toBe(false);
         expect(isVersionCompatible("0.9.0", ["0.9.0"])).toBe(true);
     });
+
+    it("refuses firmware below the 0.17.0 floor the App now requires", () => {
+        // The App's file-transfer path depends on the resume offset, the END
+        // digest and the staging caps request, all introduced in 0.17.0. The
+        // floor is what makes an older device fail at the connection instead of
+        // at the first FILE_BEGIN.
+        expect(isVersionCompatible("0.16.0", supportedFirmwareVersions)).toBe(false);
+        expect(isVersionCompatible("0.11.0", supportedFirmwareVersions)).toBe(false);
+        expect(isVersionCompatible("0.9.0", supportedFirmwareVersions)).toBe(false);
+    });
+
+    it("accepts 0.17.0 and anything newer", () => {
+        expect(isVersionCompatible(MIN_FIRMWARE_VERSION, supportedFirmwareVersions)).toBe(true);
+        expect(isVersionCompatible("0.17.1", supportedFirmwareVersions)).toBe(true);
+        expect(isVersionCompatible("1.0.0", supportedFirmwareVersions)).toBe(true);
+    });
 });
 
 describe("createKeyboardStream chunking", () => {
@@ -249,18 +270,28 @@ describe("createUnencryptedPacket (AUTH) session id", () => {
 });
 
 describe("file transfer builders", () => {
-    it("sends a resume offset in FILE_BEGIN", () => {
-        const begin = createFileBeginPacket(7, "a.bin", 4096, null, "", 1024);
+    it("sends a resume offset and the digest in FILE_BEGIN", () => {
+        const sha = new Uint8Array(32).fill(0x11);
+        const begin = createFileBeginPacket(7, "a.bin", 4096, sha, "", 1024);
         expect(begin.packetData.case).toBe("fileBeginPacket");
         if (begin.packetData.case === "fileBeginPacket") {
             expect(begin.packetData.value.offset).toBe(1024);
-            // A streaming client sends no digest with BEGIN; the firmware reads
-            // the empty field and waits for FILE_END.sha256.
-            expect(begin.packetData.value.sha256.length).toBe(0);
+            // The App always sends the digest with BEGIN as well as with END,
+            // so firmware that predates the END field still accepts it.
+            expect(Array.from(begin.packetData.value.sha256)).toEqual(Array.from(sha));
         }
-        const fresh = createFileBeginPacket(8, "a.bin", 4096, null, "");
+        const fresh = createFileBeginPacket(8, "a.bin", 4096, sha, "");
         if (fresh.packetData.case === "fileBeginPacket") {
             expect(fresh.packetData.value.offset).toBe(0);
+        }
+    });
+
+    it("leaves the digest out of FILE_BEGIN when asked to", () => {
+        // Protocol shape for a client that only learns the digest while reading
+        // the file; the firmware accepts it when FILE_END carries the digest.
+        const begin = createFileBeginPacket(9, "a.bin", 4096, null, "");
+        if (begin.packetData.case === "fileBeginPacket") {
+            expect(begin.packetData.value.sha256.length).toBe(0);
         }
     });
 

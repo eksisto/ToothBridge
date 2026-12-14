@@ -17,6 +17,7 @@ import {
     createVerifyPacket,
     supportsVerify,
     isVersionCompatible,
+    MIN_FIRMWARE_VERSION,
     createFileBeginPacket,
     createFileChunkPacket,
     createFileEndPacket,
@@ -156,7 +157,7 @@ const SCAN_STATE_TIMEOUT_MS = 15000;
 // views already import the type from this module.
 export type { FileCaps };
 
-export type FilePhase = "sending" | "storing";
+export type FilePhase = "hashing" | "sending" | "storing";
 
 export interface FileProgress {
     sent: number;
@@ -262,11 +263,20 @@ export interface BLEContextValue {
     scanChoices: DiscoveredDevice[] | null;
     selectDevice: (id: string) => void;
     cancelDeviceSelection: () => void;
+    // Version the device reported when it did not satisfy the supported range,
+    // or null when the link is fine. Lets a view name the floor to reach
+    // instead of showing "unsupported" without a target.
+    unsupportedFirmwareVersion: string | null;
 }
 
 export const BLEContext = createContext<BLEContextValue | null>(null);
 export const useBLEContext = () => useContext(BLEContext);
-export const supportedFirmwareVersions = ["0.9.0^"]; // Supported firmware versions for compatibility checks
+// Supported firmware versions for the compatibility check at CHALLENGE time.
+// The floor itself lives in packetFunctions.ts next to the version helpers, so
+// it is unit-tested without mounting a React provider; this list is what the
+// provider passes to the check.
+export { MIN_FIRMWARE_VERSION };
+export const supportedFirmwareVersions = [`${MIN_FIRMWARE_VERSION}^`];
 
 export function BLEProvider({ children }: { children: ReactNode }) {
 
@@ -388,6 +398,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // File transfer state. Only one transfer is active at a time; the Files
     // view serializes uploads. Waiter refs are resolved by the notify handler.
     const [fileCaps, setFileCaps] = useState<FileCaps | null>(null);
+    const [unsupportedFirmwareVersion, setDeviceFirmwareVersion] = useState<string | null>(null);
     const [fileTransferActive, setFileTransferActive] = useState(false);
     const fileCapsWaiter = useRef<CapsWaiter | null>(null);
     const fileBeginWaiter = useRef<VoidWaiter | null>(null);
@@ -405,6 +416,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // Staged transfer a retry can continue, keyed by file identity. Kept after
     // a failure (a disconnect is resumable) and cleared on success or cancel.
     const fileResumeRef = useRef<{ key: string; transferId: number; offset: number } | null>(null);
+    // Set by Cancel. The hashing pass cannot be interrupted from outside, so it
+    // checks this between slices; once the send loop starts, the waiters it
+    // already rejected are what ends the transfer.
+    const fileCancelRef = useRef(false);
 
     // Send a text string as a byte array without encryption. On AUTH,
     // cryptoSuite is the handshake intent (0 = v1, 1 = request v2).
@@ -754,14 +769,23 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         };
 
         setFileTransferActive(true);
+        fileCancelRef.current = false;
         let stored = false;
         try {
             // Hash the file in bounded slices before BEGIN. Web Crypto cannot
             // hash incrementally, and a resume covers a prefix this browser
             // will not read again, so the digest has to come from one pass over
-            // the file rather than from the bytes actually sent.
-            const sha = await sha256Slices(file.size, (start, end) =>
-                file.slice(start, end).arrayBuffer()
+            // the file rather than from the bytes actually sent. The slice
+            // callback is also the only place Cancel can stop this pass.
+            onProgress?.({ sent: 0, total: file.size, phase: "hashing" });
+            const sha = await sha256Slices(
+                file.size,
+                (start, end) => file.slice(start, end).arrayBuffer(),
+                undefined,
+                (hashed) => {
+                    if (fileCancelRef.current) throw new FileTransferCancelledError();
+                    onProgress?.({ sent: hashed, total: file.size, phase: "hashing" });
+                }
             );
 
             let sent: number;
@@ -850,6 +874,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             void sendFilePayload(createFileAbortPacket(transferId)).catch(() => {});
             throw error;
         } finally {
+            fileCancelRef.current = false;
             if (stored) fileResumeRef.current = null;
             fileXferIdRef.current = 0;
             fileAckRef.current = { received: 0, waiters: [] };
@@ -865,6 +890,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     const cancelFileTransfer = useCallback((): void => {
         const id = fileXferIdRef.current;
         if (id === 0) return;
+        // Stops the hashing pass, which owns the "active" window before BEGIN.
+        fileCancelRef.current = true;
         void sendFilePayload(createFileAbortPacket(id)).catch((error) => {
             console.error("Failed to send abort packet", error);
         });
@@ -1842,9 +1869,19 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
 
                 console.log("Firmware version:", responsePacket.firmwareVersion);
-                if (!isVersionCompatible(responsePacket.firmwareVersion, supportedFirmwareVersions)) {
+                const firmwareCompatible = isVersionCompatible(
+                    responsePacket.firmwareVersion,
+                    supportedFirmwareVersions
+                );
+                if (!firmwareCompatible) {
+                    // The device is newer than this App knows how to talk to (or
+                    // far too old). Keep the version so the views can name the
+                    // floor the user has to reach instead of a bare "unsupported".
                     console.error("Incompatible firmware version:", responsePacket.firmwareVersion);
+                    setDeviceFirmwareVersion(responsePacket.firmwareVersion);
                     setStatus(ConnectionStatus.unsupported);
+                } else {
+                    setDeviceFirmwareVersion(null);
                 }
 
 
@@ -1918,6 +1955,9 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             failFileWaiters("Device disconnected");
             fileXferIdRef.current = 0;
             setFileCaps(null);
+            // The version verdict belongs to the link that just ended. Keeping
+            // it would show "firmware too old" on the next, healthy connection.
+            setDeviceFirmwareVersion(null);
             sendErrorShownRef.current = false; // Re-arm the send-failure toast
             // `failure` describes the live state and is gone with the link.
             // `lastFailure` stays: a handshake that fails and then drops must
@@ -2158,7 +2198,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         scanChoices,
         selectDevice,
         cancelDeviceSelection,
-    }), [device, transport, status, failure, lastFailure, caps, forgetKnownCaps, pairPqcDevice, connectToDevice, disconnect, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, dismissFailure, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, formatSd, fileTransferActive, scanChoices]);
+        unsupportedFirmwareVersion,
+    }), [device, transport, status, failure, lastFailure, caps, forgetKnownCaps, pairPqcDevice, connectToDevice, disconnect, readyToReceive, sendEncrypted, sendUnencrypted, retryVerify, dismissFailure, lastSendError, dismissSendError, fileCaps, requestFileCaps, sendFile, cancelFileTransfer, clearUploads, formatSd, fileTransferActive, scanChoices, unsupportedFirmwareVersion]);
 
     return (
         <BLEContext.Provider value={contextValue}>
