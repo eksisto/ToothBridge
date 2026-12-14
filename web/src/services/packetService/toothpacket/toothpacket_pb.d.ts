@@ -768,7 +768,9 @@ export declare type FileBeginPacket = Message<"toothpaste.FileBeginPacket"> & {
   size: number;
 
   /**
-   * 32 bytes
+   * SHA-256 of the whole file (32 bytes). Optional since 0.17.0: a client that
+   * streams the file computes the digest while reading and sends it in
+   * FileEndPacket.sha256 instead. At least one of the two must be present.
    *
    * @generated from field: bytes sha256 = 4;
    */
@@ -780,6 +782,16 @@ export declare type FileBeginPacket = Message<"toothpaste.FileBeginPacket"> & {
    * @generated from field: string mime = 5;
    */
   mime: string;
+
+  /**
+   * Bytes already staged for this transferId, for resuming after a dropped
+   * link. 0 (or absent) starts a new transfer. The firmware accepts a
+   * non-zero value only when the staged metadata matches transferId, size and
+   * name; otherwise it rejects the BEGIN and the client restarts at 0.
+   *
+   * @generated from field: uint32 offset = 6;
+   */
+  offset: number;
 };
 
 /**
@@ -824,6 +836,14 @@ export declare type FileEndPacket = Message<"toothpaste.FileEndPacket"> & {
    * @generated from field: uint32 transferId = 1;
    */
   transferId: number;
+
+  /**
+   * SHA-256 over the whole file. Required when FileBeginPacket.sha256 was
+   * empty (streaming clients); verified after the whole file is written.
+   *
+   * @generated from field: bytes sha256 = 3;
+   */
+  sha256: Uint8Array;
 };
 
 /**
@@ -854,6 +874,17 @@ export declare const FileAbortPacketSchema: GenMessage<FileAbortPacket>;
  * @generated from message toothpaste.FileCapsRequest
  */
 export declare type FileCapsRequest = Message<"toothpaste.FileCapsRequest"> & {
+  /**
+   * The client understands staged (streamed) transfers: it reads the file in
+   * slices, lets the firmware stage large files on the card, and computes the
+   * digest incrementally. Firmware 0.17.0 answers such a client with the
+   * staging area's maxFile; a request without this flag gets the PSRAM-sized
+   * ceiling, so a pre-0.17.0 client keeps the limits its timeouts were built
+   * for even when it talks to newer firmware.
+   *
+   * @generated from field: bool streaming = 1;
+   */
+  streaming: boolean;
 };
 
 /**

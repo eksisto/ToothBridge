@@ -143,11 +143,11 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 | consumerControlPacket (6) | `ConsumerControlPacket{code[], length}` | 消费控制（标准 HID Usage，如音量+ `0x00E9`、音量− `0x00EA`、电源 `0x0030`） |
 | mouseJigglePacket (7) | `MouseJigglePacket{enable}` | 鼠标抖动开关 |
 | verifyPacket (8) | `VerifyPacket{nonce, transcriptHash}`，nonce 16 B，transcriptHash 32 B（仅 v2） | 连接验证，固件 ≥ 0.10.0，回 PONG |
-| fileBeginPacket (9) | `FileBeginPacket{transferId, name, size, sha256, mime}`，name ≤ 120 B、mime ≤ 40 B（均为 UTF-8 字节数），sha256 32 B | 开始文件传输，固件 ≥ 0.11.0 |
+| fileBeginPacket (9) | `FileBeginPacket{transferId, name, size, sha256, mime, offset}`，name ≤ 120 B、mime ≤ 40 B（均为 UTF-8 字节数），sha256 32 B 或空，offset 为已暂存字节数 | 开始文件传输，固件 ≥ 0.11.0。0.17.0 起 sha256 可省，offset 用于续传 |
 | fileChunkPacket (10) | `FileChunkPacket{transferId, offset, data}`，data ≤ 420 B | 文件分片 |
-| fileEndPacket (11) | `FileEndPacket{transferId}` | 校验 SHA、写盘、USB 重新枚举 |
+| fileEndPacket (11) | `FileEndPacket{transferId, sha256}`，sha256 32 B 或空 | 校验 SHA、写盘、USB 重新枚举 |
 | fileAbortPacket (12) | `FileAbortPacket{transferId}` | 放弃当前传输 |
-| fileCapsRequest (13) | 空消息 | 查询 MTU / 分片 / PSRAM / 空间 |
+| fileCapsRequest (13) | `FileCapsRequest{streaming}` | 查询 MTU、分片和单文件上限。`streaming=true` 表示客户端支持暂存大文件 |
 | fileClearRequest (14) | 空消息 | 清空 `UPLOADS/` 下的用户文件 |
 | fileFormatRequest (15) | `FileFormatRequest{confirm, secureErase}` | 格式化 SD 卡，固件 ≥ 0.16.0。`confirm` 必须为 true |
 
@@ -203,13 +203,18 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
   22 B 仍是 32 位字段。卷大于 4 GiB 时固件填 `UINT32_MAX`（`0xFFFFFFFF`）表示“比这更大”，
   而不是截断或回绕：
 
+  `maxFile` 还取决于请求里的 `FileCapsRequest.streaming`。固件 0.17.0 起，SD 卡可以把文件
+  先写进暂存区再拷进卷，单文件上限是该区和剩余空间的较小值。只有 `streaming=true` 的请求
+  拿到这个上限。不带该标志（或整个请求为空，即 0.16.x 的客户端）得到的是不超过 PSRAM 缓冲
+  的值，旧 App 的固定超时不会因为卡大而被拉长。
+
   - 只读前 22 B 的旧 App 必须把哨兵显示成下界（例如 `≥ 4.0 GB`）。当成真实容量会告诉
     用户 64 GB 卡只有 4 GB。
   - 新 App 检查 `fileData.length >= 48` 后读 64 位字段。长度不足 48 时按 v1 处理，
     不要把缺失的扩展当成 0。
   - `flags` 位定义：位 0 卷已加密，位 1 SD 卡存在，位 2 SD 需要格式化，位 3 SD 是外来卷
-    或密钥不匹配，位 4 支持流式大文件（阶段 4，当前为 0），位 5 支持安全擦除，位 6 SD 卡
-    头可读但文件系统挂不上，位 7 本构建接受格式化请求
+    或密钥不匹配，位 4 活动卷带暂存区（支持流式大文件，固件 0.17.0 起），位 5 支持安全擦除，
+    位 6 SD 卡头可读但文件系统挂不上，位 7 本构建接受格式化请求
     （`TOOTHBRIDGE_STORAGE_ALLOW_FORMAT_SD`）。位 6 不在原计划的表里：没有它，App 只能把
     “卡存在但活动卷在内部卷上”同时解释成“正在切换”和“文件系统坏了”。位 7 让 kiosk 构建
     不必提供一个永远被拒绝的入口：App 只在置位时显示格式化。
@@ -249,15 +254,29 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 
 `firmwareVersion` 字段（上限 50 B）随通知下发，网页端据此做兼容性检查（见 [WEBAPP.md](WEBAPP.md)）。
 
-### 文件传输流程（固件 ≥ 0.11.0）
+### 文件传输流程（固件 ≥ 0.11.0，暂存路径 ≥ 0.17.0）
 
-1. App 加密发送 `fileCapsRequest`，固件回 `FILE_CAPS`。
-2. App 计算文件 SHA-256，发 `fileBeginPacket`；固件检查 PSRAM 缓冲/空间，回 FILE_ACK ready。
-3. App 按 `maxChunk` 分片发送；固件把分片复制进 PSRAM 并增量计算 SHA-256，
-   每 8 片（或最后一片）回 FILE_ACK，App 以此做滑动窗口/背压。
-4. App 发 `fileEndPacket`；固件校验 SHA-256，断开 USB MSC、把整文件写入
-   `UPLOADS/<name>`，再重新枚举 USB，回 FILE_OK。
+1. App 加密发送 `fileCapsRequest{streaming=true}`，固件回 `FILE_CAPS`。`maxFile` 是本次
+   传输的实际上限。
+2. App 用 `file.slice()` 分块读文件并增量计算 SHA-256。读到末尾后才发 `fileBeginPacket`，
+   此时不带 `sha256`，`offset=0`。固件检查空间并回 FILE_ACK（`received` = 起始 offset）。
+3. App 按 `maxChunk` 分片发送。内部卷把分片复制进 PSRAM。SD 卡写入卷尾的暂存区，
+   主机看到的仍是旧卷。每 8 片（或最后一片）固件先落盘并写暂存日志，再回 FILE_ACK。
+   ACK 里的 `received` 是已落盘的 offset，App 记录下来作为断点。
+4. App 发 `fileEndPacket{sha256}`。内部卷校验摘要后写盘。SD 卡把暂存区的字节拷进
+   `UPLOADS/<name>`，边拷贝边算摘要。写完后断开 USB MSC、重新枚举，回 FILE_OK。
 5. App 刷新 FILE_CAPS；目标机打开 ToothBridge 磁盘即可看到 `UPLOADS/` 下的文件。
+
+**续传。** BLE 断开后暂存区和日志保留。App 重发 `fileBeginPacket`，带同一个 `transferId`
+和一个非零 `offset`（它最后收到的 ACK 值）。固件在下列条件全部成立时接受：
+
+- 暂存日志的 `transferId`、`size` 和文件名哈希与请求一致。
+- `offset` 不大于日志里的 `received`。
+
+否则回 FILE_ERROR（code 2），App 从 0 重新开始。接受后续传从 ACK 回的 offset 继续。
+`fileEndPacket` 仍带整个文件的 SHA-256，所以固件不信任暂存内容本身。
+
+`fileBeginPacket` 和 `fileEndPacket` 至少要有一个 32 B 的 `sha256`。两者都有时都要匹配。
 
 ### SD 卡格式化流程（固件 ≥ 0.16.0）
 

@@ -8,6 +8,7 @@
 #include "pqc_identity.h"
 #include "pqc_worker.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 
 #include <cstdio>
 
@@ -73,13 +74,89 @@ static const char* TAG = "BLE";
 // place event->disconnect.reason is available: it tells whether the peer
 // terminated the link, the supervision timeout fired, or the local host ended
 // it. NimBLE calls every registered listener.
+// Connection-parameter pacing. The request cannot be sent from onConnect: the
+// central is still running the MTU exchange and service discovery there, and
+// the controller rejects the update with HCI 0x2A ("different transaction
+// collision", NimBLE reports 554). A short delay plus a bounded retry is what
+// actually moves the link from the common 45 ms to 7.5-15 ms.
+static esp_timer_handle_t s_conn_param_timer = nullptr;
+static uint8_t s_conn_param_attempts = 0;
+constexpr uint8_t kConnParamMaxAttempts = 3;
+constexpr uint64_t kConnParamDelayUs = 1500 * 1000;
+
+static void requestFastConnParams()
+{
+  if (bleConnId == 0 || s_conn_param_attempts >= kConnParamMaxAttempts) {
+    return;
+  }
+  s_conn_param_attempts++;
+  ble_gap_upd_params params = {};
+  params.itvl_min = 6;               // 7.5 ms
+  params.itvl_max = 12;              // 15 ms
+  params.latency = 0;
+  params.supervision_timeout = 400;  // 4 s
+  const int rc = ble_gap_update_params(bleConnId, &params);
+  BLE_LOGI(TAG, "interval request conn=%u attempt=%u rc=%d", bleConnId,
+           (unsigned)s_conn_param_attempts, rc);
+  if (rc != 0 && s_conn_param_timer != nullptr &&
+      s_conn_param_attempts < kConnParamMaxAttempts) {
+    esp_timer_start_once(s_conn_param_timer, kConnParamDelayUs);
+  }
+}
+
+static void connParamTimerCb(void*)
+{
+  requestFastConnParams();
+}
+
+// Prints the parameters the link actually runs with. They decide file-transfer
+// throughput more than anything the firmware measures: with one
+// write-without-response per connection event, a 30 ms interval caps a 420 B
+// chunk at ~14 KiB/s, while 7.5 ms lifts the same stream past 50 KiB/s.
+static void logConnParams(const char* what, uint16_t conn)
+{
+  struct ble_gap_conn_desc desc;
+  if (ble_gap_conn_find(conn, &desc) != 0) {
+    BLE_LOGI(TAG, "%s conn=%u (parameters unavailable)", what, conn);
+    return;
+  }
+  // conn_itvl is in 1.25 ms units; print whole milliseconds.
+  BLE_LOGI(TAG, "%s conn=%u interval=%u ms latency=%u timeout=%u ms",
+           what, conn, (unsigned)((unsigned)desc.conn_itvl * 5 / 4),
+           (unsigned)desc.conn_latency,
+           (unsigned)((unsigned)desc.supervision_timeout * 10));
+}
+
 static int logGapDisconnect(struct ble_gap_event* event, void* arg)
 {
   (void)arg;
-  if (event->type == BLE_GAP_EVENT_DISCONNECT) {
-    BLE_LOGI(TAG, "disconnect conn=%u reason=%d",
-             event->disconnect.conn.conn_handle,
-             event->disconnect.reason);
+  switch (event->type) {
+    case BLE_GAP_EVENT_CONNECT:
+      if (event->connect.status == 0) {
+        logConnParams("connected", event->connect.conn_handle);
+      }
+      break;
+    case BLE_GAP_EVENT_CONN_UPDATE:
+      if (event->conn_update.status == 0) {
+        logConnParams("interval updated", event->conn_update.conn_handle);
+      } else {
+        BLE_LOGW(TAG, "interval update conn=%u rejected: %d",
+                 event->conn_update.conn_handle, event->conn_update.status);
+        // The central may have been busy with MTU exchange or discovery; retry
+        // after the same delay, bounded by the attempt counter.
+        if (s_conn_param_timer != nullptr &&
+            s_conn_param_attempts < kConnParamMaxAttempts) {
+          esp_timer_start_once(s_conn_param_timer, kConnParamDelayUs);
+        }
+      }
+      break;
+    case BLE_GAP_EVENT_DISCONNECT:
+      BLE_LOGI(TAG, "disconnect conn=%u reason=%d",
+               event->disconnect.conn.conn_handle,
+               event->disconnect.reason);
+      break;
+    default:
+      break;
   }
   return 0;
 }
@@ -141,6 +218,16 @@ void DeviceServerCallbacks::onConnect(BLEServer* bluServer)
     bleConnId = bluServer->getConnId();
     int phyRc = ble_gap_set_prefered_le_phy(bleConnId, BLE_GAP_LE_PHY_2M_MASK,
                                             BLE_GAP_LE_PHY_2M_MASK, 0);
+    // Ask for 7.5-15 ms once the link settles. This is the throughput lever
+    // the file-transfer plan calls "in-flight window": a write-without-response
+    // is paced by the connection interval, so a 45 ms interval caps a 420 B
+    // chunk at ~14 KiB/s while a shorter one carries much more. The peer
+    // decides and may counter or reject; the request is retried a bounded
+    // number of times and the session continues at whatever interval it has.
+    s_conn_param_attempts = 0;
+    if (s_conn_param_timer != nullptr) {
+      esp_timer_start_once(s_conn_param_timer, kConnParamDelayUs);
+    }
     // No AUTH has arrived yet, so the id is unknown and the lines of this
     // connection print `s=-` until it does. Cleared before the first line so it
     // can never inherit the id of the connection that just ended.
@@ -168,6 +255,11 @@ void DeviceServerCallbacks::onConnect(BLEServer* bluServer)
 // Handle Disconnect
 void DeviceServerCallbacks::onDisconnect(BLEServer* bluServer)
 {
+  // A pending interval request belongs to the link that is ending. Leaving the
+  // timer armed would let it fire against the next connection as "attempt 2".
+  if (s_conn_param_timer != nullptr) {
+    esp_timer_stop(s_conn_param_timer);
+  }
   // getConnectedCount() hasn't decremented yet when this fires, so still shows 1 at true disconnect
   const uint16_t closingConn = bleConnId;
   if (bluServer->getConnectedCount() <= 1) {
@@ -292,6 +384,15 @@ void bleSetup(SecureSession* session)
   // Must run after init(). Registered before advertising so every link that
   // ends gets a reason line, including the one lost while the board restarts.
   BLEDevice::setCustomGapHandler(logGapDisconnect);
+  if (s_conn_param_timer == nullptr) {
+    esp_timer_create_args_t args = {};
+    args.callback = &connParamTimerCb;
+    args.name = "conn_params";
+    if (esp_timer_create(&args, &s_conn_param_timer) != ESP_OK) {
+      BLE_LOGW(TAG, "connection-parameter timer unavailable");
+      s_conn_param_timer = nullptr;
+    }
+  }
   // Ask for MTU 517 so the app can send ~420 B file chunks in one write.
   esp_err_t mtuErr = BLEDevice::setMTU(517);
   BLE_LOGI(TAG, "preferred ATT MTU 517 (setMTU rc=%d)", mtuErr);

@@ -201,7 +201,9 @@ idf.py -B build_16mb_sd \
   build
 ```
 
-SD 引脚写在 `sdkconfig.defaults.16mb_mbedtls_sd` 里。换板时改那个文件，不要改代码。第一次使用前卡上没有本设备的卷，固件不会自动格式化：插卡后打开 App 的文件页，确认后点「格式化 SD 卡」。台架也可以临时加 `CONFIG_TOOTHBRIDGE_SD_FORMAT_ON_BOOT=y` 建卷（会清卡），但发布固件不要带这个选项。台架建卷时再把 `CONFIG_LOG_MAXIMUM_LEVEL_INFO=y` 和 `# CONFIG_LOG_MAXIMUM_LEVEL_VERBOSE is not set` 加进去：SDMMC 驱动的 VERBOSE 日志会让 32 GB 卡的格式化拖到几十秒。
+SD 引脚写在 `sdkconfig.defaults.16mb_mbedtls_sd` 里。换板时改那个文件，不要改代码。第一次使用前卡上没有本设备的卷，固件不会自动格式化：插卡后打开 App 的文件页，确认后点「格式化 SD 卡」。台架也可以临时加 `CONFIG_TOOTHBRIDGE_SD_FORMAT_ON_BOOT=y` 建卷（会清卡），但发布固件不要带这个选项。
+
+这个变体把 `CONFIG_LOG_MAXIMUM_LEVEL` 固定成 INFO，覆盖基线的 VERBOSE。原因有两个：SDMMC 驱动在 VERBOSE 下每 4 KB 打约 30 行，32 GB 卡的格式化会从 24 秒拖到几十秒；更严重的是套件 2 握手期间 UART 被日志占满，NimBLE 通知缓冲区分配失败（`BLE_INIT: Malloc failed`、GATT rc=6），BOARD_SIG 分片丢失，握手直接失败。不要为了调试把这个变体改回 VERBOSE 再做连接测试。
 
 ## 打发布包并签名
 

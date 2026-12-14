@@ -48,22 +48,30 @@ RESPONSE_NAMES = {
 }
 
 
-def file_caps_inner() -> bytes:
-    return bp._vi(1, 6) + bp._ld(13, b"")
+def file_caps_inner(streaming: bool = True) -> bytes:
+    # FileCapsRequest.streaming (field 1) tells firmware 0.17.0+ to report the
+    # staging-area limit. Without it the answer is capped at the PSRAM size, so
+    # a probe testing large files must set it.
+    inner = bp._vi(1, 1) if streaming else b""
+    return bp._vi(1, 6) + bp._ld(13, inner)
 
 
 def file_clear_inner() -> bytes:
     return bp._vi(1, 6) + bp._ld(14, b"")
 
 
-def file_begin_inner(tid: int, name: str, size: int, sha: bytes, mime: str) -> bytes:
+def file_begin_inner(tid: int, name: str, size: int, sha: bytes | None,
+                     mime: str, offset: int = 0) -> bytes:
     inner = (
         bp._vi(1, tid)
         + bp._ld(2, name.encode("utf-8"))
         + bp._vi(3, size)
-        + bp._ld(4, sha)
-        + bp._ld(5, mime.encode("utf-8"))
     )
+    if sha is not None:
+        inner += bp._ld(4, sha)
+    inner += bp._ld(5, mime.encode("utf-8"))
+    if offset:
+        inner += bp._vi(6, offset)
     return bp._vi(1, 6) + bp._ld(9, inner)
 
 
@@ -72,8 +80,11 @@ def file_chunk_inner(tid: int, offset: int, data: bytes) -> bytes:
     return bp._vi(1, 6) + bp._ld(10, inner)
 
 
-def file_end_inner(tid: int) -> bytes:
-    return bp._vi(1, 6) + bp._ld(11, bp._vi(1, tid))
+def file_end_inner(tid: int, sha: bytes | None = None) -> bytes:
+    inner = bp._vi(1, tid)
+    if sha is not None:
+        inner += bp._ld(3, sha)
+    return bp._vi(1, 6) + bp._ld(11, inner)
 
 
 def parse_caps(fd: bytes) -> dict:
@@ -81,11 +92,19 @@ def parse_caps(fd: bytes) -> dict:
         raise ValueError(f"short FILE_CAPS: {len(fd)}")
     protocol, phy, mtu, max_chunk, free_bytes, max_file, buffer_bytes, total_bytes = \
         struct.unpack_from("<BBHHIIII", fd)
-    return {
+    caps = {
         "protocol": protocol, "phy": phy, "mtu": mtu, "maxChunk": max_chunk,
         "freeBytes": free_bytes, "maxFile": max_file,
         "bufferBytes": buffer_bytes, "totalBytes": total_bytes,
     }
+    # v2 extension: 64-bit sizes, backend and flags (docs/PROTOCOL.md).
+    if len(fd) >= 48:
+        caps["freeBytes"] = struct.unpack_from("<Q", fd, 22)[0]
+        caps["maxFile"] = struct.unpack_from("<Q", fd, 30)[0]
+        caps["totalBytes"] = struct.unpack_from("<Q", fd, 38)[0]
+        caps["backend"] = fd[46]
+        caps["flags"] = fd[47]
+    return caps
 
 
 def parse_ack(fd: bytes) -> tuple[int, int, int]:
@@ -380,9 +399,20 @@ async def run(args) -> int:
             bp.log(f"file too large: {len(data)} > maxFile {caps['maxFile']}")
             return 5
 
-        tid = random.getrandbits(32) or 1
-        await send_inner(client, key, file_begin_inner(tid, name, len(data), sha, mime),
-                         f"FILE_BEGIN id={tid}", suite)
+        tid = args.resume_tid or (random.getrandbits(32) or 1)
+        resume_offset = args.resume_offset or 0
+        if resume_offset > len(data):
+            bp.log(f"resume offset {resume_offset} > file size {len(data)}")
+            return 5
+        # New clients send the digest with FILE_END, not BEGIN, so the file is
+        # read once. --legacy-begin-sha keeps the old shape testable.
+        begin_sha = sha if args.legacy_begin_sha else None
+        end_sha = None if args.legacy_begin_sha else sha
+        await send_inner(
+            client, key,
+            file_begin_inner(tid, name, len(data), begin_sha, mime, resume_offset),
+            f"FILE_BEGIN id={tid} offset={resume_offset}", suite,
+        )
         event = await wait_event(
             queue,
             lambda e: e[0] in (6, 9) and (e[0] == 9 or (len(e[3]) >= 9 and parse_ack(e[3])[0] == tid)),
@@ -399,15 +429,20 @@ async def run(args) -> int:
         if ack_status != 1:
             bp.log(f"unexpected BEGIN ACK status={ack_status}")
             return 6
-        bp.log("FILE_BEGIN accepted")
+        # The ACK echoes the offset the firmware will continue from, which can
+        # be smaller than the requested one when it rounds to what it staged.
+        offset = ack_received
+        bp.log(f"FILE_BEGIN accepted, continuing at {offset}")
 
         chunk_size = caps["maxChunk"]
         batch = 8
-        offset = 0
         start = time.monotonic()
         last_log = start - 1
-        while offset < len(data):
+        stop_after = args.stop_after or 0
+        while offset < len(data) and not (stop_after and offset >= stop_after):
             end = min(offset + chunk_size * batch, len(data))
+            if stop_after and end > stop_after:
+                end = min(stop_after, len(data))
             for off in range(offset, end, chunk_size):
                 chunk = data[off:off + chunk_size]
                 await send_inner(client, key, file_chunk_inner(tid, off, chunk), suite=suite)
@@ -438,8 +473,19 @@ async def run(args) -> int:
         send_elapsed = time.monotonic() - start
         bp.log(f"chunks sent in {send_elapsed:.2f}s ({len(data)/send_elapsed/1024:.1f} KiB/s)")
 
-        await send_inner(client, key, file_end_inner(tid), "FILE_END", suite)
-        event = await wait_event(queue, lambda e: e[0] in (8, 9), 30)
+        if stop_after and offset < len(data):
+            # Simulate a dropped link after a checkpoint. Do not send ABORT:
+            # that is the user cancelling, and it would keep the journal but a
+            # real client would simply vanish. The board resets on disconnect.
+            bp.log(f"stopping at {offset}/{len(data)} (--stop-after); "
+                   f"resume with --resume-tid {tid} --resume-offset {offset}")
+            return 0
+
+        # A staged store copies the file out of the staging area, so the wait
+        # scales with the size (docs/FILE_TRANSFER.md, timeouts).
+        end_timeout = max(30.0, 30.0 + (len(data) / (1024 * 1024)) * 20.0)
+        await send_inner(client, key, file_end_inner(tid, end_sha), "FILE_END", suite)
+        event = await wait_event(queue, lambda e: e[0] in (8, 9), end_timeout)
         if event is None:
             bp.log("FILE_OK timeout (USB re-enumeration / flash write)")
             return 8
@@ -488,6 +534,14 @@ def main() -> int:
     ap.add_argument("--mime", default=None, help="MIME type")
     ap.add_argument("--clear", action="store_true", help="clear UPLOADS/ after verification")
     ap.add_argument("--timeout", type=int, default=300, help="overall timeout")
+    ap.add_argument("--legacy-begin-sha", action="store_true",
+                    help="send the digest with FILE_BEGIN (pre-0.17.0 shape)")
+    ap.add_argument("--stop-after", type=int, default=0,
+                    help="stop after this many bytes without FILE_END (resume test)")
+    ap.add_argument("--resume-tid", type=int, default=0,
+                    help="continue a staged transfer with this id")
+    ap.add_argument("--resume-offset", type=int, default=0,
+                    help="staged offset to continue from")
     args = ap.parse_args()
     try:
         return asyncio.run(run(args))

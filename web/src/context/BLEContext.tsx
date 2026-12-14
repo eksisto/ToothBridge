@@ -28,6 +28,7 @@ import {
 import { parseFileCaps, type FileCaps } from "../services/fileTransfer/caps";
 import { parseFileFormatted, type FormatResult } from "../services/fileTransfer/format";
 import { FORMAT_TIMEOUT_MS } from "../services/fileTransfer/timeouts";
+import { sha256Slices } from "../services/fileTransfer/sha256";
 import { PacketQueue } from "../services/packetService/PacketQueue";
 import { CAPS, HandshakeReassembler, HANDSHAKE_TYPE, hasCapability, writeHandshakeFragment } from "../services/packetService/handshake";
 import {
@@ -177,6 +178,12 @@ function isMtuWriteRejection(error: unknown): boolean {
 interface VoidWaiter {
     resolve: () => void;
     reject: (error: Error) => void;
+}
+
+/** A non-zero transfer id; zero means "no transfer" on both sides. */
+function randomTransferId(): number {
+    const random = crypto.getRandomValues(new Uint32Array(1))[0] >>> 0;
+    return random === 0 ? 1 : random;
 }
 
 interface CapsWaiter {
@@ -392,6 +399,12 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         waiters: [],
     });
     const fileXferIdRef = useRef(0);
+    // Offset the firmware confirmed in its BEGIN ACK. A resume may be honored
+    // with a smaller offset than the app asked for; this is the one to use.
+    const fileBeginOffsetRef = useRef(0);
+    // Staged transfer a retry can continue, keyed by file identity. Kept after
+    // a failure (a disconnect is resumable) and cleared on success or cancel.
+    const fileResumeRef = useRef<{ key: string; transferId: number; offset: number } | null>(null);
 
     // Send a text string as a byte array without encryption. On AUTH,
     // cryptoSuite is the handshake intent (0 = v1, 1 = request v2).
@@ -616,9 +629,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         if (caps.maxChunk <= 0) {
             throw new FileTransferError("linkTooSmall", "BLE link MTU is too small for file transfer");
         }
-
-        const buffer = new Uint8Array(await file.arrayBuffer());
-        if (buffer.length > caps.maxFile) {
+        if (file.size > caps.maxFile) {
             throw new FileTransferError(
                 "fileTooLarge",
                 `File is too large for the device (max ${caps.maxFile} bytes)`,
@@ -626,7 +637,17 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             );
         }
 
-        const sha = new Uint8Array(await crypto.subtle.digest("SHA-256", buffer));
+        // Resume bookkeeping. A retry of the same file after a dropped link
+        // continues the transfer the firmware staged: same transfer id, from
+        // the last offset the firmware acknowledged. A different file, or a
+        // fresh install of this module, starts from zero.
+        const resumeKey = `${file.name}|${file.size}|${file.lastModified}`;
+        const pending = fileResumeRef.current;
+        const resuming = pending !== null && pending.key === resumeKey && pending.offset > 0;
+        const transferId = resuming && pending !== null
+            ? pending.transferId
+            : randomTransferId();
+
         // FileBeginPacket must fit in a single ATT write. Measured serialized
         // sizes: 120 B name + 40 B mime = 271 B (MTU 517), 64 + 24 = 199 B
         // (MTU 256), 32 + 0 = 138 B (MTU 160). Keep low-MTU links usable
@@ -637,11 +658,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         const maxMimeBytes = caps.mtu >= 400 ? 40 : caps.mtu >= 240 ? 24 : 0;
         const safeName = truncateFileName(file.name || "file.bin", maxNameBytes);
         const mime = truncateUtf8(file.type || "", maxMimeBytes);
-        const random = crypto.getRandomValues(new Uint32Array(1))[0] >>> 0;
-        const transferId = random === 0 ? 1 : random;
 
         fileXferIdRef.current = transferId;
         fileAckRef.current = { received: 0, waiters: [] };
+        fileBeginOffsetRef.current = 0;
 
         const waitForAck = (min: number, timeoutMs: number) =>
             new Promise<void>((resolve, reject) => {
@@ -712,38 +732,78 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                     },
                 };
                 fileDoneWaiter.current = waiter;
-                // The firmware stages in PSRAM and writes the whole file on
-                // END, so this budget scales with the file (timeouts.ts).
+                // The store step copies the staged file into UPLOADS/ (or
+                // writes the PSRAM buffer), so this budget scales with the
+                // file: timeouts.ts.
                 timer = setTimeout(
                     () => waiter.reject(new Error("File store timeout")),
-                    storeTimeoutMs(buffer.length)
+                    storeTimeoutMs(file.size)
                 );
             });
 
-        setFileTransferActive(true);
-        try {
+        // Sends FILE_BEGIN and waits for its ACK. Returns the offset the
+        // firmware will continue from: 0 for a new transfer, or the staged
+        // offset for a resume (which is never larger than what was asked).
+        const sendBegin = async (offset: number): Promise<number> => {
             const begin = waitForBegin();
             await sendFilePayload(
-                createFileBeginPacket(transferId, safeName, buffer.length, sha, mime)
+                createFileBeginPacket(transferId, safeName, file.size, null, mime, offset)
             );
             await begin;
+            return fileBeginOffsetRef.current;
+        };
+
+        setFileTransferActive(true);
+        let stored = false;
+        try {
+            // Hash the file in bounded slices before BEGIN. Web Crypto cannot
+            // hash incrementally, and a resume covers a prefix this browser
+            // will not read again, so the digest has to come from one pass over
+            // the file rather than from the bytes actually sent.
+            const sha = await sha256Slices(file.size, (start, end) =>
+                file.slice(start, end).arrayBuffer()
+            );
+
+            let sent: number;
+            try {
+                sent = await sendBegin(resuming && pending !== null ? pending.offset : 0);
+            } catch (error) {
+                if (!resuming) throw error;
+                // The staged copy is gone: the card was formatted, the device
+                // rebooted with a build without staging, or the journal did not
+                // match. Start over instead of making the user do it.
+                console.warn("[FileTransfer] resume rejected, restarting from 0", error);
+                sent = await sendBegin(0);
+            }
+            // Until the first chunk ACK, this is the only safe resume point.
+            fileResumeRef.current = { key: resumeKey, transferId, offset: sent };
 
             const chunkSize = Math.min(420, caps.maxChunk);
             const batchSize = 8;
-            let sent = 0;
+            const batchBytes = chunkSize * batchSize;
+            const bytesThisRun = file.size - sent;
             const sendStart = performance.now();
-            onProgress?.({ sent: 0, total: buffer.length, phase: "sending" });
+            onProgress?.({ sent, total: file.size, phase: "sending" });
 
-            while (sent < buffer.length) {
-                const batch: { offset: number; data: Uint8Array }[] = [];
-                for (let i = 0; i < batchSize && sent < buffer.length; i++) {
-                    const end = Math.min(sent + chunkSize, buffer.length);
-                    batch.push({ offset: sent, data: buffer.slice(sent, end) });
-                    sent = end;
+            while (sent < file.size) {
+                // One bounded read per batch: 8 chunks of ~420 B, not the whole
+                // file. This is what keeps peak memory constant.
+                const batchEnd = Math.min(sent + batchBytes, file.size);
+                const data = new Uint8Array(
+                    await file.slice(sent, batchEnd).arrayBuffer()
+                );
+                if (data.length !== batchEnd - sent) {
+                    throw new Error("Short read from the local file");
                 }
-                const endOffset = sent;
 
-                const packets = await Promise.all(batch.map(async (chunk) => {
+                const chunks: { offset: number; data: Uint8Array }[] = [];
+                for (let local = 0; local < data.length; ) {
+                    const n = Math.min(chunkSize, data.length - local);
+                    chunks.push({ offset: sent + local, data: data.subarray(local, local + n) });
+                    local += n;
+                }
+
+                const packets = await Promise.all(chunks.map(async (chunk) => {
                     const payload = createFileChunkPacket(transferId, chunk.offset, chunk.data);
                     const generator = createEncryptedPackets(0, payload, false, 0);
                     const next = await generator.next();
@@ -757,25 +817,32 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
                 // Firmware ACKs every 8 chunks (or on the final chunk). Waiting
                 // here keeps its 32-slot packet queue from overflowing.
-                await waitForAck(endOffset, ACK_TIMEOUT_MS);
-                onProgress?.({ sent, total: buffer.length, phase: "sending" });
+                await waitForAck(batchEnd, ACK_TIMEOUT_MS);
+                sent = batchEnd;
+                // The ACK is sent only after the firmware checkpointed the
+                // staged bytes, so this offset is resumable.
+                fileResumeRef.current = { key: resumeKey, transferId, offset: sent };
+                onProgress?.({ sent, total: file.size, phase: "sending" });
             }
 
             const sendElapsed = (performance.now() - sendStart) / 1000;
             if (sendElapsed > 0) {
                 console.log(
-                    `[FileTransfer] ${buffer.length} B chunks in ${sendElapsed.toFixed(2)}s ` +
-                    `(${(buffer.length / sendElapsed / 1024).toFixed(1)} KiB/s), ` +
+                    `[FileTransfer] ${bytesThisRun} B chunks in ${sendElapsed.toFixed(2)}s ` +
+                    `(${(bytesThisRun / sendElapsed / 1024).toFixed(1)} KiB/s), ` +
                     `mtu=${caps.mtu}, phy=${caps.phy}, chunk=${chunkSize}`
                 );
             }
 
             const done = waitForDone();
-            onProgress?.({ sent: buffer.length, total: buffer.length, phase: "storing" });
-            await sendFilePayload(createFileEndPacket(transferId));
+            onProgress?.({ sent: file.size, total: file.size, phase: "storing" });
+            // The digest travels with END since firmware 0.17.0: BEGIN carried
+            // none, and the firmware verifies it after writing the whole file.
+            await sendFilePayload(createFileEndPacket(transferId, sha));
             await done;
+            stored = true;
             console.log(
-                `[FileTransfer] stored ${buffer.length} B, total ` +
+                `[FileTransfer] stored ${file.size} B, total ` +
                 `${((performance.now() - sendStart) / 1000).toFixed(2)}s (incl. USB re-enum)`
             );
             void requestFileCaps();
@@ -783,6 +850,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             void sendFilePayload(createFileAbortPacket(transferId)).catch(() => {});
             throw error;
         } finally {
+            if (stored) fileResumeRef.current = null;
             fileXferIdRef.current = 0;
             fileAckRef.current = { received: 0, waiters: [] };
             fileBeginWaiter.current = null;
@@ -814,6 +882,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         for (const waiter of fileAckRef.current.waiters) waiter.reject(aborted);
         fileAckRef.current.waiters = [];
         fileXferIdRef.current = 0;
+        // The user chose to stop; the next send starts from zero.
+        fileResumeRef.current = null;
     }, [sendFilePayload]);
 
     // Cancel any in-flight VERIFY exchange (timer + stored nonce)
@@ -1715,6 +1785,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                                 const received = view.getUint32(4, true);
                                 const status = fd[8];
                                 if (status === 1) {
+                                    fileBeginOffsetRef.current = received;
                                     fileBeginWaiter.current?.resolve();
                                     fileBeginWaiter.current = null;
                                 } else {

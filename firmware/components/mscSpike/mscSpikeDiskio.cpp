@@ -51,12 +51,20 @@ DRESULT diskRead(BYTE pdrv, BYTE* buff, uint32_t sector, unsigned count)
 {
   (void)pdrv;
   if (s_storage == nullptr) return RES_NOTRDY;
-  switch (s_storage->readSectors(sector, buff, count)) {
+  const int err = s_storage->readSectors(sector, buff, count);
+  switch (err) {
     case storage::kStorageOk:
       return RES_OK;
     case storage::kStorageErrNotReady:
       return RES_NOTRDY;
     default:
+      // The mount error the caller reports is only "mount failed (N)". On a
+      // card that has just taken a long write, the difference between "the
+      // card stopped answering" and "the cipher rejected a sector" is the
+      // whole diagnosis, so log the storage code with the range.
+      ESP_LOGW(TAG, "read lba=%lu count=%u failed: %s",
+               (unsigned long)sector, count,
+               storage::StorageErrorName(err));
       return RES_ERROR;
   }
 }

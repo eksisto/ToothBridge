@@ -1,7 +1,7 @@
 // FILE_CAPS payload parsing shared by the BLE context and its tests.
 //
 // Layout (little-endian), docs/PROTOCOL.md "FILE_CAPS":
-//   0  protocol u8 (2 from firmware 0.16.0)
+//   0  protocol u8 (2 from firmware 0.16.0; 0.17.0 adds flag bit 4)
 //   1  phy u8 (0 unknown, 1 = 1M, 2 = 2M)
 //   2  mtu u16
 //   4  maxChunk u16

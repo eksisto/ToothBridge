@@ -45,11 +45,17 @@ struct StorageStatus {
   // not have to take the lock a second time through supportsSecureErase().
   bool supports_secure_erase = false;
   uint32_t volume_sectors = 0;
+  // Sectors of the transfer staging area between the volume and the header
+  // copies. Non-zero only on an SD volume when this build reserved one; the
+  // internal partition keeps the whole-file PSRAM path.
+  uint32_t staging_sectors = 0;
+  uint64_t staging_bytes = 0;
   uint64_t total_bytes = 0;
   uint64_t free_bytes = 0;
-  // Largest file that fits: the smaller of the volume and the last reported
-  // free space, less the FatFS metadata margin below. Zero until either is
-  // known.
+  // Largest file that fits: the volume or the last reported free space,
+  // whichever is smaller, less the FatFS metadata margin below, and capped at
+  // the staging area when there is one (a file larger than the staging area
+  // cannot be received in one transfer). Zero until the geometry is known.
   uint64_t max_file = 0;
 };
 
@@ -109,15 +115,25 @@ struct StoragePlatform {
   // Optional interrupt-backed wake-up for the storage task. Null means the
   // caller must poll card_level() on a timer.
   CardEventWaiter card_event = nullptr;
+
+  // Sectors to reserve between the volume and the header copies for the
+  // transfer staging area on an SD card. Zero disables staging (cards then
+  // fall back to the whole-file PSRAM path). Only the card uses this: the
+  // internal partition keeps its whole size.
+  //
+  // The value is part of the on-medium layout, not a tuning knob: a build with
+  // a different value cannot mount the volume another build formatted.
+  uint32_t staging_sectors = 0;
 };
 
 // Owns the one active volume: backend, header, XTS layer, geometry.
 //
-// Phase 3 scope (docs/SD_STORAGE_PLAN.md 9): the internal volume and the microSD
-// card, plus the hot-plug inputs a caller needs. Debounce and the decision to
-// switch live in the caller (mscSpike's storage task), because that decision
-// depends on whether a file transfer or a format is in flight - knowledge this
-// class does not have. What the manager owns is the socket state: cardPresent()
+// Scope (docs/SD_STORAGE_PLAN.md 9, phases 2-4): the internal volume and the
+// microSD card, the transfer staging area at the end of a card, and the
+// hot-plug inputs a caller needs. Debounce and the decision to switch live in
+// the caller (mscSpike's storage task), because that decision depends on
+// whether a file transfer or a format is in flight - knowledge this class does
+// not have. What the manager owns is the socket state: cardPresent()
 // reads the pin, waitForCardEvent() sleeps on the interrupt, noteSdState()
 // records a verdict the caller discovered after open().
 //
@@ -125,7 +141,9 @@ struct StoragePlatform {
 //
 //   * Nothing outside this class sees ciphertext or a raw header sector.
 //     readSectors/writeSectors go through SecureBlockDevice, which refuses the
-//     16 header sectors; the header itself is only ever touched here.
+//     16 header sectors; the header itself is only ever touched here. The
+//     staging area is reachable only through stagingRead/stagingWrite, which
+//     are indexed from the start of that area.
 //   * A medium that fails an I/O operation is never formatted. A read error
 //     means the bus or the card is unhappy, not that the disk is blank, and
 //     answering it with a format is how a user's volume gets destroyed.
@@ -211,8 +229,7 @@ class StorageManager {
   // failure the caller must treat the count as unknown, not as "partly done".
   // A range outside [0, volumeSectors()) is rejected before the medium is
   // touched and returns kStorageErrRange.
-  int readSectors(uint32_t lba, void* buf, size_t count);
-  // Same as readSectors(), but never waits for the manager lock. Returns
+  int readSectors(uint32_t lba, void* buf, size_t count);  // Same as readSectors(), but never waits for the manager lock. Returns
   // kStorageErrNotReady when another operation (a format or a card switch)
   // currently owns it, which lets the USB MSC callback answer NOT READY instead
   // of blocking the TinyUSB task - and HID with it - for the minutes a secure
@@ -224,6 +241,19 @@ class StorageManager {
   // Pushes buffered writes to the medium. Must happen before the host can read
   // what FatFS just wrote, or it sees the previous contents of those blocks.
   int flush();
+
+  // Sectors reserved for staged transfers. Zero when the active volume has no
+  // staging area (internal volume, or an SD build with staging disabled).
+  uint32_t stagingSectors() const;
+
+  // Sector access to the staging area, indexed from 0. The area is encrypted
+  // with the same volume key as the volume, and its XTS tweaks use the physical
+  // LBA, so a sector cannot be swapped between the two regions. No caller other
+  // than the file-transfer code has business here: FatFS and the host see only
+  // [0, volumeSectors()).
+  int stagingRead(uint32_t lba, void* buf, size_t count);
+  int stagingWrite(uint32_t lba, const void* buf, size_t count);
+  int stagingSync();
 
   // Rebuilds the volume: erase the medium, mint a new volume key, write the
   // header with kHeaderFlagFormatting, let `mkfs` lay down a filesystem, then
@@ -336,6 +366,8 @@ class StorageManager {
   std::unique_ptr<KeyWrapper> wrapper_;
   std::unique_ptr<VolumeHeaderStore> headers_;
   SecureBlockDevice sectors_;
+  // Same medium, same key, separate range. See SecureBlockDevice::begin().
+  SecureBlockDevice staging_;
 
   // Recursive: the mkfs hook calls writeSectors() from inside format().
   mutable std::recursive_mutex mutex_;
@@ -349,6 +381,7 @@ class StorageManager {
   bool sd_present_ = false;
   uint32_t backend_sectors_ = 0;
   uint32_t volume_sectors_ = 0;
+  uint32_t staging_sectors_ = 0;
   uint64_t free_bytes_ = 0;
   char drive_[3] = {'0', ':', '\0'};
 };

@@ -3,6 +3,11 @@
 # Verify the read-only ToothBridge MSC volume on this Linux host.
 # Run after tools/flash_supermini.sh and after the board re-enumerates.
 #
+# Works for both volume kinds: the internal partition carries the compatibility
+# test files at the root, an SD card carries only UPLOADS/ (docs/FILE_TRANSFER.md).
+# The test-file block is skipped when README.TXT is absent; UPLOADS/ is required
+# on both.
+#
 # Usage: tools/verify_msc.sh [BLOCK_DEVICE]
 #   If no device is given, a volume labelled TOOTHBRIDGE is used; the first
 #   spike build has no label yet, so it falls back to a 2.4 MB vfat partition.
@@ -71,13 +76,25 @@ echo
 ls -la "$MNT"
 echo
 
-cp "$MNT/README.TXT" /tmp/toothpaste_readme.txt && echo "PASS: README copied"
-cp "$MNT/PATTERN.BIN" /tmp/toothpaste_pattern.bin && echo "PASS: PATTERN.BIN copied ($(stat -c%s /tmp/toothpaste_pattern.bin) bytes)"
-cp "$MNT/IMAGE.BMP" /tmp/toothpaste_image.bmp && echo "PASS: IMAGE.BMP copied"
-cp "$MNT/Long File Name - Test 0123456789.txt" /tmp/toothpaste_long.txt && echo "PASS: long filename copied"
-cp "$MNT/FOLDER/INSIDE.TXT" /tmp/toothpaste_inside.txt && echo "PASS: subdirectory copied"
+if [[ -f "$MNT/README.TXT" ]]; then
+  cp "$MNT/README.TXT" /tmp/toothpaste_readme.txt && echo "PASS: README copied"
+  cp "$MNT/PATTERN.BIN" /tmp/toothpaste_pattern.bin && echo "PASS: PATTERN.BIN copied ($(stat -c%s /tmp/toothpaste_pattern.bin) bytes)"
+  cp "$MNT/IMAGE.BMP" /tmp/toothpaste_image.bmp && echo "PASS: IMAGE.BMP copied"
+  cp "$MNT/Long File Name - Test 0123456789.txt" /tmp/toothpaste_long.txt && echo "PASS: long filename copied"
+  cp "$MNT/FOLDER/INSIDE.TXT" /tmp/toothpaste_inside.txt && echo "PASS: subdirectory copied"
+  echo -n "BMP type: "; file -b /tmp/toothpaste_image.bmp
+else
+  # SD volumes do not get the compatibility files: they belong to the internal
+  # cache and would pollute a user's card (docs/SD_STORAGE_PLAN.md 5.9).
+  echo "SKIP: compatibility test files absent (SD-style volume)"
+fi
 
-echo -n "BMP type: "; file -b /tmp/toothpaste_image.bmp
+if [[ -d "$MNT/UPLOADS" ]]; then
+  echo "PASS: UPLOADS/ present"
+else
+  echo "FAIL: UPLOADS/ missing" >&2
+  exit 1
+fi
 
 echo
 # With tud_msc_is_writable_cb() returning false the kernel should mount the

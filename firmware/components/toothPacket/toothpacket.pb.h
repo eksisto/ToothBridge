@@ -183,8 +183,16 @@ typedef struct _toothpaste_FileBeginPacket {
     uint32_t transferId;
     char name[121]; /* 120 bytes of UTF-8 content (array is 121 with the NUL) */
     uint32_t size; /* total file size */
-    toothpaste_FileBeginPacket_sha256_t sha256; /* 32 bytes */
+    /* SHA-256 of the whole file (32 bytes). Optional since 0.17.0: a client that
+ streams the file computes the digest while reading and sends it in
+ FileEndPacket.sha256 instead. At least one of the two must be present. */
+    toothpaste_FileBeginPacket_sha256_t sha256;
     char mime[41]; /* 40 bytes of content, optional (array is 41) */
+    /* Bytes already staged for this transferId, for resuming after a dropped
+ link. 0 (or absent) starts a new transfer. The firmware accepts a
+ non-zero value only when the staged metadata matches transferId, size and
+ name; otherwise it rejects the BEGIN and the client restarts at 0. */
+    uint32_t offset;
 } toothpaste_FileBeginPacket;
 
 typedef PB_BYTES_ARRAY_T(420) toothpaste_FileChunkPacket_data_t;
@@ -194,8 +202,12 @@ typedef struct _toothpaste_FileChunkPacket {
     toothpaste_FileChunkPacket_data_t data; /* 420 bytes max (app uses less for low MTU) */
 } toothpaste_FileChunkPacket;
 
+typedef PB_BYTES_ARRAY_T(32) toothpaste_FileEndPacket_sha256_t;
 typedef struct _toothpaste_FileEndPacket {
     uint32_t transferId;
+    /* SHA-256 over the whole file. Required when FileBeginPacket.sha256 was
+ empty (streaming clients); verified after the whole file is written. */
+    toothpaste_FileEndPacket_sha256_t sha256;
 } toothpaste_FileEndPacket;
 
 typedef struct _toothpaste_FileAbortPacket {
@@ -204,7 +216,13 @@ typedef struct _toothpaste_FileAbortPacket {
 
 /* Ask the firmware for MTU, chunk size, PSRAM/flash limits. */
 typedef struct _toothpaste_FileCapsRequest {
-    char dummy_field;
+    /* The client understands staged (streamed) transfers: it reads the file in
+ slices, lets the firmware stage large files on the card, and computes the
+ digest incrementally. Firmware 0.17.0 answers such a client with the
+ staging area's maxFile; a request without this flag gets the PSRAM-sized
+ ceiling, so a pre-0.17.0 client keeps the limits its timeouts were built
+ for even when it talks to newer firmware. */
+    bool streaming;
 } toothpaste_FileCapsRequest;
 
 /* Delete all app-uploaded files (UPLOADS directory), keep the spike test files. */
@@ -297,9 +315,9 @@ extern "C" {
 #define toothpaste_ConsumerControlPacket_init_default {0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0}
 #define toothpaste_MouseJigglePacket_init_default {0}
 #define toothpaste_VerifyPacket_init_default     {{0, {0}}, {0, {0}}}
-#define toothpaste_FileBeginPacket_init_default  {0, "", 0, {0, {0}}, ""}
+#define toothpaste_FileBeginPacket_init_default  {0, "", 0, {0, {0}}, "", 0}
 #define toothpaste_FileChunkPacket_init_default  {0, 0, {0, {0}}}
-#define toothpaste_FileEndPacket_init_default    {0}
+#define toothpaste_FileEndPacket_init_default    {0, {0, {0}}}
 #define toothpaste_FileAbortPacket_init_default  {0}
 #define toothpaste_FileCapsRequest_init_default  {0}
 #define toothpaste_FileClearRequest_init_default {0}
@@ -316,9 +334,9 @@ extern "C" {
 #define toothpaste_ConsumerControlPacket_init_zero {0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0}
 #define toothpaste_MouseJigglePacket_init_zero   {0}
 #define toothpaste_VerifyPacket_init_zero        {{0, {0}}, {0, {0}}}
-#define toothpaste_FileBeginPacket_init_zero     {0, "", 0, {0, {0}}, ""}
+#define toothpaste_FileBeginPacket_init_zero     {0, "", 0, {0, {0}}, "", 0}
 #define toothpaste_FileChunkPacket_init_zero     {0, 0, {0, {0}}}
-#define toothpaste_FileEndPacket_init_zero       {0}
+#define toothpaste_FileEndPacket_init_zero       {0, {0, {0}}}
 #define toothpaste_FileAbortPacket_init_zero     {0}
 #define toothpaste_FileCapsRequest_init_zero     {0}
 #define toothpaste_FileClearRequest_init_zero    {0}
@@ -369,11 +387,14 @@ extern "C" {
 #define toothpaste_FileBeginPacket_size_tag      3
 #define toothpaste_FileBeginPacket_sha256_tag    4
 #define toothpaste_FileBeginPacket_mime_tag      5
+#define toothpaste_FileBeginPacket_offset_tag    6
 #define toothpaste_FileChunkPacket_transferId_tag 1
 #define toothpaste_FileChunkPacket_offset_tag    2
 #define toothpaste_FileChunkPacket_data_tag      3
 #define toothpaste_FileEndPacket_transferId_tag  1
+#define toothpaste_FileEndPacket_sha256_tag      3
 #define toothpaste_FileAbortPacket_transferId_tag 1
+#define toothpaste_FileCapsRequest_streaming_tag 1
 #define toothpaste_FileFormatRequest_confirm_tag 1
 #define toothpaste_FileFormatRequest_secureErase_tag 2
 #define toothpaste_EncryptedData_packetType_tag  1
@@ -515,7 +536,8 @@ X(a, STATIC,   SINGULAR, UINT32,   transferId,        1) \
 X(a, STATIC,   SINGULAR, STRING,   name,              2) \
 X(a, STATIC,   SINGULAR, UINT32,   size,              3) \
 X(a, STATIC,   SINGULAR, BYTES,    sha256,            4) \
-X(a, STATIC,   SINGULAR, STRING,   mime,              5)
+X(a, STATIC,   SINGULAR, STRING,   mime,              5) \
+X(a, STATIC,   SINGULAR, UINT32,   offset,            6)
 #define toothpaste_FileBeginPacket_CALLBACK NULL
 #define toothpaste_FileBeginPacket_DEFAULT NULL
 
@@ -527,7 +549,8 @@ X(a, STATIC,   SINGULAR, BYTES,    data,              3)
 #define toothpaste_FileChunkPacket_DEFAULT NULL
 
 #define toothpaste_FileEndPacket_FIELDLIST(X, a) \
-X(a, STATIC,   SINGULAR, UINT32,   transferId,        1)
+X(a, STATIC,   SINGULAR, UINT32,   transferId,        1) \
+X(a, STATIC,   SINGULAR, BYTES,    sha256,            3)
 #define toothpaste_FileEndPacket_CALLBACK NULL
 #define toothpaste_FileEndPacket_DEFAULT NULL
 
@@ -537,7 +560,7 @@ X(a, STATIC,   SINGULAR, UINT32,   transferId,        1)
 #define toothpaste_FileAbortPacket_DEFAULT NULL
 
 #define toothpaste_FileCapsRequest_FIELDLIST(X, a) \
-
+X(a, STATIC,   SINGULAR, BOOL,     streaming,         1)
 #define toothpaste_FileCapsRequest_CALLBACK NULL
 #define toothpaste_FileCapsRequest_DEFAULT NULL
 
@@ -599,11 +622,11 @@ extern const pb_msgdesc_t toothpaste_FileFormatRequest_msg;
 #define toothpaste_DataPacket_size               534
 #define toothpaste_EncryptedData_size            535
 #define toothpaste_FileAbortPacket_size          6
-#define toothpaste_FileBeginPacket_size          210
-#define toothpaste_FileCapsRequest_size          0
+#define toothpaste_FileBeginPacket_size          216
+#define toothpaste_FileCapsRequest_size          2
 #define toothpaste_FileChunkPacket_size          435
 #define toothpaste_FileClearRequest_size         0
-#define toothpaste_FileEndPacket_size            6
+#define toothpaste_FileEndPacket_size            40
 #define toothpaste_FileFormatRequest_size        4
 #define toothpaste_Frame_size                    22
 #define toothpaste_HandshakePacket_size          451

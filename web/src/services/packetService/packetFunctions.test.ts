@@ -9,6 +9,8 @@ import {
     createMouseStream,
     createUnencryptedPacket,
     createFileFormatRequest,
+    createFileBeginPacket,
+    createFileEndPacket,
     isVersionCompatible,
     VERIFY_MIN_FIRMWARE_VERSION,
 } from "./packetFunctions";
@@ -243,5 +245,36 @@ describe("createUnencryptedPacket (AUTH) session id", () => {
         // 10-byte varint case is the wire bound the board must still accept.
         const bytes = createUnencryptedPacket("a".repeat(32), 2, Number.MAX_SAFE_INTEGER);
         expect(bytes.length).toBeLessThan(514);
+    });
+});
+
+describe("file transfer builders", () => {
+    it("sends a resume offset in FILE_BEGIN", () => {
+        const begin = createFileBeginPacket(7, "a.bin", 4096, null, "", 1024);
+        expect(begin.packetData.case).toBe("fileBeginPacket");
+        if (begin.packetData.case === "fileBeginPacket") {
+            expect(begin.packetData.value.offset).toBe(1024);
+            // A streaming client sends no digest with BEGIN; the firmware reads
+            // the empty field and waits for FILE_END.sha256.
+            expect(begin.packetData.value.sha256.length).toBe(0);
+        }
+        const fresh = createFileBeginPacket(8, "a.bin", 4096, null, "");
+        if (fresh.packetData.case === "fileBeginPacket") {
+            expect(fresh.packetData.value.offset).toBe(0);
+        }
+    });
+
+    it("carries the digest with FILE_END when BEGIN had none", () => {
+        const sha = new Uint8Array(32).fill(0xab);
+        const end = createFileEndPacket(7, sha);
+        expect(end.packetData.case).toBe("fileEndPacket");
+        if (end.packetData.case === "fileEndPacket") {
+            expect(end.packetData.value.transferId).toBe(7);
+            expect(Array.from(end.packetData.value.sha256)).toEqual(Array.from(sha));
+        }
+        const legacy = createFileEndPacket(7);
+        if (legacy.packetData.case === "fileEndPacket") {
+            expect(legacy.packetData.value.sha256.length).toBe(0);
+        }
     });
 });

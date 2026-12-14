@@ -248,12 +248,19 @@ function createFileEncryptedData(
     });
 }
 
+/**
+ * FILE_BEGIN. `sha256` may be null since firmware 0.17.0: a streaming client
+ * sends the digest with FILE_END instead, and the firmware checks it after the
+ * whole file has been written. `offset` resumes a staged transfer after a
+ * dropped link; 0 starts a new one.
+ */
 export function createFileBeginPacket(
     transferId: number,
     name: string,
     size: number,
-    sha256: Uint8Array,
-    mime: string
+    sha256: Uint8Array | null,
+    mime: string,
+    offset = 0
 ): EncryptedData {
     return createFileEncryptedData({
         case: "fileBeginPacket",
@@ -261,8 +268,9 @@ export function createFileBeginPacket(
             transferId,
             name,
             size,
-            sha256,
+            sha256: sha256 ?? new Uint8Array(),
             mime,
+            offset,
         }),
     });
 }
@@ -282,10 +290,20 @@ export function createFileChunkPacket(
     });
 }
 
-export function createFileEndPacket(transferId: number): EncryptedData {
+/**
+ * FILE_END. `sha256` carries the digest when FILE_BEGIN had none; passing null
+ * leaves the field empty and the firmware verifies the digest from BEGIN.
+ */
+export function createFileEndPacket(
+    transferId: number,
+    sha256: Uint8Array | null = null,
+): EncryptedData {
     return createFileEncryptedData({
         case: "fileEndPacket",
-        value: create(ToothPacketPB.FileEndPacketSchema, { transferId }),
+        value: create(ToothPacketPB.FileEndPacketSchema, {
+            transferId,
+            sha256: sha256 ?? new Uint8Array(),
+        }),
     });
 }
 
@@ -296,10 +314,16 @@ export function createFileAbortPacket(transferId: number): EncryptedData {
     });
 }
 
-export function createFileCapsRequest(): EncryptedData {
+/**
+ * FILE_CAPS request. `streaming` tells firmware 0.17.0+ that this client
+ * understands staged transfers and reports the staging area's maxFile; a
+ * client that leaves it false keeps the PSRAM-sized ceiling its timeouts were
+ * built for.
+ */
+export function createFileCapsRequest(streaming = true): EncryptedData {
     return createFileEncryptedData({
         case: "fileCapsRequest",
-        value: create(ToothPacketPB.FileCapsRequestSchema, {}),
+        value: create(ToothPacketPB.FileCapsRequestSchema, { streaming }),
     });
 }
 

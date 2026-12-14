@@ -15,14 +15,29 @@ bool SecureBlockDevice::begin(BlockDevice* backend, XtsCipher* cipher,
                               const uint8_t volume_id[kVolumeIdBytes],
                               const uint8_t volume_key[kXtsKeyBytes])
 {
+  if (backend == nullptr) {
+    return false;
+  }
+  return begin(backend, cipher, volume_id, volume_key, 0,
+               VolumeSectors(backend->sectorCount()));
+}
+
+bool SecureBlockDevice::begin(BlockDevice* backend, XtsCipher* cipher,
+                              const uint8_t volume_id[kVolumeIdBytes],
+                              const uint8_t volume_key[kXtsKeyBytes],
+                              uint32_t first_sector, uint32_t sector_count)
+{
   std::lock_guard<std::mutex> lock(mutex_);
   endLocked();
 
-  if (backend == nullptr || cipher == nullptr) {
+  if (backend == nullptr || cipher == nullptr || sector_count == 0) {
     return false;
   }
-  const uint32_t volume_sectors = VolumeSectors(backend->sectorCount());
-  if (volume_sectors == 0) {
+  // The region must live inside the medium. Overflow-safe: first_sector is
+  // compared before the sum is formed.
+  const uint32_t backend_sectors = backend->sectorCount();
+  if (first_sector >= backend_sectors ||
+      sector_count > backend_sectors - first_sector) {
     return false;
   }
   if (!cipher->setKey(volume_key)) {
@@ -31,7 +46,8 @@ bool SecureBlockDevice::begin(BlockDevice* backend, XtsCipher* cipher,
 
   backend_ = backend;
   cipher_ = cipher;
-  volume_sectors_ = volume_sectors;
+  first_sector_ = first_sector;
+  sector_count_ = sector_count;
   // XTS tweaks only use the first 8 bytes of the volume ID; the rest is
   // reserved for future formats that need a longer tweak.
   std::memcpy(volume_prefix_, volume_id, sizeof(volume_prefix_));
@@ -51,7 +67,8 @@ void SecureBlockDevice::endLocked()
   }
   backend_ = nullptr;
   cipher_ = nullptr;
-  volume_sectors_ = 0;
+  first_sector_ = 0;
+  sector_count_ = 0;
   secureZero(volume_prefix_, sizeof(volume_prefix_));
   secureZero(chunk_, sizeof(chunk_));
 }
@@ -71,10 +88,10 @@ bool SecureBlockDevice::inRange(uint32_t lba, uint32_t count) const
   if (count == 0) {
     return true;
   }
-  if (lba >= volume_sectors_) {
+  if (lba >= sector_count_) {
     return false;
   }
-  return count <= volume_sectors_ - lba;
+  return count <= sector_count_ - lba;
 }
 
 bool SecureBlockDevice::read(uint32_t lba, void* dst, uint32_t count)
@@ -91,12 +108,16 @@ bool SecureBlockDevice::read(uint32_t lba, void* dst, uint32_t count)
   auto* out = static_cast<uint8_t*>(dst);
   while (count > 0) {
     const uint32_t n = count < kChunkSectors ? count : kChunkSectors;
-    if (!backend_->read(lba, chunk_, n)) {
+    // The caller's LBA is relative to this view; the medium address and the
+    // tweak both use the physical one. Using `lba` for the backend read would
+    // read the volume's own sectors for the staging view.
+    const uint32_t physical = first_sector_ + lba;
+    if (!backend_->read(physical, chunk_, n)) {
       return false;
     }
     for (uint32_t i = 0; i < n; i++) {
       uint8_t tweak[kXtsTweakBytes];
-      TweakFor(volume_prefix_, lba + i, tweak);
+      TweakFor(volume_prefix_, static_cast<uint64_t>(physical) + i, tweak);
       if (!cipher_->crypt(XtsCipher::Direction::kDecrypt, tweak,
                           chunk_ + i * kSectorSize)) {
         return false;
@@ -124,16 +145,20 @@ bool SecureBlockDevice::write(uint32_t lba, const void* src, uint32_t count)
   const auto* in = static_cast<const uint8_t*>(src);
   while (count > 0) {
     const uint32_t n = count < kChunkSectors ? count : kChunkSectors;
+    // Same split as read(): the write goes to the physical sector, the tweak
+    // names it. Writing at `lba` was how the staging area's first sector ended
+    // up replacing the volume's MBR.
+    const uint32_t physical = first_sector_ + lba;
     std::memcpy(chunk_, in, n * kSectorSize);
     for (uint32_t i = 0; i < n; i++) {
       uint8_t tweak[kXtsTweakBytes];
-      TweakFor(volume_prefix_, lba + i, tweak);
+      TweakFor(volume_prefix_, static_cast<uint64_t>(physical) + i, tweak);
       if (!cipher_->crypt(XtsCipher::Direction::kEncrypt, tweak,
                           chunk_ + i * kSectorSize)) {
         return false;
       }
     }
-    if (!backend_->write(lba, chunk_, n)) {
+    if (!backend_->write(physical, chunk_, n)) {
       return false;
     }
     in += n * kSectorSize;

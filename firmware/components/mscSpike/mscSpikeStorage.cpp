@@ -111,7 +111,14 @@ bool mountFatForWrite(char* err, size_t errlen)
 
   FRESULT fr = f_mount(&s_fs, mscdisk::drive(), 1);
   if (fr != FR_OK) {
-    setErr(err, errlen, "mount failed");
+    // The FRESULT tells the difference between a medium that stopped answering
+    // (FR_DISK_ERR), a volume that no longer looks like FAT (FR_NO_FILESYSTEM)
+    // and a driver that reports no medium (FR_NOT_READY). The caller only sees
+    // a short message, so it has to be in the log.
+    MSC_LOGW(TAG, "mount for write failed: FRESULT %d", (int)fr);
+    char msg[48];
+    snprintf(msg, sizeof(msg), "mount failed (%d)", (int)fr);
+    setErr(err, errlen, msg);
     return false;
   }
   s_fat_mounted = true;

@@ -132,6 +132,10 @@ void handshakeTransportReset()
 // File transfer ACK pacing: one notify per 8 chunks (or on the final chunk).
 static uint32_t s_fileAckCount = 0;
 static uint32_t s_fileExpected = 0;
+// Whether this connection asked for staged transfers. A client without the
+// flag gets the PSRAM-sized maxFile it was built for, even when the card could
+// stage much more; its fixed store timeout cannot wait for a large copy.
+static bool s_clientStreaming = false;
 
 // Drop the ACK pacing state. Called on BLE disconnect so the next connection
 // does not inherit this one's chunk cadence.
@@ -139,6 +143,7 @@ void fileTransferReset()
 {
   s_fileAckCount = 0;
   s_fileExpected = 0;
+  s_clientStreaming = false;
 }
 
 static void put32le(uint8_t* p, uint32_t v)
@@ -339,7 +344,7 @@ static void sendFileError(uint32_t transferId, uint8_t code, const char* message
   notifyFileResponse(toothpaste_ResponsePacket_ResponseType_FILE_ERROR, d, 6 + len);
 }
 
-static void sendFileCaps()
+static void sendFileCaps(bool streaming_client)
 {
   MscSpikeCaps caps = {};
   mscSpikeGetCaps(&caps);
@@ -377,14 +382,22 @@ static void sendFileCaps()
   d[3] = (uint8_t)(mtu >> 8);
   d[4] = (uint8_t)(maxChunk & 0xff);
   d[5] = (uint8_t)(maxChunk >> 8);
+  // A pre-0.17.0 client keeps the PSRAM-sized ceiling: it stages the whole
+  // file in memory and has a fixed 30 s store timeout. Only a client that said
+  // it understands staged transfers sees the larger staging limit.
+  uint64_t reported_max = caps.max_file;
+  if (!streaming_client && caps.buffer_bytes > 0 &&
+      reported_max > caps.buffer_bytes) {
+    reported_max = caps.buffer_bytes;
+  }
   put32le(d + 6, saturate32(caps.free_bytes));
-  put32le(d + 10, saturate32(caps.max_file));
+  put32le(d + 10, saturate32(reported_max));
   put32le(d + 14, caps.buffer_bytes);
   put32le(d + 18, saturate32(caps.total_bytes));
   // v2 extension, offset 22: free u64, max_file u64, total u64, backend u8,
   // flags u8. 26 bytes, total 48, still below the 64-byte fileData cap.
   put64le(d + 22, caps.free_bytes);
-  put64le(d + 30, caps.max_file);
+  put64le(d + 30, reported_max);
   put64le(d + 38, caps.total_bytes);
   d[46] = caps.backend;
   d[47] = caps.flags;
@@ -392,7 +405,7 @@ static void sendFileCaps()
   BLE_LOGI(TAG, "FILE_CAPS v2 mtu=%u phy=%u maxChunk=%u free=%llu maxFile=%llu "
            "buffer=%lu backend=%u flags=0x%02x",
            mtu, d[1], maxChunk, (unsigned long long)caps.free_bytes,
-           (unsigned long long)caps.max_file, (unsigned long)caps.buffer_bytes,
+           (unsigned long long)reported_max, (unsigned long)caps.buffer_bytes,
            (unsigned)caps.backend, (unsigned)caps.flags);
   notifyFileResponse(toothpaste_ResponsePacket_ResponseType_FILE_CAPS, d, sizeof(d));
 }
@@ -483,7 +496,8 @@ static void sendFileFormatted(int err)
 static void storageEvent(void*, int event, int error)
 {
   if (event == kMscSpikeVolumeChanged) {
-    sendFileCaps();
+    // Unsolicited: reuse what this connection asked for.
+    sendFileCaps(s_clientStreaming);
   } else if (event == kMscSpikeFormatFinished) {
     sendFileFormatted(error);
   }
@@ -927,23 +941,29 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
     {
       auto& fp = decrypted.packetData.fileBeginPacket;
       char err[64] = {};
-      if (fp.sha256.size != 32) {
-        sendFileError(fp.transferId, 1, "sha256 required");
+      // Since 0.17.0 the digest may arrive with FILE_END instead, so a
+      // streaming client does not have to read the file twice. Any other
+      // length is a malformed packet, not the other shape.
+      if (fp.sha256.size != 0 && fp.sha256.size != 32) {
+        sendFileError(fp.transferId, 1, "sha256 must be 32 bytes");
         break;
       }
-      if (!mscSpikeBeginTransfer(fp.transferId, fp.name, fp.size, fp.sha256.bytes,
+      const uint8_t* sha = fp.sha256.size == 32 ? fp.sha256.bytes : nullptr;
+      if (!mscSpikeBeginTransfer(fp.transferId, fp.name, fp.size, sha, fp.offset,
                                  err, sizeof(err))) {
         sendFileError(fp.transferId, 2, err);
         break;
       }
       s_fileAckCount = 0;
       s_fileExpected = fp.size;
-      // The name is user data, so it stays out of the log. id and size already
-      // let the client's record of the transfer be matched to this line.
-      BLE_LOGI(TAG, "FILE_BEGIN id=%lu name_len=%u size=%lu",
+      // The name is user data, so it stays out of the log. id, size and resume
+      // offset already let the client's record be matched to this line.
+      BLE_LOGI(TAG, "FILE_BEGIN id=%lu name_len=%u size=%lu offset=%lu",
                (unsigned long)fp.transferId, (unsigned)strlen(fp.name),
-               (unsigned long)fp.size);
-      sendFileAck(fp.transferId, 0, 1);
+               (unsigned long)fp.size, (unsigned long)fp.offset);
+      // The ACK echoes the offset the firmware will continue from, which is 0
+      // for a new transfer and the staged offset for a resume.
+      sendFileAck(fp.transferId, fp.offset, 1);
       break;
     }
 
@@ -960,7 +980,17 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
       s_fileAckCount++;
       if (s_fileAckCount >= 8 || received == s_fileExpected) {
         s_fileAckCount = 0;
-        sendFileAck(fc.transferId, received, 0);
+        // The offset the client may resume from has to be backed by staged
+        // bytes, so the journal is written before the ACK leaves. On the PSRAM
+        // path this is a no-op and the ACK is pure progress.
+        uint32_t resumable = received;
+        char cp_err[64] = {};
+        if (!mscSpikeCheckpointTransfer(fc.transferId, &resumable, cp_err,
+                                        sizeof(cp_err))) {
+          sendFileError(fc.transferId, 3, cp_err);
+          break;
+        }
+        sendFileAck(fc.transferId, resumable, 0);
       }
       break;
     }
@@ -971,7 +1001,12 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
       char err[64] = {};
       s_fileAckCount = 0;
       s_fileExpected = 0;
-      if (!mscSpikeEndTransfer(fe.transferId, err, sizeof(err))) {
+      if (fe.sha256.size != 0 && fe.sha256.size != 32) {
+        sendFileError(fe.transferId, 4, "sha256 must be 32 bytes");
+        break;
+      }
+      const uint8_t* sha = fe.sha256.size == 32 ? fe.sha256.bytes : nullptr;
+      if (!mscSpikeEndTransfer(fe.transferId, sha, err, sizeof(err))) {
         sendFileError(fe.transferId, 4, err);
         break;
       }
@@ -998,7 +1033,8 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
     }
 
     case toothpaste_EncryptedData_fileCapsRequest_tag:
-      sendFileCaps();
+      s_clientStreaming = decrypted.packetData.fileCapsRequest.streaming;
+      sendFileCaps(s_clientStreaming);
       break;
 
     case toothpaste_EncryptedData_fileClearRequest_tag:

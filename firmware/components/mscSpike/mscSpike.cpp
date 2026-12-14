@@ -67,8 +67,22 @@ void mscSpikeInit()
            (unsigned)heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
-  // Reserve most of PSRAM for the file staging buffer, leaving headroom for
-  // the rest of the system. SuperMini has 2 MB; V2 boards have 8 MB.
+  // The staged path's append window and copy block. Small and fixed: the
+  // whole point of the staging area is that PSRAM no longer has to hold the
+  // file. A card build without this buffer falls back to the PSRAM path.
+  {
+    constexpr size_t kStageBytes = 16 * 1024;
+    s_stage_buf = (uint8_t*)heap_caps_malloc(kStageBytes,
+                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_stage_buf != nullptr) {
+      s_stage_buf_size = kStageBytes;
+    }
+    MSC_LOGI(TAG, "staging window: %u bytes", (unsigned)s_stage_buf_size);
+  }
+
+  // Reserve most of PSRAM for the whole-file staging buffer used by the
+  // internal volume, leaving headroom for the rest of the system. SuperMini
+  // has 2 MB; V2 boards have 8 MB.
   {
     const size_t psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     size_t want = (psram_free > 384 * 1024) ? psram_free - 256 * 1024 : 0;
@@ -205,7 +219,7 @@ bool mscSpikeGetCaps(MscSpikeCaps* caps)
 }
 
 bool mscSpikeBeginTransfer(uint32_t, const char*, uint32_t, const uint8_t*,
-                           char* err, size_t errlen)
+                           uint32_t, char* err, size_t errlen)
 {
   setStubErr(err, errlen, "file transfer not enabled in this build");
   return false;
@@ -219,7 +233,13 @@ bool mscSpikeWriteChunk(uint32_t, uint32_t, const uint8_t*, size_t,
   return false;
 }
 
-bool mscSpikeEndTransfer(uint32_t, char* err, size_t errlen)
+bool mscSpikeCheckpointTransfer(uint32_t, uint32_t* resumable, char*, size_t)
+{
+  if (resumable != nullptr) *resumable = 0;
+  return false;
+}
+
+bool mscSpikeEndTransfer(uint32_t, const uint8_t*, char* err, size_t errlen)
 {
   setStubErr(err, errlen, "file transfer not enabled in this build");
   return false;

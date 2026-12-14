@@ -322,6 +322,11 @@ StoragePlatform DeviceStoragePlatform()
   platform.sd.sync = &deviceSdSync;
   platform.sd.erase = &deviceSdErase;
   platform.sd.release = &deviceSdRelease;
+  // Reserve part of the card for staged transfers (docs/SD_STORAGE_PLAN.md
+  // phase 4). 0 disables staging and keeps the pre-0.17.0 layout, which the
+  // host tests and a build for an existing card can still produce.
+  platform.staging_sectors =
+      (uint32_t)CONFIG_TOOTHBRIDGE_SD_STAGING_MB * 2048u;
 #if CONFIG_TOOTHBRIDGE_SD_CD_PIN >= 0
   platform.card_level = &deviceCardLevel;
   platform.card_active_level = kSdCardDetectActiveHigh;

@@ -26,6 +26,7 @@
 #include <memory>
 #include <vector>
 
+#include "storage/StagingArea.h"
 #include "storage/StorageManager.h"
 #include "storage_crypto_openssl.h"
 #include "storage_fake_flash.h"
@@ -136,6 +137,9 @@ struct PlatformState {
   bool detect_pin = true;
   bool erase_hook = true;
   uint32_t sd_release_calls = 0;
+  // Sectors the platform reserves for staged transfers. 0 is the layout used
+  // before docs/SD_STORAGE_PLAN.md phase 4; the staging tests set it.
+  uint32_t staging_sectors = 0;
   uint8_t master_key[storage::kMasterKeyBytes] = {};
 };
 
@@ -239,6 +243,7 @@ StoragePlatform fakePlatform()
   platform.cipher = &openSslCipher;
   platform.wrapper = &openSslWrapper;
   platform.master_key = &fakeMasterKey;
+  platform.staging_sectors = g_platform.staging_sectors;
 
   if (g_platform.sd_hooks) {
     platform.sd.ctx = &g_platform;
@@ -268,7 +273,7 @@ void setMasterKey(uint8_t seed)
 
 struct Fixture {
   explicit Fixture(bool detect_pin = true, bool sd_hooks = true,
-                   bool erase_hook = true)
+                   bool erase_hook = true, uint32_t staging_sectors = 0)
   {
     flash = new storage::test::FakeFlashRegion(kInternalBytes);
     sd = new FakeSdCard(kSdBytes);
@@ -280,6 +285,7 @@ struct Fixture {
     g_platform.detect_pin = detect_pin;
     g_platform.erase_hook = erase_hook;
     g_platform.sd_release_calls = 0;
+    g_platform.staging_sectors = staging_sectors;
     setMasterKey(0x51);
     manager = std::make_unique<StorageManager>(fakePlatform());
   }
@@ -891,6 +897,223 @@ void testOpenKeepsTheCardPresenceHonest()
   CHECK(f.mgr().status().sd_state == StorageState::kAbsent);
 }
 
+// ------------------------------------------------------- staging area ------
+
+void testStagingRecordRoundTrip()
+{
+  using storage::StagingRecord;
+  // CRC-32 check value from the standard ("123456789" -> 0xCBF43926), so a
+  // refactor of the table-less implementation cannot silently change the
+  // journal format.
+  CHECK(storage::StagingCrc32("123456789", 9) == 0xCBF43926u);
+
+  CHECK(storage::StagingNameHash("report.pdf") ==
+        storage::StagingNameHash("report.pdf"));
+  CHECK(storage::StagingNameHash("report.pdf") !=
+        storage::StagingNameHash("report.doc"));
+  CHECK(storage::StagingNameHash("") == 2166136261u);
+
+  StagingRecord in;
+  in.transfer_id = 0xDEADBEEF;
+  in.size = 4096;
+  in.received = 1024;
+  in.name_hash = storage::StagingNameHash("report.pdf");
+
+  uint8_t sector[kSectorBytes] = {};
+  CHECK(storage::EncodeStagingRecord(in, sector));
+
+  StagingRecord out;
+  CHECK(storage::DecodeStagingRecord(sector, &out));
+  CHECK(out.transfer_id == in.transfer_id);
+  CHECK(out.size == in.size);
+  CHECK(out.received == in.received);
+  CHECK(out.name_hash == in.name_hash);
+
+  // A blank sector is "no staged transfer", not a decode error with garbage.
+  uint8_t blank[kSectorBytes] = {};
+  CHECK(!storage::DecodeStagingRecord(blank, &out));
+
+  // Every covered field is authenticated by the CRC, and the two field
+  // combinations the rest of the code relies on are rejected outright.
+  uint8_t damaged[kSectorBytes];
+  std::memcpy(damaged, sector, sizeof(damaged));
+  damaged[20] ^= 0x01;  // received
+  CHECK(!storage::DecodeStagingRecord(damaged, &out));
+
+  StagingRecord bad = in;
+  bad.received = bad.size + 1;
+  CHECK(!storage::EncodeStagingRecord(bad, damaged));
+  bad = in;
+  bad.size = 0;
+  CHECK(!storage::EncodeStagingRecord(bad, damaged));
+
+  storage::ClearStagingRecord(damaged);
+  CHECK(!storage::DecodeStagingRecord(damaged, &out));
+}
+
+void testStagingGeometryKeepsTheVolumeShort()
+{
+  Fixture f(/*detect_pin=*/true, /*sd_hooks=*/true, /*erase_hook=*/true,
+            /*staging_sectors=*/512);
+  CHECK(f.mgr().format(StorageTarget::kSd, true, nullptr, nullptr) ==
+        storage::kStorageOk);
+
+  const uint32_t card_sectors = kSdBytes / kSectorBytes;
+  const storage::StorageStatus st = f.mgr().status();
+  CHECK(st.backend == StorageBackend::kSd);
+  CHECK(st.staging_sectors == 512);
+  CHECK(st.volume_sectors == card_sectors - storage::kHeaderSectors - 512);
+  CHECK(f.mgr().volumeSectors() == st.volume_sectors);
+  CHECK(st.staging_bytes == 512ull * kSectorBytes);
+  CHECK(st.total_bytes == (uint64_t)st.volume_sectors * kSectorBytes);
+  // The volume view must not reach into the staging area either: its own
+  // geometry is what protects the reserved sectors from a range check that
+  // only the manager happens to perform.
+  CHECK(f.mgr().sectors() != nullptr);
+  CHECK(f.mgr().sectors()->volumeSectors() == st.volume_sectors);
+  CHECK(f.mgr().sectors()->firstSector() == 0);
+
+  // The staging area is finished and the journal sits in its first sector.
+  CHECK(f.mgr().stagingSectors() == 512);
+  CHECK(storage::StagingDataSectors(512) == 511);
+
+  // An internal volume never gets a staging area, whatever the platform says.
+  CHECK(f.mgr().format(StorageTarget::kInternal, true, nullptr, nullptr) ==
+        storage::kStorageOk);
+  CHECK(f.mgr().stagingSectors() == 0);
+  CHECK(f.mgr().status().staging_bytes == 0);
+}
+
+void testStagingGeometryClampsAndDisables()
+{
+  using storage::StagingSectors;
+  using storage::VolumeSectors;
+
+  // Disabled by configuration.
+  CHECK(StagingSectors(2048, 0) == 0);
+  // Never more than half the medium, rounded down to a 4 KB multiple.
+  CHECK(StagingSectors(2048, 4096) == 1024);
+  CHECK(StagingSectors(2047, 4096) == 1016);  // (2047/2) & ~7
+  // A medium that cannot hold the headers plus any staging gets none.
+  CHECK(StagingSectors(storage::kHeaderSectors, 8) == 0);
+  CHECK(StagingSectors(storage::kHeaderSectors + 8, 8) == 0);
+  CHECK(VolumeSectors(2048, 512) == 2048 - storage::kHeaderSectors - 512);
+  CHECK(VolumeSectors(storage::kHeaderSectors, 0) == 0);
+}
+
+void testStagingSectorsAreEncryptedAndDistinct()
+{
+  Fixture f(/*detect_pin=*/true, /*sd_hooks=*/true, /*erase_hook=*/true,
+            /*staging_sectors=*/512);
+  CHECK(f.mgr().format(StorageTarget::kSd, true, nullptr, nullptr) ==
+        storage::kStorageOk);
+
+  const uint32_t volume_sectors = f.mgr().volumeSectors();
+
+  // Snapshot the volume before anything is staged. The staging view used to
+  // write at the medium's LBA 1 because it addressed the backend with the
+  // caller's relative LBA; this snapshot is what catches that.
+  std::vector<uint8_t> volume_before(
+      f.sd->data.begin(),
+      f.sd->data.begin() + (size_t)volume_sectors * kSectorBytes);
+
+  std::vector<uint8_t> plain(kSectorBytes, 0x6B);
+  std::memcpy(plain.data(), "STAGED-PLAINTEXT", 16);
+  CHECK(f.mgr().stagingWrite(1, plain.data(), 1) == storage::kStorageOk);
+  CHECK(f.mgr().stagingSync() == storage::kStorageOk);
+
+  // Nothing in [0, volume_sectors) may move, and the staged ciphertext must
+  // sit directly behind the volume.
+  CHECK(std::memcmp(f.sd->data.data(), volume_before.data(),
+                    volume_before.size()) == 0);
+  CHECK(std::memcmp(f.sd->data.data() +
+                        (size_t)(volume_sectors + 1) * kSectorBytes,
+                    plain.data(), plain.size()) != 0);
+
+  // The journal sector and data sector 1 are readable through the view.
+  std::vector<uint8_t> back(kSectorBytes, 0);
+  CHECK(f.mgr().stagingRead(1, back.data(), 1) == storage::kStorageOk);
+  CHECK(std::memcmp(back.data(), plain.data(), plain.size()) == 0);
+
+  // On the card it is ciphertext.
+  CHECK(!f.sd->contains("STAGED-PLAINTEXT", 16));
+
+  // Copy the ciphertext of volume LBA 0 into staging LBA 0 at the raw level.
+  // Same volume key, same logical LBA, different physical LBA: the tweak makes
+  // the result decrypt to garbage, so a sector cannot be moved between the
+  // volume and the staging area.
+  std::vector<uint8_t> volume_plain(kSectorBytes, 0x5A);
+  std::memcpy(volume_plain.data(), "VOLUME-PLAINTEXT", 16);
+  CHECK(f.mgr().writeSectors(0, volume_plain.data(), 1) == storage::kStorageOk);
+  CHECK(f.mgr().flush() == storage::kStorageOk);
+  std::vector<uint8_t> raw(kSectorBytes, 0);
+  CHECK(f.sd->read(0, raw.data(), 1));
+  CHECK(f.sd->write(volume_sectors + storage::kStagingJournalSector, raw.data(),
+                    1));
+  back.assign(kSectorBytes, 0);
+  CHECK(f.mgr().stagingRead(storage::kStagingJournalSector, back.data(), 1) ==
+        storage::kStorageOk);
+  CHECK(std::memcmp(back.data(), volume_plain.data(), 16) != 0);
+
+  // Range checks stay inside the staging area, not the volume.
+  CHECK(f.mgr().stagingRead(512, back.data(), 1) == storage::kStorageErrRange);
+  CHECK(f.mgr().stagingWrite(511, back.data(), 2) ==
+        storage::kStorageErrRange);
+  CHECK(f.mgr().stagingRead(0, nullptr, 0) == storage::kStorageOk);
+}
+
+void testStagingCapsMaxFile()
+{
+  {
+    Fixture f(/*detect_pin=*/true, /*sd_hooks=*/true, /*erase_hook=*/true,
+              /*staging_sectors=*/256);  // 128 KiB
+    CHECK(f.mgr().format(StorageTarget::kSd, true, nullptr, nullptr) ==
+          storage::kStorageOk);
+    f.mgr().setFreeBytes(UINT64_MAX);
+    const storage::StorageStatus st = f.mgr().status();
+    // The journal sector is not file capacity: the data area is one sector
+    // shorter than the reserved area.
+    CHECK(st.max_file ==
+          st.staging_bytes - kSectorBytes - storage::kFatMetadataMarginBytes);
+  }
+
+  // A large staging area does not lift the free-space ceiling: the smaller of
+  // the two wins.
+  Fixture f(/*detect_pin=*/true, /*sd_hooks=*/true, /*erase_hook=*/true,
+            /*staging_sectors=*/512);
+  CHECK(f.mgr().format(StorageTarget::kSd, true, nullptr, nullptr) ==
+        storage::kStorageOk);
+  f.mgr().setFreeBytes(256 * 1024);
+  // The staging data area (511 sectors for a 512-sector area) is slightly
+  // smaller than the free space, so it is the ceiling here.
+  CHECK(f.mgr().status().max_file ==
+        511 * kSectorBytes - storage::kFatMetadataMarginBytes);
+}
+
+void testStagingSurvivesASecureErase()
+{
+  Fixture f(/*detect_pin=*/true, /*sd_hooks=*/true, /*erase_hook=*/true,
+            /*staging_sectors=*/512);
+  CHECK(f.mgr().format(StorageTarget::kSd, true, nullptr, nullptr) ==
+        storage::kStorageOk);
+  const uint32_t volume_sectors = f.mgr().volumeSectors();
+
+  std::vector<uint8_t> plain(kSectorBytes, 0x77);
+  CHECK(f.mgr().stagingWrite(1, plain.data(), 1) == storage::kStorageOk);
+  CHECK(f.mgr().stagingSync() == storage::kStorageOk);
+
+  CHECK(f.mgr().format(StorageTarget::kSd, true, nullptr, nullptr,
+                       /*secure_erase=*/true) == storage::kStorageOk);
+  // The data half of a secure erase is the volume plus the staging area; the
+  // erased range must still end where the header copies begin.
+  CHECK(f.sd->erased_sectors == kSdBytes / kSectorBytes);
+  CHECK(f.sd->erase_count == storage::kHeaderSectors);
+  // The staging sector is gone, and the new volume still has its staging
+  // area for the next transfer.
+  CHECK(f.sd->data[(size_t)(volume_sectors + 1) * kSectorBytes] == 0xFF);
+  CHECK(f.mgr().status().staging_sectors == 512);
+}
+
 void testWaitForCardEventWithoutAHookIsFalse()
 {
   Fixture f;
@@ -933,6 +1156,12 @@ int main()
   RUN(testInterruptedSdFormatNeedsAnotherFormat);
   RUN(testOpenKeepsTheCardPresenceHonest);
   RUN(testWaitForCardEventWithoutAHookIsFalse);
+  RUN(testStagingRecordRoundTrip);
+  RUN(testStagingGeometryKeepsTheVolumeShort);
+  RUN(testStagingGeometryClampsAndDisables);
+  RUN(testStagingSectorsAreEncryptedAndDistinct);
+  RUN(testStagingCapsMaxFile);
+  RUN(testStagingSurvivesASecureErase);
 
   if (failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);

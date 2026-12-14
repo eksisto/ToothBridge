@@ -62,6 +62,7 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 | `TOOTHPASTE_MSC_SPIKE` | 暴露只读 USB MSC 卷。同时 `select MBEDTLS_HKDF_C`，因为 `storage` 组件用 HKDF-SHA256 派生卷密钥的包装密钥 |
 | `TOOTHBRIDGE_SD_ENABLE` | 启用 microSD 后端。只在 `TOOTHPASTE_MSC_SPIKE=y` 时出现。引脚、总线宽度、频率和卡检测见其下子选项 |
 | `TOOTHBRIDGE_SD_FORMAT_ON_BOOT` | 台架专用，每次启动格式化 SD 卡，会清卡。发布构建保持 n |
+| `TOOTHBRIDGE_SD_STAGING_MB` | 卷尾暂存区大小，默认 256 MiB。文件传输先写这里再拷进卷，单文件上限由它决定。0 关闭暂存区，回到 PSRAM 整文件路径。它是卡上布局的一部分，改值后旧卡要重新格式化 |
 
 选项启用时，构建系统给 `SecureSession` 组件定义 `USE_SOFTWARE_CRYPTO` 宏。`rgbRMT` 组件从选项读取引脚号。两条路径的代码差异见 [ARCHITECTURE.md](ARCHITECTURE.md)「双加密路径」。
 
@@ -80,8 +81,9 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 | `BlockDevice.h` | 密文块设备接口（`read` / `write` / `sync` / `sectorCount`） | 无 |
 | `StorageError.h/.cpp` | 存储错误码与错误名。`SdBackend` 要返回这些码，所以单独放一个头，避免后端反向包含 `StorageManager.h` | 无 |
 | `StorageCrypto.h` | `XtsCipher`、`KeyWrapper` 接口与密钥长度常量 | 无 |
-| `VolumeHeader.h/.cpp` | 卷头序列化、A/B 双副本、seq 选择、掉电恢复 | 无 |
-| `SecureBlockDevice.h/.cpp` | 扇区 XTS 加解密、tweak 构造、范围检查 | 无 |
+| `VolumeHeader.h/.cpp` | 卷头序列化、A/B 双副本、seq 选择、掉电恢复。同时定义卷/头部/暂存区三段的几何计算 | 无 |
+| `SecureBlockDevice.h/.cpp` | 扇区 XTS 加解密、tweak 构造、范围检查。可绑定任意一段物理扇区，暂存区用同一实现 | 无 |
+| `StagingArea.h/.cpp` | 暂存区日志的编码/解码、文件名哈希、CRC-32 | 无 |
 | `InternalBackend.h/.cpp` | 把 4 KB 擦除粒度的 flash 呈现为 512 B 扇区；分区必须是 4 KB 的整数倍，否则构造后 `valid()` 为 false、所有 I/O 失败 | 无（底层 `FlashRegion` 可注入） |
 | `SdBackend.h/.cpp` | 把 SD 卡呈现为 512 B 扇区；卡操作由 `SdCardOps` 函数指针注入，主机测试用内存卡 | 无（设备侧由 `StorageManagerDevice.cpp` 填 SDMMC） |
 | `StorageConfig.h` | 从 sdkconfig 读 SD 引脚、总线宽度、频率，编译期检查缺引脚和重复引脚 | sdkconfig |
@@ -102,7 +104,9 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 
 `InternalBackend` 只有一块 4 KB 缓存：写不满一块时数据留在缓存里，读该块也走缓存；块是干净的（已经 flush）或换了块，读就落回 flash，所以 `sync()` 之后的回读是真在验证介质。写放大和擦除次数见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md) 5.7。
 
-`mscSpike` 不再直接碰 `esp_partition`，也不再自带宽带缓存。它按职责分成六个文件：`mscSpike.cpp`（启动流程、事件回调、日志会话前缀、HID-only 构建的桩）、`mscSpikeStorage.cpp`（打开或重建卷、卡事件、格式化请求）、`mscSpikeTransfer.cpp`（PSRAM 暂存、`UPLOADS/` 写盘、`FILE_CAPS`）、`mscSpikeMsc.cpp`（TinyUSB MSC 回调）、`mscSpikeDiskio.cpp`（diskio 驱动、pdrv 与盘符、`mscdisk::Path()`）、`mscSpikeTestFiles.cpp`（首次建卷的兼容性测试文件）。共享状态和内部函数声明放在 `mscSpikeInternal.h`。容量、剩余空间和 `max_file` 只向 `StorageManager` 要，没有第二份缓存。
+`mscSpike` 不再直接碰 `esp_partition`，也不再自带宽带缓存。它按职责分成六个文件：`mscSpike.cpp`（启动流程、事件回调、日志会话前缀、16 KiB 暂存窗口、HID-only 构建的桩）、`mscSpikeStorage.cpp`（打开或重建卷、卡事件、格式化请求）、`mscSpikeTransfer.cpp`（PSRAM 整文件路径、SD 暂存区写入与拷贝、断点续传、`UPLOADS/` 写盘、`FILE_CAPS`）、`mscSpikeMsc.cpp`（TinyUSB MSC 回调）、`mscSpikeDiskio.cpp`（diskio 驱动、pdrv 与盘符、`mscdisk::Path()`）、`mscSpikeTestFiles.cpp`（首次建卷的兼容性测试文件）。共享状态和内部函数声明放在 `mscSpikeInternal.h`。容量、剩余空间和 `max_file` 只向 `StorageManager` 要，没有第二份缓存。
+
+文件传输有两条路径。内部卷把整个文件放进 PSRAM，END 时一次写入，和不启用 SD 时的行为相同。SD 卡把分片按顺序写进卷尾暂存区，每次 FILE_ACK 前落盘并写日志，END 时拷进 `UPLOADS/` 并边拷边算 SHA-256。暂存区、日志格式和续传规则见 [FILE_TRANSFER.md](FILE_TRANSFER.md)「大文件：SD 卡暂存区」。
 
 启动顺序不能换：自检 → `mscdisk::bind()` → `open()`（必要时 `format()`）→ `f_mount()`。`format()` 内部同步调用 `f_mkfs`，而 `f_mkfs` 会经 diskio 问 `GET_SECTOR_COUNT`；驱动没注册时 IDF 的 `ff_diskio_*` 会解引用空槽，返回 0 则 `f_mkfs` 直接 `FR_MKFS_ABORTED`。`diskIoctl(GET_SECTOR_COUNT)` 因此直接转发 `StorageManager::volumeSectors()`，不读本地副本。
 

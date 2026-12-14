@@ -1050,6 +1050,49 @@ storage,  data, fat,     0x210000, 0x3F0000,
 
 验收：64 MB 实测成功，吞吐 ≥ 50 KiB/s，断点续传可用。PSRAM 占用保持在小缓冲水平。协议上限仍是 4 GB - 1。
 
+**已完成（2026-12-14），主机侧与设备侧均已验证。** 采用方案 A（卷尾暂存区），不做方案 B。
+
+| 交付 | 位置 | 验收 |
+|---|---|---|
+| 暂存区几何（卷 / 暂存区 / 卷头三段） | `storage/VolumeHeader.h` 的 `StagingSectors` / `VolumeSectors` | `tools/host_tests/storage_sd_test.cpp` |
+| 暂存日志（id、大小、已落盘字节、文件名哈希、CRC-32） | `storage/StagingArea.h/.cpp` | 同上 |
+| XTS 视图可绑定任意物理扇区段 | `SecureBlockDevice::begin(..., first_sector, sector_count)` | `storage_sbd_test.cpp` |
+| 暂存区读写（AES-XTS，tweak 用物理 LBA） | `StorageManager::stagingRead/stagingWrite/stagingSync` | 同上 |
+| 流式接收、END 拷贝并边拷边校验 SHA-256 | `mscSpikeTransfer.cpp` | 设备侧，见下表 |
+| 断点续传（BEGIN 带 offset，日志校验 id/大小/文件名哈希） | `mscSpikeBeginTransfer`、`mscSpikeCheckpointTransfer` | 设备侧 |
+| App 侧分块读取、增量 SHA-256、自动续传 | `web/src/services/fileTransfer/sha256.ts`、`BLEContext.tsx` | `npm test` + `npx vite build` |
+| 协议：BEGIN 可省 sha，END 带 sha，BEGIN 带 offset，Caps 请求带 streaming | `shared/toothpacket.proto` | 固件/前端生成代码 + 设备侧 |
+| 连接参数请求 7.5–15 ms（延迟 1.5 s、最多 3 次） | `ble.cpp` | 设备侧 |
+| 台架工具：`--stop-after` / `--resume-tid` / `--resume-offset` | `tools/ble_file_probe.py` | 设备侧 |
+
+**设备侧实测（2026-12-14，16 MB 板 + 32 GB microSD，INFO 日志）**
+
+| 项 | 实测 |
+|---|---|
+| 卷几何 | 卡 62,333,952 扇区 − 16 头部 − 524,288 暂存 = 61,809,648 扇区（29.47 GiB），FAT32，32 KB 簇 |
+| 连接间隔 | 45 ms → **15 ms**（1.5 s 后请求，第 1 次被接受） |
+| 64 MB 发送 | 1228.9 s，**53.3 KiB/s** |
+| 64 MB 落盘（暂存区 → FAT） | 365 s（约 180 KiB/s） |
+| 64 MB SHA-256 | PASS（`f7213b1f…`） |
+| 16 MB 发送 / 落盘 | 306.5 s，53.5 KiB/s / 107.7 s |
+| 断点续传 | 发到 8,386,560 B 断开，重连后从该 offset 续完，SHA PASS |
+| 旧客户端（sha 在 BEGIN） | 1 MB，53.9 KiB/s，SHA PASS |
+| 内部卷（PSRAM 路径） | 256 KB，71.1 KiB/s，SHA PASS |
+| 主机 | `verify_msc.sh`：RO=1、只读挂载、写被拒、`UPLOADS/` 存在 |
+| FILE_CLEAR | 在暂存卷上成功，`UPLOADS/` 清空 |
+
+**实现细节与计划的差异**
+
+- **暂存区大小是编译期常量，不写进卷头。** 计划允许这种做法。代价是换 `CONFIG_TOOTHBRIDGE_SD_STAGING_MB` 后旧卷挂不上：FAT 几何与固件报告的卷大小不一致，固件报“需要格式化”，不自动改写。默认 256 MiB，超过卡容量一半时按一半算。
+- **暂存日志用 CRC-32，不用 HMAC。** 日志和暂存数据都在 XTS 范围内，卡上只有密文。改动 offset/size 只能让续传落到错误的字节上，最终 SHA-256 会拒绝，不会泄漏明文。XTS 本身不提供数据完整性（5.6 节），单独给日志加 HMAC 不改变这个边界。
+- **续传 offset 放在 `FileBeginPacket.offset`，没有新增 `FILE_RESUME`。** 计划里两种做法二选一。
+- **吞吐靠连接参数，不靠加大写窗口。** 分片必须按 offset 顺序到达，加大在途写窗口会让并发写乱序。实测把连接间隔从 45 ms 降到 15 ms 就达到 53.3 KiB/s。ACK 仍是每 8 片一次。
+- **`FILE_CAPS` 长度不变（48 B），新增 `FileCapsRequest.streaming`。** 只有声明支持暂存的客户端才拿到暂存区大小的 `maxFile`。旧客户端继续看到 PSRAM 上限，它的固定 30 s 超时不会因为卡大而失效。
+- **正常 SD 变体固定 INFO 日志。** 原先继承基线的 VERBOSE：SDMMC 每 4 KB 打约 30 行，套件 2 握手期间 NimBLE 通知分配失败（`Malloc failed`、GATT rc=6），BOARD_SIG 分片丢失，握手失败。台架格式化变体本来就用 INFO。
+- **上板发现并修复：XTS 视图的物理地址。** `SecureBlockDevice` 原来用 `first_sector + lba` 算 tweak，却用 `lba` 读写介质，暂存区的第一个扇区覆盖了卷的 MBR。`storage_sbd_test.cpp` 的 `testRegionViewAddressesTheMedium` 和 `storage_sd_test.cpp` 的卷快照断言钉住这一点。
+
+仍未覆盖：App 本体的 64 MB 计时（本次是 `ble_file_probe.py` 路径）；Windows/macOS；暂存区 256 MB 上限的满额写入；断电续传（只测了 BLE 断开，没在暂存写入中断电）。
+
 ### 阶段 5：加固、文档、发布（2–4 天）
 
 - NVS 加密或 eFuse HMAC 主密钥变体 + provisioning 文档。

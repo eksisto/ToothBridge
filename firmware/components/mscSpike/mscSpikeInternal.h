@@ -51,11 +51,26 @@ inline std::atomic<bool> s_ready{false};
 // whole run, and blocking there would stall HID too. 0 means "no volume".
 inline std::atomic<uint32_t> s_capacity_blocks{0};
 
-// File staging: whole file lives in PSRAM until EndTransfer(), then the USB
-// MSC interface is disconnected while the FAT volume is written. The buffer is
-// allocated once by mscSpikeInit().
+// File staging. Two modes share the transfer state:
+//
+//   * kPsram   - the whole file lives in the PSRAM buffer until EndTransfer()
+//                (internal volume, and any card build with staging disabled).
+//   * kStaging - chunks are appended to the card's staging area as they
+//                arrive, so the host keeps seeing the old volume and the file
+//                is not limited by PSRAM. EndTransfer() copies the staged
+//                bytes into UPLOADS/.
+//
+// s_file_buf is allocated once by mscSpikeInit(); the staging path uses the
+// much smaller s_stage_buf for appending and for the final copy.
+enum class XferMode { kNone, kPsram, kStaging };
+inline XferMode s_xfer_mode = XferMode::kNone;
+
 inline uint8_t* s_file_buf = nullptr;
 inline size_t s_file_buf_size = 0;
+// One buffer for the staged path's append window (reception) and its copy
+// block (EndTransfer). The two phases never overlap.
+inline uint8_t* s_stage_buf = nullptr;
+inline size_t s_stage_buf_size = 0;
 inline uint64_t s_free_bytes = 0;
 
 inline bool s_fat_mounted = false;

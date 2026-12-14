@@ -85,17 +85,26 @@ StorageStatus StorageManager::statusLocked() const
   st.encrypted = mounted;
   st.supports_secure_erase = supportsSecureEraseLocked();
   st.volume_sectors = mounted ? volume_sectors_ : 0;
+  st.staging_sectors = mounted ? staging_sectors_ : 0;
+  st.staging_bytes = static_cast<uint64_t>(st.staging_sectors) * kSectorSize;
   st.total_bytes = static_cast<uint64_t>(st.volume_sectors) * kSectorSize;
   st.free_bytes = free_bytes_;
 
   // max_file is the smaller of the volume and the free space, less FatFS' own
   // overhead. Both numbers are needed: a volume-sized answer would promise
   // space the filesystem does not have, and a free-space answer alone would
-  // ignore the medium. Kept here so the one caller that reports it to the host
-  // does not re-derive the margin and drift.
+  // ignore the medium. A staging area is a third ceiling: a file larger than
+  // it cannot be received in one transfer even when the volume has room. Kept
+  // here so the one caller that reports it to the host does not re-derive any
+  // of the three and drift.
   uint64_t max_file = st.total_bytes;
   if (free_bytes_ != 0 && free_bytes_ < max_file) {
     max_file = free_bytes_;
+  }
+  const uint64_t staging_data_bytes =
+      static_cast<uint64_t>(StagingDataSectors(st.staging_sectors)) * kSectorSize;
+  if (staging_data_bytes != 0 && staging_data_bytes < max_file) {
+    max_file = staging_data_bytes;
   }
   st.max_file =
       max_file > kFatMetadataMarginBytes ? max_file - kFatMetadataMarginBytes : 0;
@@ -255,6 +264,70 @@ int StorageManager::flush()
   if (!sectors_.sync()) {
     return kStorageErrIo;
   }
+  if (staging_.ready() && !staging_.sync()) {
+    return kStorageErrIo;
+  }
+  return kStorageOk;
+}
+
+uint32_t StorageManager::stagingSectors() const
+{
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return state_ == StorageState::kReady && staging_.ready() ? staging_sectors_
+                                                            : 0;
+}
+
+int StorageManager::stagingRead(uint32_t lba, void* buf, size_t count)
+{
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  if (!staging_.ready()) {
+    return kStorageErrNotReady;
+  }
+  if (buf == nullptr && count != 0) {
+    return kStorageErrInvalid;
+  }
+  if (count == 0) {
+    return kStorageOk;
+  }
+  if (lba > staging_sectors_ || count > staging_sectors_ - lba) {
+    return kStorageErrRange;
+  }
+  if (!staging_.read(lba, buf, static_cast<uint32_t>(count))) {
+    return kStorageErrIo;
+  }
+  return kStorageOk;
+}
+
+int StorageManager::stagingWrite(uint32_t lba, const void* buf, size_t count)
+{
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  if (!staging_.ready()) {
+    return kStorageErrNotReady;
+  }
+  if (buf == nullptr && count != 0) {
+    return kStorageErrInvalid;
+  }
+  if (count == 0) {
+    return kStorageOk;
+  }
+  if (lba > staging_sectors_ || count > staging_sectors_ - lba) {
+    return kStorageErrRange;
+  }
+  if (!staging_.write(lba, buf, static_cast<uint32_t>(count))) {
+    return kStorageErrIo;
+  }
+  return kStorageOk;
+}
+
+int StorageManager::stagingSync()
+{
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  if (!staging_.ready()) {
+    return kStorageErrNotReady;
+  }
+  if (!staging_.sync()) {
+    return kStorageErrIo;
+  }
   return kStorageOk;
 }
 
@@ -269,7 +342,14 @@ void StorageManager::close()
 
 void StorageManager::updateGeometryLocked()
 {
-  volume_sectors_ = VolumeSectors(backend_sectors_);
+  // Only a card gets a staging area: the internal partition is small enough
+  // that reserving part of it would leave no usable transfer volume, and its
+  // whole-file PSRAM path already works.
+  staging_sectors_ =
+      backend_ == StorageBackend::kSd
+          ? StagingSectors(backend_sectors_, platform_.staging_sectors)
+          : 0;
+  volume_sectors_ = VolumeSectors(backend_sectors_, staging_sectors_);
 }
 
 // Drops every piece of the active volume. The medium keeps whatever it holds:
@@ -278,6 +358,7 @@ void StorageManager::updateGeometryLocked()
 int StorageManager::releaseLocked()
 {
   sectors_.end();
+  staging_.end();
   headers_.reset();
   wrapper_.reset();
   cipher_.reset();
@@ -290,6 +371,7 @@ int StorageManager::releaseLocked()
   state_ = StorageState::kAbsent;
   backend_sectors_ = 0;
   volume_sectors_ = 0;
+  staging_sectors_ = 0;
   free_bytes_ = 0;
   return kStorageOk;
 }
@@ -439,9 +521,8 @@ int StorageManager::prepareRawLocked(BlockDevice* medium,
       platform_.wrapper == nullptr || platform_.cipher == nullptr) {
     return kStorageErrUnsupported;
   }
-  if (VolumeSectors(backend_sectors) == 0) {
-    ESP_LOGE(TAG, "medium rejected: %lu sectors cannot hold the header area",
-             (unsigned long)backend_sectors);
+  if (backend_sectors == 0) {
+    ESP_LOGE(TAG, "medium rejected: it reports no sectors");
     return kStorageErrUnsupported;
   }
 
@@ -467,6 +548,13 @@ int StorageManager::prepareRawLocked(BlockDevice* medium,
   backend_ = backend;
   backend_sectors_ = backend_sectors;
   updateGeometryLocked();
+  if (volume_sectors_ == 0) {
+    ESP_LOGE(TAG,
+             "medium rejected: %lu sectors cannot hold the header area and "
+             "the staging area",
+             (unsigned long)backend_sectors);
+    return kStorageErrUnsupported;
+  }
   return kStorageOk;
 }
 
@@ -538,8 +626,14 @@ int StorageManager::openVolumeLocked(const char* kind)
     state_ = StorageState::kError;
     return kStorageErrCrypto;
   }
-  const bool began =
-      sectors_.begin(medium_, cipher_.get(), header.volume_id, volume_key);
+  // Explicit geometry: the default overload reserves only the header area and
+  // would let the volume view address the staging region.
+  bool began = sectors_.begin(medium_, cipher_.get(), header.volume_id,
+                              volume_key, 0, volume_sectors_);
+  if (began && staging_sectors_ > 0) {
+    began = staging_.begin(medium_, cipher_.get(), header.volume_id,
+                           volume_key, volume_sectors_, staging_sectors_);
+  }
   secureZero(volume_key, sizeof(volume_key));
   if (!began) {
     releaseLocked();
@@ -622,11 +716,19 @@ int StorageManager::beginFormatLocked(const HeaderSecrets& secrets,
   if (!cipher_) {
     return kStorageErrCrypto;
   }
-  if (!sectors_.begin(medium_, cipher_.get(), secrets.volume_id,
-                      secrets.volume_key)) {
+  updateGeometryLocked();
+  bool began = sectors_.begin(medium_, cipher_.get(), secrets.volume_id,
+                              secrets.volume_key, 0, volume_sectors_);
+  if (began && staging_sectors_ > 0) {
+    // The staging area is part of the new volume's address space; the old
+    // journal there decrypts to garbage under the new key and is ignored.
+    began = staging_.begin(medium_, cipher_.get(), secrets.volume_id,
+                           secrets.volume_key, volume_sectors_,
+                           staging_sectors_);
+  }
+  if (!began) {
     return kStorageErrCrypto;
   }
-  updateGeometryLocked();
   state_ = StorageState::kReady;
   free_bytes_ = 0;
   return kStorageOk;
@@ -732,7 +834,12 @@ int StorageManager::formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx,
       return kStorageErrIo;
     }
 
-    const uint32_t data_sectors = VolumeSectors(backend_sectors_);
+    // The data half is the volume plus the staging area; both hold user
+    // bytes, so a secure erase has to reach both.
+    const uint32_t staging =
+        StagingSectors(backend_sectors_, platform_.staging_sectors);
+    const uint32_t data_sectors =
+        VolumeSectors(backend_sectors_, staging) + staging;
     int erased = sd_->erase(0, data_sectors);
     if (erased == kStorageOk) {
       erased = sd_->erase(data_sectors, kHeaderSectors);
@@ -758,7 +865,8 @@ int StorageManager::formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx,
     // CMD38 may change what the card reports. Re-read the capacity so the
     // header store and the volume geometry agree with the card we just erased.
     backend_sectors_ = sd_->sectorCount();
-    if (VolumeSectors(backend_sectors_) == 0) {
+    updateGeometryLocked();
+    if (volume_sectors_ == 0) {
       ESP_LOGE(TAG, "card reports %lu sectors after erase",
                (unsigned long)backend_sectors_);
       releaseLocked();

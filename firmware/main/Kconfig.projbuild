@@ -173,4 +173,24 @@ menu "ToothBridge storage"
             still only mark blocks as unused on some cards; the App is
             responsible for saying so.
 
+    config TOOTHBRIDGE_SD_STAGING_MB
+        int "Transfer staging area on the SD card (MiB, 0 = disable)"
+        depends on TOOTHBRIDGE_SD_ENABLE
+        default 256
+        range 0 4096
+        help
+            A file received over BLE is written here first and copied into
+            UPLOADS/ on FILE_END, so the host keeps seeing a consistent volume
+            for the whole transfer. It is also the largest single file the SD
+            path accepts, unless the card has less free space.
+
+            The size is part of the on-medium layout: a firmware built with a
+            different value cannot mount a volume another build formatted and
+            reports it as needing a format. 0 disables staging, which limits
+            transfers to the PSRAM buffer but keeps the volume layout used by
+            firmware before 0.17.0.
+
+            A configured size larger than half the card is clamped down to
+            half; a card that cannot hold the split gets no staging at all.
+
 endmenu

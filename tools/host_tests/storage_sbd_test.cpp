@@ -269,6 +269,54 @@ void testRejectsInvalidSetup()
   CHECK(!sbd.ready());
 }
 
+// A second view of the same medium, used by the transfer staging area, must
+// address its region by physical LBA. Regression: the implementation encrypted
+// with first_sector + lba but read and wrote at lba, so the staging bytes
+// landed at the start of the volume and replaced its boot sector.
+void testRegionViewAddressesTheMedium()
+{
+  storage::test::FakeBlockDevice dev(128);
+  storage::host::OpenSslXtsCipher cipher;
+  storage::SecureBlockDevice sbd;
+
+  CHECK(sbd.begin(&dev, &cipher, storage::vectors::kVolumeId,
+                  storage::vectors::kVolumeKey, /*first_sector=*/64,
+                  /*sector_count=*/32));
+  CHECK(sbd.ready());
+  CHECK(sbd.firstSector() == 64);
+  CHECK(sbd.volumeSectors() == 32);
+
+  uint8_t plain[storage::kSectorSize];
+  fillMarker(plain, sizeof(plain));
+  CHECK(sbd.write(1, plain, 1));
+
+  // The ciphertext belongs at physical 65. Sector 1 of the medium is what the
+  // volume view uses for its own second sector and must stay untouched.
+  CHECK(std::memcmp(dev.bytes() + 65u * storage::kSectorSize, plain,
+                    sizeof(plain)) != 0);
+  CHECK(dev.rangeIsZero(1, 1));
+  CHECK(!dev.contains(kMarker, sizeof(kMarker) - 1));
+
+  uint8_t out[storage::kSectorSize] = {};
+  CHECK(sbd.read(1, out, 1));
+  CHECK(std::memcmp(out, plain, sizeof(plain)) == 0);
+
+  // The region is 32 sectors; one past the end is out of range, not the
+  // medium's sector 32.
+  CHECK(!sbd.read(32, out, 1));
+  CHECK(!sbd.write(31, plain, 2));
+
+  // The same ciphertext read through a volume view is not the same plaintext:
+  // the tweak includes the physical LBA, so a sector cannot be moved between
+  // the volume and the staging region.
+  storage::SecureBlockDevice volume;
+  CHECK(volume.begin(&dev, &cipher, storage::vectors::kVolumeId,
+                     storage::vectors::kVolumeKey, 0, 64));
+  uint8_t moved[storage::kSectorSize] = {};
+  CHECK(volume.read(65 - 64, moved, 1));
+  CHECK(std::memcmp(moved, plain, sizeof(plain)) != 0);
+}
+
 void testEndDetaches()
 {
   storage::test::FakeBlockDevice dev(128);
@@ -307,6 +355,7 @@ int main()
   RUN(testVolumeIdBoundToVolume);
   RUN(testHeaderAreaUntouched);
   RUN(testRejectsInvalidSetup);
+  RUN(testRegionViewAddressesTheMedium);
   RUN(testEndDetaches);
 
   if (failures != 0) {

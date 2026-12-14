@@ -28,7 +28,7 @@ enum MscSpikeCapFlags : uint8_t {
   kMscCapSdPresent = 1u << 1,
   kMscCapSdNeedsFormat = 1u << 2,
   kMscCapSdForeign = 1u << 3,
-  kMscCapStreaming = 1u << 4,  // phase 4; clear in this build
+  kMscCapStreaming = 1u << 4,  // the SD staging path accepts large files
   kMscCapSecureErase = 1u << 5,
   // Not in docs/SD_STORAGE_PLAN.md 6.5's original table. A card whose header
   // opened but whose filesystem did not mount has no other wire value, and
@@ -46,7 +46,7 @@ struct MscSpikeCaps {
   uint64_t total_bytes;   // active volume size
   uint64_t free_bytes;    // free space on the active volume
   uint32_t buffer_bytes;  // PSRAM staging buffer size
-  uint64_t max_file;      // min(buffer, free - margin)
+  uint64_t max_file;      // min(volume free, staging area); PSRAM-capped without staging
   uint8_t backend;        // MscSpikeBackend
   uint8_t flags;          // MscSpikeCapFlags
 };
@@ -69,19 +69,47 @@ void mscSpikeStoragePoll();
 
 bool mscSpikeGetCaps(MscSpikeCaps* caps);
 
-// Begin a single file transfer. The name is sanitized; sha256 must be 32 B.
-// The file is staged in PSRAM and only written to flash on EndTransfer().
+// Begin a single file transfer. The name is sanitized.
+//
+//   sha256  either the 32-byte digest of the whole file or nullptr when the
+//           client computes it while reading and sends it with FILE_END. At
+//           least one of the two must be present; the firmware cannot verify a
+//           transfer that carries neither.
+//   offset  bytes already staged for this transferId (0 = new transfer). A
+//           non-zero offset resumes a staged transfer after a dropped link; the
+//           firmware accepts it only when the card holds a staged journal with
+//           the same id, size and name hash, and the offset does not run past
+//           what was received. Otherwise the call fails and the client starts
+//           over at 0.
+//
+// On a card with a staging area the file is streamed to that area, so `size`
+// is bounded by the staging area and the card's free space, not by PSRAM. The
+// internal volume keeps the whole-file PSRAM path.
 bool mscSpikeBeginTransfer(uint32_t id, const char* name, uint32_t size,
-                           const uint8_t* sha256, char* err, size_t errlen);
+                           const uint8_t* sha256, uint32_t offset, char* err,
+                           size_t errlen);
 
-// Copy one contiguous chunk into the staging buffer. offset must equal the
-// bytes received so far.
+// Copy one contiguous chunk into the staging area or the PSRAM buffer. offset
+// must equal the bytes received so far.
 bool mscSpikeWriteChunk(uint32_t id, uint32_t offset, const uint8_t* data,
                         size_t len, uint32_t* received, char* err, size_t errlen);
 
-// Verify SHA-256, disconnect USB, write the file to UPLOADS/, reconnect USB.
-// This blocks for a few seconds (flash write + re-enumeration).
-bool mscSpikeEndTransfer(uint32_t id, char* err, size_t errlen);
+// Make the progress up to now resumable and return the offset the client may
+// resume from. The BLE layer calls this before a progress FILE_ACK so the value
+// it reports is backed by staged bytes. On the PSRAM path this only reports the
+// received count: that buffer does not survive a disconnect.
+bool mscSpikeCheckpointTransfer(uint32_t id, uint32_t* resumable, char* err,
+                                size_t errlen);
+
+// Verify the digest, write the file to UPLOADS/ and reconnect USB. On the
+// staging path the bytes are copied out of the staging area and hashed while
+// they are written, so a corrupt staging read is caught before FILE_OK. This
+// blocks for the duration of the copy (minutes for a large file).
+//
+// `sha256` is the digest from FileEndPacket, or nullptr when the client sent it
+// with BEGIN. When both are present both must match.
+bool mscSpikeEndTransfer(uint32_t id, const uint8_t* sha256, char* err,
+                         size_t errlen);
 
 // Cancel the active transfer. Returns false when no transfer with this id is
 // active — the caller then knows the file was already stored or never started,

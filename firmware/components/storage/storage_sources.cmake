@@ -14,6 +14,7 @@ set(STORAGE_PORTABLE_SRC
     src/KeyStore.cpp
     src/SdBackend.cpp
     src/SecureBlockDevice.cpp
+    src/StagingArea.cpp
     src/StorageCrypto.cpp
     src/StorageError.cpp
     src/StorageManager.cpp

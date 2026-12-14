@@ -55,3 +55,20 @@ CONFIG_TOOTHBRIDGE_SD_CD_ACTIVE_LEVEL=1
 CONFIG_TOOTHBRIDGE_SD_CD_PULL=0
 CONFIG_TOOTHBRIDGE_SD_FORMAT_ON_BOOT=n
 CONFIG_TOOTHBRIDGE_STORAGE_ALLOW_FORMAT_SD=y
+
+# INFO, not the base defaults' VERBOSE. At VERBOSE the SDMMC driver logs about
+# thirty lines per 4 KB transfer and every BLE packet logs several lines. At
+# 115200 baud that saturates the UART during a suite-2 handshake: NimBLE could
+# not allocate notify buffers (BLE_INIT: Malloc failed, GATT rc=6) and
+# BOARD_SIG fragments were dropped, so pairing/authentication failed. The
+# bench-format variant already used INFO for the same reason.
+CONFIG_LOG_MAXIMUM_LEVEL_INFO=y
+# CONFIG_LOG_MAXIMUM_LEVEL_VERBOSE is not set
+
+# Transfer staging area (docs/SD_STORAGE_PLAN.md phase 4). A file received over
+# BLE is written here first and copied into UPLOADS/ on FILE_END, so the host
+# keeps seeing a consistent volume and the file size is no longer bounded by
+# PSRAM. The value is part of the on-medium layout: a build with a different
+# one cannot mount a card another build formatted and reports it as needing a
+# format. 0 keeps the pre-0.17.0 layout and the PSRAM-limited path.
+CONFIG_TOOTHBRIDGE_SD_STAGING_MB=256

@@ -36,3 +36,4 @@ toothpaste.FileBeginPacket.name max_size:121
 toothpaste.FileBeginPacket.sha256 max_size:32
 toothpaste.FileBeginPacket.mime max_size:41
 toothpaste.FileChunkPacket.data max_size:420
+toothpaste.FileEndPacket.sha256 max_size:32

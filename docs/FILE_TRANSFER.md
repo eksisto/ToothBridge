@@ -3,16 +3,18 @@
 文件传输的目标：在 ToothBrush 里拖入/粘贴/选择文件，经现有的 AES-GCM 加密 BLE 连接传到
 ToothBridge，落到只读 MSC 卷的 `UPLOADS/` 目录，目标机打开磁盘即可取用。
 
-> 状态：**断线复位、取消、256 KB / 1 MB 端到端已在 0.11.1 真机验收通过**（2026-11-26，
-> SuperMini + Linux，P0 修复后 6/6 项 PASS，吞吐 14.2 KiB/s）。
-> 小文件 / 图片 / 粘贴 / 清空 / 超限 / MTU 256 / App 本体计时仍待补；详见下方「实测记录」。
+> 状态：0.11.1 小文件路径通过（2026-11-26，14.2 KiB/s）。0.17.0 增加 SD 卡暂存区、
+> 大文件流式写入、断点续传和连接参数调优。**64 MB 真机验收通过**（2026-12-14，
+> 53.3 KiB/s，SHA-256 一致），明细见「阶段 4 实测」。小文件 / 图片 / 粘贴 / 超限 /
+> MTU 256 / App 本体计时仍待补。
 
 ## 组成
 
 | 层 | 位置 | 内容 |
 |---|---|---|
 | 协议 | `shared/toothpacket.proto` / `.options` | FileBegin/Chunk/End/Abort/Caps/Clear；`encryptedData` 上限 460 B；`fileData` 64 B |
-| 固件 | `components/mscSpike/` | PSRAM 缓冲、SHA-256、`UPLOADS/` 写盘、USB 断开/重连、只读 MSC |
+| 固件 | `components/mscSpike/` | PSRAM 整文件缓冲（内部卷）、SD 暂存区（卡）、SHA-256、`UPLOADS/` 写盘、USB 断开/重连、只读 MSC |
+| 存储 | `components/storage/` | 暂存区几何、暂存日志、暂存扇区读写（AES-XTS，tweak 用物理 LBA） |
 | 固件 BLE | `components/ble/` | MTU 517、2M PHY、文件分发、FILE_ACK/CAPS/OK/ERROR |
 | App | `web/src/views/Files.tsx` + `context/BLEContext.tsx` | 拖入/粘贴/选择、分片窗口、进度、容量、清空 |
 | 桌面壳 | `src-tauri/tauri.conf.json` | `dragDropEnabled: false`，让 WebView 接收 HTML5 拖放 |
@@ -21,14 +23,16 @@ ToothBridge，落到只读 MSC 卷的 `UPLOADS/` 目录，目标机打开磁盘�
 
 ```
 ToothBrush Files 视图
-  │ ① FILE_CAPS（查 MTU / maxChunk / PSRAM / 空间）
-  │ ② FILE_BEGIN（name, size, sha256）
-  │ ③ FILE_CHUNK × N（每片 ≈420 B，每 8 片等一次 FILE_ACK）
-  │ ④ FILE_END
+  │ ① FILE_CAPS(streaming=true)（查 MTU / maxChunk / 单文件上限）
+  │ ② 分块读文件并增量算 SHA-256
+  │ ③ FILE_BEGIN（name, size, offset=0，不带摘要）
+  │ ④ FILE_CHUNK × N（每片 ≈420 B，每 8 片等一次 FILE_ACK）
+  │ ⑤ FILE_END（sha256）
   ▼
 ESP32-S3
-  ├─ 分片复制到 PSRAM 整文件缓冲；增量 SHA-256
-  ├─ END：校验 SHA → tud_disconnect() → 写 FAT16 UPLOADS/<name> → tud_connect()
+  ├─ 内部卷：分片复制到 PSRAM 整文件缓冲
+  ├─ SD 卡：分片写入卷尾暂存区，每 8 片写一次日志
+  ├─ END：摘要校验 → 断开 USB → 拷进 UPLOADS/<name> → 重新枚举
   └─ 回 FILE_OK
   ▼
 目标机：ToothBridge 磁盘 / UPLOADS/<name>
@@ -114,14 +118,87 @@ ToothBrush 桌面端（Tauri + btleplug，WRITE_WINDOW=1 同样串行）的分�
 远低于 MTU 517 / 2M PHY 的链路上限，主要受每片一次 GATT 写 + 每 8 片一次
 ACK 往返限制，后续调优方向是加大在途窗口（`WRITE_WINDOW`）与 ACK 间隔。
 
-## 容量与缓冲区
+## 大文件：SD 卡暂存区（固件 ≥ 0.17.0）
 
-- PSRAM 整文件缓冲在启动时分配：`psram_free - 256 KB`，上限 6 MB。
-  - SuperMini 2 MB PSRAM：实际约 1.7 MB，`FILE_CAPS.maxFile` 还会受 FAT 剩余空间限制。
-  - V2 N16R8（8 MB PSRAM）：可支持更大的单文件，后续只需放宽 `max_file`。
-- 当前是**整文件缓冲**，不支持超过缓冲区的大文件/断点续传。
-- 一次只允许一个传输；App 串行发送多个文件。
-- SHA-256 在固件端增量计算，与 App 发来的值比对；不一致会回 FILE_ERROR 并丢弃。
+启用 SD 后端时，卷尾保留一块暂存区，主机和 FatFS 都看不到：
+
+```
+[ FAT 卷 volume_sectors ][ 暂存区 staging_sectors ][ 卷头 16 扇区 ]
+```
+
+暂存区第 0 扇区是日志，其余扇区按顺序存文件字节。日志记录 `transferId`、总大小、
+已落盘字节数和文件名哈希，不含明文文件名。暂存区和 FAT 卷用同一个卷密钥，但 XTS tweak 用
+物理 LBA，所以扇区不能在两者之间搬运。
+
+传输期间主机继续看到旧卷：MSC 读的是 FAT 卷，暂存区的写入不经过它。`FILE_END` 时固件断开
+USB、把暂存区拷进 `UPLOADS/<name>`、重新枚举。拷贝时按写入的字节重新计算 SHA-256，
+所以暂存区读错或写错都会被摘要发现。
+
+暂存区大小由 `CONFIG_TOOTHBRIDGE_SD_STAGING_MB` 决定，默认 256 MiB。它是卡上布局的一部分：
+
+- 换一个不同值的固件无法挂载旧固件建的卷：FAT 的几何与固件报告的卷大小不一致，挂载失败。
+  固件把这张卡报成“需要格式化”，不自动改写。
+- 0 关闭暂存区，回到旧布局和 PSRAM 整文件路径。
+- 配置值超过卡容量的一半时按一半算。放不下头部区和暂存区的卡完全没有暂存区。
+
+单文件上限：
+
+| 活动卷 | 上限 |
+|---|---|
+| SD 卡 | `min(暂存区数据字节, FAT 剩余空间, 4 GiB - 1) - 64 KiB`，默认约 255.9 MiB |
+| 内部闪存 | `min(PSRAM 缓冲, FAT 剩余空间) - 64 KiB` |
+
+64 KiB 是留给 FatFS 自身（FAT 副本、根目录、簇增长）的余量，见
+`StorageManager::kFatMetadataMarginBytes`。
+
+### 断点续传
+
+固件在每次 FILE_ACK 之前把暂存日志写到“已落盘的字节数”。App 记录最后一个 ACK 的 offset。
+BLE 断开时暂存区保留，App 重发 FILE_BEGIN：
+
+```
+FILE_BEGIN{transferId: 原 id, name: 原文件名, size: 原大小, offset: 最后 ACK}
+```
+
+固件检查日志里的 id、大小和文件名哈希，再检查 `offset <= received`。全部成立才从该 offset
+继续，否则回 FILE_ERROR（code 2），App 从 0 重来。App 的 `sendFile` 自动处理这个回退，用户
+重新点“发送”即可。
+
+续传不保存 SHA-256 的中间状态。App 在重新发送前会把整个文件重新哈希一遍。64 MB 文件在
+浏览器里哈希约 1 秒，相对 BLE 传输可以忽略。
+
+### 吞吐
+
+0.11.1 实测 14.2 KiB/s 的瓶颈是“每次 GATT 写等一个连接事件”。0.17.0 在连接建立后请求
+7.5–15 ms 的连接间隔（默认常见 30 ms），并在日志里打印实际生效的间隔：
+
+```
+BLE: connected conn=... interval=7 ms latency=0 timeout=4000 ms
+```
+
+间隔由中心设备决定，可能被拒绝或改成别的值。日志会打印 `interval update ... rejected`。
+HID 只需要每个间隔最多一个报文，缩短间隔不会影响输入。
+
+### 阶段 4 实测（2026-12-14，16 MB 板 + 32 GB 卡，INFO 日志）
+
+测试路径是 `tools/ble_file_probe.py`（与 App 使用同一套协议和加密，串行发送、每 8 片等 ACK）。
+App 本体的 64 MB 计时仍待补。
+
+| 项 | 结果 |
+|---|---|
+| 卷几何 | 卡 62,333,952 扇区 − 16 头部 − 524,288 暂存 = 61,809,648 扇区（29.47 GiB） |
+| 连接间隔 | 45 ms → 15 ms（连接后 1.5 s 请求，第 1 次接受） |
+| 64 MB 发送 | 1228.9 s，53.3 KiB/s |
+| 64 MB 落盘 | 365 s（暂存区拷进 FAT，边拷边校验） |
+| 64 MB SHA-256 | PASS（`f7213b1f…`） |
+| 16 MB 发送 / 落盘 | 306.5 s，53.5 KiB/s / 107.7 s |
+| 断点续传 | 发到 8,386,560 B 断开，重连后从该 offset 续完，SHA PASS |
+| 旧客户端（sha 在 BEGIN） | 1 MB，53.9 KiB/s，SHA PASS |
+| 内部卷（PSRAM） | 256 KB，71.1 KiB/s，SHA PASS |
+| 主机只读 | `verify_msc.sh`：RO=1、只读挂载、写被拒、`UPLOADS/` 存在 |
+
+64 MB 落盘约 180 KiB/s，比发送慢得多，但它只发生在 END 之后，App 的 store 预算
+（`20 s + 25 s/MB`）覆盖 6 分钟绰绰有余。
 
 ## BLE 参数
 
@@ -142,6 +219,9 @@ ACK 往返限制，后续调优方向是加大在途窗口（`WRITE_WINDOW`）�
   不回任何响应——App 只能等到 5 s 的 begin 超时。边界由
   `tools/test_file_begin_bounds.sh` 钉住（`docs/FIRMWARE.md` 的「主机侧回归测试」）。
 - 发送窗口：每批 8 片，等固件 FILE_ACK 后再发下一批；固件收包队列 32，避免溢出。
+  App 每批只读一次文件（8 × 分片，约 3.3 KiB），峰值内存不随文件大小增长。
+- 连接间隔：固件在连接建立后请求 7.5–15 ms（`ble_gap_update_params`）。写无响应由连接间隔
+  节流，所以这个值直接决定吞吐。实际生效值打印在 `BLE: interval updated` 日志里。
 - 桌面端（btleplug）不暴露 MTU，以固件回报值为准；Web BLE 的实际写入上限也由固件回报的 MTU 约束。
 - FILE_ABORT 只有在确实取消了一条活动传输时才回 `0x10`；没有活动传输时回 `0x11`
   （见 [PROTOCOL.md](PROTOCOL.md) 的 FILE_ERROR 代码表）。App 必须按 `transferId` 过滤
@@ -161,14 +241,15 @@ ACK 往返限制，后续调优方向是加大在途窗口（`WRITE_WINDOW`）�
 
 ## 超时预算
 
-写盘发生在 END 之后、由固件独占：断 USB（500 ms）→ 挂载 → 16 KiB 分块写 + AES-XTS 逐扇区
-加密 → `f_sync` → `f_close` → `f_rename` → 卸载 → 重新枚举。实测约 16 s/MB，所以预算不能写死：
+写盘发生在 END 之后、由固件独占：断 USB（500 ms）→ 挂载 → 写 `UPLOADS/`（内部卷读 PSRAM，
+SD 卡读暂存区并逐扇区解密）→ AES-XTS 逐扇区写 → `f_sync` → `f_close` → `f_rename` → 卸载 →
+重新枚举。内部卷实测约 16 s/MB，SD 卡还要多一次读和一次写，所以预算不能写死：
 
 | 等待 | 预算 | 依据 |
 |---|---|---|
-| FILE_BEGIN 的 ACK | 5 s | 固件在收包任务上直接回，不涉及 flash |
-| 每批 8 片的 FILE_ACK | 5 s | 同上；实测每批约 0.24 s |
-| END 之后的 FILE_OK | `20 s + ceil(size / 1 MB) × 25 s` | 20 s 覆盖断 USB/挂载/改名/重枚举，25 s/MB 是实测 16 s/MB 上留约 50% 余量 |
+| FILE_BEGIN 的 ACK | 5 s | 固件在收包任务上直接回，最多读一个暂存区日志扇区 |
+| 每批 8 片的 FILE_ACK | 5 s | 每批写约 3.3 KiB 暂存区加一个日志扇区 |
+| END 之后的 FILE_OK | `20 s + ceil(size / 1 MB) × 25 s` | 20 s 覆盖断 USB/挂载/改名/重枚举，25 s/MB 在内部卷实测 16 s/MB 上留约 50% 余量。SD 卡的拷贝比这快，同一预算仍成立 |
 
 预算见 `web/src/services/fileTransfer/timeouts.ts`（有单测）。写死 30 s 时，自称上限
 1.83 MB 的文件需要约 29 s，落在断言的边上；存储层改用 AES-XTS 后只会更慢，
@@ -235,18 +316,23 @@ npm run dev     # 或 npm run build
 | 中断 | 传输中取消/断开 | PASS（0.11.1 真机实测：断线后新 BEGIN 被接受、FILE_ABORT 回 aborted，2026-11-26） |
 | USB | 传输后 | PASS：4 接口 + HID 恢复 |
 | 超限 | 文件 > maxFile | PENDING |
-| 吞吐 | 记录 App 分段计时 | 探针路径 PASS：14.2 KiB/s（0.11.1，1 MB/256 KB 同速率）；App 本体计时待补 |
+| 吞吐 | 记录 App 分段计时 | 0.11.1 探针路径 PASS：14.2 KiB/s。0.17.0 见「阶段 4 实测」 |
+| 大文件 | 16 MB / 64 MB | 见「阶段 4 实测」 |
+| 断点续传 | `ble_file_probe.py --stop-after` 后重跑 | 见「阶段 4 实测」 |
+| 峰值内存 | DevTools Memory，传 64 MB | 不随文件大小线性增长 |
 
 建议用 Linux `sha256sum`、Windows `Get-FileHash` 对比目标机 `UPLOADS/` 文件与源文件。
 
 ## 已知限制
 
-1. **整文件 PSRAM 缓冲**：SuperMini 单文件约 1.7 MB；视频/大图需要流式写入或 V2 的 8 MB PSRAM。
-2. **USB 重枚举**：`tud_disconnect/connect` 已在 256 KB 传输验证：卷重新挂载，HID 恢复，
+1. **内部卷仍是整文件 PSRAM 缓冲**：SuperMini 单文件约 1.7 MB。只有 SD 卡有暂存区。
+2. **SD 卡要格式化一次**：0.17.0 的暂存区改变了卷布局，旧固件建的卡会被报成“需要格式化”，
+   不会自动改写。格式化会丢掉卡上的文件。
+3. **USB 重枚举**：`tud_disconnect/connect` 已在 256 KB 传输验证：卷重新挂载，HID 恢复，
    BLE 连接保持。Windows 修复后复验确认只读卷重新枚举正常（`IsReadOnly=True`，
-   拔插/重启后内容一致）。
-3. **HID 短暂消失**：写盘期间键盘/鼠标不可用；App 不应在此期间发送输入。
-4. **无断点续传**：中断后需重传整个文件。
+   拔插/重启后内容一致）。暂存路径的 END 拷贝同样只在结束时断开一次。
+4. **HID 短暂消失**：END 写盘期间键盘/鼠标不可用；App 不应在此期间发送输入。接收阶段不断开。
 5. **文件名**：固件会过滤路径/非法字符、Windows 保留名，并覆盖同名文件；App 的列表是本地列表，没有设备端文件枚举。
-6. **清空范围**：只清 `UPLOADS/`，兼容性测试文件保留。
+6. **清空范围**：只清 `UPLOADS/`，兼容性测试文件保留。清空不丢弃暂存区里未完成传输的日志。
 7. **CH340 日志**：本机 CH340 收不到 UART0 输出；刷机/验证走原生 USB。吞吐调优需要先修好日志接线。
+8. **连接间隔由中心设备决定**：固件只请求 7.5–15 ms。拒绝时回落到对方的值，吞吐也回到旧水平。
