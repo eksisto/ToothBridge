@@ -445,10 +445,17 @@ async def run(args) -> int:
         start = time.monotonic()
         last_log = start - 1
         stop_after = args.stop_after or 0
+        # The firmware acknowledges in whole batches of 8 chunks (or on the
+        # last chunk of the file), so a stop offset that is not on that
+        # boundary would wait for an ACK that never comes. Round the cut up to
+        # the same boundary the sender and the ACK cadence use.
+        if stop_after:
+            step = chunk_size * batch
+            stop_after = min(len(data), -(-stop_after // step) * step)
         while offset < len(data) and not (stop_after and offset >= stop_after):
             end = min(offset + chunk_size * batch, len(data))
             if stop_after and end > stop_after:
-                end = min(stop_after, len(data))
+                end = max(offset, stop_after)
             for off in range(offset, end, chunk_size):
                 chunk = data[off:off + chunk_size]
                 await send_inner(client, key, file_chunk_inner(tid, off, chunk), suite=suite)

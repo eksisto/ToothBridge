@@ -6,17 +6,23 @@
 # Usage:
 #   tools/flash_supermini.sh [PORT] [--watch SECONDS] [--erase-storage]
 #
+# Set BUILD_DIR to flash a different variant from the same script:
+#   BUILD_DIR=firmware/build_16mb_sd tools/flash_supermini.sh --watch 300
+#
 # If PORT is omitted, /dev/ttyACM0 (native USB-Serial/JTAG) and
 # /dev/ttyUSB0 (CH340) are probed. The board must be in download mode:
 #   - native USB: hold BOOT, tap RESET, release BOOT (or replug with BOOT held)
 #   - CH340: hold BOOT, tap RESET, release BOOT
 # --watch keeps probing until the board shows up (default 0, probe once).
-# --erase-storage clears the 2.4 MB FAT volume so the device reformats it on
-# boot (needed to apply a new volume label / UTF-8 test files).
+# --erase-storage erases the internal storage partition at 0x190000, which is
+# sized for the 4 MB variant. It only applies to that layout; the 16 MB board
+# keeps its volume and reformats it from the App instead.
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BUILD_DIR="$ROOT/firmware/build_supermini"
+# The build directory defaults to the SuperMini variant. The 16 MB custom
+# board with the SD backend is flashed from build_16mb_sd, so allow an override.
+BUILD_DIR="${BUILD_DIR:-$ROOT/firmware/build_supermini}"
 # ESP-IDF location. Override IDF_EXPORT with the export.sh of your install; the
 # default covers the ESP-IDF installer's standard location. IDF_TOOLS_PATH only
 # needs setting when the toolchain lives somewhere other than ~/.espressif.
