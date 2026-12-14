@@ -45,7 +45,7 @@ Typical use cases are BIOS/UEFI setup, air-gapped machines, recovery consoles, b
 | `src-tauri/` | ToothBrush desktop shell (Tauri 2 + Rust) | [docs/WEBAPP.md](docs/WEBAPP.md) |
 | `shared/` | Protobuf wire definitions | [docs/PROTOCOL.md](docs/PROTOCOL.md) |
 | `tools/` | BLE probe, host tests, flashing and MSC helpers | [docs/PROTOCOL.md](docs/PROTOCOL.md) |
-| `hardware/` | Gerbers, renders, the V1 board 3D model, and enclosure STLs | [Board notes](docs/ESP32-S3-SuperMini.md) · [Enclosure STLs](hardware/ToothBridge/enclosure/README.md) |
+| `hardware/` | Schematic, Gerbers, renders, the board 3D model, and enclosure STLs | [Enclosure STLs](hardware/ToothBridge/enclosure/README.md) |
 | `docs/` | Architecture, protocol, firmware, security, and build notes | [PROJECT_SUMMARY.md](PROJECT_SUMMARY.md) |
 
 ## How it works
@@ -137,4 +137,4 @@ ToothBridge is licensed under the **GNU Affero General Public License v3.0 only*
 
 ## Acknowledgements
 
-ToothBridge would not exist without [ToothPaste](https://github.com/Brisk4t/ToothPaste), created by [Brisk4t](https://github.com/Brisk4t): the V1 hardware design, original firmware, BLE protocol, and web app all originate there. Thanks also to the ESP-IDF, NimBLE, TinyUSB, nanopb, Tauri, btleplug, and React projects that this fork builds on.
+ToothBridge would not exist without [ToothPaste](https://github.com/Brisk4t/ToothPaste), created by [Brisk4t](https://github.com/Brisk4t): the ToothPaste V1 hardware design, original firmware, BLE protocol, and web app all originate there. Thanks also to the ESP-IDF, NimBLE, TinyUSB, nanopb, Tauri, btleplug, and React projects that this fork builds on.

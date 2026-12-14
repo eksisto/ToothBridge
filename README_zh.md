@@ -45,7 +45,7 @@ ToothBridge 让一台可信设备扮演无线键盘、鼠标和文件源，向�
 | `src-tauri/` | ToothBrush 桌面壳（Tauri 2 + Rust） | [docs/WEBAPP.md](docs/WEBAPP.md) |
 | `shared/` | Protobuf 线协议定义 | [docs/PROTOCOL.md](docs/PROTOCOL.md) |
 | `tools/` | BLE 探针、主机测试、烧录与 MSC 辅助脚本 | [docs/PROTOCOL.md](docs/PROTOCOL.md) |
-| `hardware/` | V1 板卡的 Gerber、渲染图、3D 模型和外壳 STL | [板卡资料](docs/ESP32-S3-SuperMini.md) · [外壳 STL](hardware/ToothBridge/enclosure/README.md) |
+| `hardware/` | 板卡的原理图、Gerber、渲染图、3D 模型和外壳 STL | [外壳 STL](hardware/ToothBridge/enclosure/README_zh.md) |
 | `docs/` | 架构、协议、固件、安全与构建文档 | [PROJECT_SUMMARY.md](PROJECT_SUMMARY.md) |
 
 ## 工作原理
@@ -137,4 +137,4 @@ ToothBridge 采用 **GNU Affero General Public License v3.0 only**（AGPL-3.0-on
 
 ## 致谢
 
-没有 [ToothPaste](https://github.com/Brisk4t/ToothPaste) 就没有 ToothBridge。该项目由 [Brisk4t](https://github.com/Brisk4t) 创建，V1 硬件设计、原始固件、BLE 协议和网页应用都源自那里。也感谢 ESP-IDF、NimBLE、TinyUSB、nanopb、Tauri、btleplug 和 React 等上游项目。
+没有 [ToothPaste](https://github.com/Brisk4t/ToothPaste) 就没有 ToothBridge。该项目由 [Brisk4t](https://github.com/Brisk4t) 创建，ToothPaste V1 硬件设计、原始固件、BLE 协议和网页应用都源自那里。也感谢 ESP-IDF、NimBLE、TinyUSB、nanopb、Tauri、btleplug 和 React 等上游项目。

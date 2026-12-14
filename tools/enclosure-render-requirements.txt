@@ -1,0 +1,6 @@
+# Renderer for the enclosure STLs (tools/render_stl.py). Offscreen rendering
+# goes through EGL, so the host needs a mesa libEGL with the swrast driver.
+numpy>=2
+trimesh>=4
+pyrender>=0.1.45
+pillow>=10
