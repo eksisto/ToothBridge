@@ -546,8 +546,8 @@ void testStatusNames()
   const KeyStoreStatus all[] = {
       KeyStoreStatus::kOk,        KeyStoreStatus::kNoKey,
       KeyStoreStatus::kReadFailed, KeyStoreStatus::kCorrupt,
-      KeyStoreStatus::kWriteFailed, KeyStoreStatus::kNoEntropy,
-      KeyStoreStatus::kInvalidArgument,
+      KeyStoreStatus::kWriteFailed, KeyStoreStatus::kHmacUnavailable,
+      KeyStoreStatus::kNoEntropy, KeyStoreStatus::kInvalidArgument,
   };
   for (KeyStoreStatus status : all) {
     CHECK(std::strcmp(storage::KeyStoreStatusName(status), "unknown") != 0);

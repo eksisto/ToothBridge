@@ -19,10 +19,16 @@
 | `sdkconfig.defaults.4mb_mbedtls_led48` | 4 MB | 软件 | GPIO 48 |
 | `sdkconfig.defaults.4mb_mbedtls_led48_msc` | 4 MB | 软件 | GPIO 48 |
 | `sdkconfig.defaults.16mb_mbedtls_sd` | 16 MB | 软件 | GPIO 2 |
+| `sdkconfig.defaults.16mb_mbedtls_sd_efuse` | 16 MB | 软件 | GPIO 2 |
+| `sdkconfig.defaults.16mb_mbedtls_sd_flashenc` | 16 MB | 软件 + 硬件 flash encryption | GPIO 2 |
 
 `4mb_mbedtls_led48_msc` 不单独使用。SuperMini 依次叠加三个 defaults 文件：`sdkconfig.defaults`、`4mb_mbedtls_led48`、`4mb_mbedtls_led48_msc`。编译命令见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)。
 
-`16mb_mbedtls_sd` 叠加在 `sdkconfig.defaults` 上，给带 microSD 的 16 MB 板用。它同时启用 MSC、SD 后端、`partitions_16mb_storage.csv`，并填入 TF-123 参考接线的引脚与状态 LED 的 GPIO 2。换板时只改这个文件里的引脚。
+`16mb_mbedtls_sd` 叠加在 `sdkconfig.defaults` 上，给带 microSD 的 16 MB 板用。它同时启用 MSC、SD 后端、`partitions_16mb_storage.csv`，并填入 TF-123 参考接线的引脚与状态 LED 的 GPIO 2。换板时只改这个文件里的引脚。板级接线与评审见 [HARDWARE_SD.md](HARDWARE_SD.md)。
+
+`16mb_mbedtls_sd_efuse` 叠加在 SD 变体上，把主密钥来源换成 eFuse HMAC。它需要先烧录 eFuse 密钥，步骤见 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。`16mb_mbedtls_sd_flashenc` 也叠加在 SD 变体上，改用 ESP32-S3 flash encryption 加密 `storage` 分区。内部卷跳过软件 XTS，SD 卡保留软件 XTS。它把 NVS 移到 0x10000，配对身份会丢，第一次启动后要重新配对。换掉主密钥来源（NVS 与 eFuse 互换）会让设备改用另一把主密钥，NVS 密钥源下 NVS 分区移到 0x10000 也一样，旧 SD 卡需要格式化。从 eFuse 变体切到 flashenc + eFuse 时主密钥不变，卡可以继续用。
+
+部署时把 `16mb_mbedtls_sd_efuse` 接在 flashenc 文件后面，就是推荐的组合：硬件加密内部 flash + eFuse 主密钥。两个加固变体都只给部署使用，不作为 Release 资产发布。
 
 Release 产物（`ToothBridgeFirmware_*.bin`）与变体文件的对应关系：
 
@@ -63,6 +69,9 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 | `TOOTHBRIDGE_SD_ENABLE` | 启用 microSD 后端。只在 `TOOTHPASTE_MSC_SPIKE=y` 时出现。引脚、总线宽度、频率和卡检测见其下子选项 |
 | `TOOTHBRIDGE_SD_FORMAT_ON_BOOT` | 台架专用，每次启动格式化 SD 卡，会清卡。发布构建保持 n |
 | `TOOTHBRIDGE_SD_STAGING_MB` | 卷尾暂存区大小，默认 256 MiB。文件传输先写这里再拷进卷，单文件上限由它决定。0 关闭暂存区，回到 PSRAM 整文件路径。它是卡上布局的一部分，改值后旧卡要重新格式化 |
+| `TOOTHBRIDGE_STORAGE_ENCRYPT` | 卷扇区是否经软件 AES-256-XTS 加密，默认 y。关闭后所有卷都以明文落盘，只用于调试。flash encryption 变体保持 y，内部卷按分区表自动跳过 XTS |
+| `TOOTHBRIDGE_KEYSTORE` | 主密钥来源。`TOOTHBRIDGE_KEYSTORE_NVS` 是开发默认，明文存 NVS。`TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC` 从 eFuse HMAC 派生，CPU 读不到 eFuse 密钥 |
+| `TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC_KEY_ID` | eFuse key block 编号，0–5。必须与烧录的 `BLOCK_KEYn` 一致 |
 
 选项启用时，构建系统给 `SecureSession` 组件定义 `USE_SOFTWARE_CRYPTO` 宏。`rgbRMT` 组件从选项读取引脚号。两条路径的代码差异见 [ARCHITECTURE.md](ARCHITECTURE.md)「双加密路径」。
 
@@ -74,7 +83,7 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 
 ## 存储加密层
 
-`components/storage` 是存储加密的核心，目前包含卷密钥包装、A/B 卷头、XTS 扇区块设备和卷生命周期。设计与验收标准见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md)；上板之后怎么确认“分区里确实是密文”，由 `tools/check_ciphertext_dump.py`（闪存分区镜像的明文特征与逐扇区熵）和 `tools/compare_boot_dumps.py`（两次启动的卷头密钥材料对比）承担，判据写在脚本头部。
+`components/storage` 是存储加密的核心，目前包含卷密钥包装、A/B 卷头、XTS 扇区块设备和卷生命周期。设计与验收标准见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md)；上板之后怎么确认“分区里确实是密文”，由 `tools/check_ciphertext_dump.py`（闪存分区镜像的明文特征与逐扇区熵）和 `tools/compare_boot_dumps.py`（两次启动的卷头密钥材料对比）承担，判据写在脚本头部。软件 XTS 的卷头是明文，硬件加密的卷头也是密文：后者加 `--flash-encrypted`，判据变成“明文 magic 必须不存在”。
 
 | 文件 | 作用 | IDF 依赖 |
 |---|---|---|
@@ -89,16 +98,18 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 | `StorageConfig.h` | 从 sdkconfig 读 SD 引脚、总线宽度、频率，编译期检查缺引脚和重复引脚 | sdkconfig |
 | `MbedTlsCrypto.h/.cpp` | mbedTLS/硬件 AES 的 `XtsCipher` 与 `KeyWrapper` 实现 | mbedTLS |
 | `StorageCryptoSelfTest.h/.cpp` | 启动自检 | mbedTLS |
-| `KeyStore.h/.cpp` | 设备主密钥的读取/生成，目前存 NVS 明文 | Preferences（Arduino）、`esp_random` |
+| `KeyStore.h/.cpp` | 设备主密钥的读取/生成。默认存 NVS 明文，可选从 eFuse HMAC 派生 | Preferences（Arduino）、`esp_random`、`esp_hmac` |
 | `StorageManager.h/.cpp` | 打开/关闭卷、扇区读写、格式化、容量、状态。平台相关部分由 `StoragePlatform` 注入 | `esp_log`（主机测试用 stub） |
 | `CardWatcher.h/.cpp` | 卡检测去抖，输入是对齐过极性的电平和单调毫秒时钟 | 无 |
 | `StorageManagerDevice.h/.cpp` | 设备版平台注入：`storage` 分区、mbedTLS、KeyStore、SDMMC、卡检测电平和双边沿中断 | esp_partition、mbedTLS、esp_driver_sdmmc、esp_driver_gpio |
 | `PartitionFlashRegion.h/.cpp` | `FlashRegion` 的 esp_partition 实现 | esp_partition |
 | `CryptoVectors.h` | 由 `tools/storage_vectors.py` 生成的测试向量 | 无 |
 
-除 `MbedTlsCrypto`、`StorageCryptoSelfTest`、`PartitionFlashRegion` 和 `StorageConfig.h` 外，其余源文件都能在主机上跑。`SdBackend` 通过 `SdCardOps` 拿卡，主机侧是内存卡，设备侧是 SDMMC。`KeyStore` 的逻辑是平台中立的，但它通过 Arduino 的 `Preferences` 读 NVS、用 `esp_fill_random()` 取熵、用 `ESP_LOGx` 打日志，所以主机侧由 `tools/host_tests/stubs/` 顶掉这三个头。`tools/test_storage.sh` 用 OpenSSL 替换 crypto 后端、用一块假 NOR flash 替换 esp_partition（假 flash 会拒绝未擦除就写入，所以漏擦会直接失败）、用内存版 `Preferences` 替换 NVS，把同一份源码原生跑一遍（ASan + UBSan）。哪些源文件算“同一份”由 `components/storage/storage_sources.cmake` 定义，固件和主机测试都从它读，所以新增文件只需加一次。
+除 `MbedTlsCrypto`、`StorageCryptoSelfTest`、`PartitionFlashRegion` 和 `StorageConfig.h` 外，其余源文件都能在主机上跑。`SdBackend` 通过 `SdCardOps` 拿卡，主机侧是内存卡，设备侧是 SDMMC。`KeyStore` 的默认分支通过 Arduino 的 `Preferences` 读 NVS、用 `esp_fill_random()` 取熵、用 `ESP_LOGx` 打日志，主机侧由 `tools/host_tests/stubs/` 顶掉这三个头。eFuse HMAC 分支直接调用 `esp_hmac_calculate()`，`storage_keystore_efuse_test` 用 `tools/host_tests/stubs_efuse/esp_hmac.h` 编译同一份源码。`tools/test_storage.sh` 用 OpenSSL 替换 crypto 后端、用一块假 NOR flash 替换 esp_partition（假 flash 会拒绝未擦除就写入，所以漏擦会直接失败）、用内存版 `Preferences` 替换 NVS，把同一份源码原生跑一遍（ASan + UBSan）。哪些源文件算“同一份”由 `components/storage/storage_sources.cmake` 定义，固件和主机测试都从它读，所以新增文件只需加一次。
 
-`KeyStore` 管全局唯一的设备主密钥：卷头的包装密钥由它经 HKDF 派生，主密钥丢了所有卷都解不开。**读失败时不生成新密钥**，只在确认 NVS 为空盘时才生成。“只生成一次”靠一把进程级互斥锁保证，所以并发调同一实例或多个实例都只会得到同一把密钥。调用方用 `KeyStore::instance()`。存储格式和失败码见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md) 5.8。
+`KeyStore` 管全局唯一的设备主密钥：卷头的包装密钥由它经 HKDF 派生，主密钥丢了所有卷都解不开。**读失败时不生成新密钥**，只在确认 NVS 为空盘时才生成。“只生成一次”靠一把进程级互斥锁保证，所以并发调同一实例或多个实例都只会得到同一把密钥。调用方用 `KeyStore::instance()`。存储格式和失败码见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md) 5.8，部署配置见 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。
+
+主密钥有两种来源，由功能选项 `TOOTHBRIDGE_KEYSTORE` 选择。`TOOTHBRIDGE_KEYSTORE_NVS` 生成 32 字节随机数存 NVS，保护被偷的卡，不保护被偷的设备。`TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC` 调用 `esp_hmac_calculate()`，用 eFuse 里用途为 `HMAC_UP` 的密钥和固定字符串派生主密钥，NVS 里不存密钥。两种来源的卷互不兼容。
 
 `KeyStore.cpp` 对 Arduino 的依赖是 `PRIV_REQUIRES`（不是 `REQUIRES`）：`KeyStore.h` 不 include 任何 Arduino 头，所以这个依赖不需要传播给使用方，只有本组件的源文件需要那个 include 路径。
 
@@ -133,11 +144,14 @@ tools/test_storage.sh                      # 主机侧交叉验证
 
 `storage` 组件只在 `CONFIG_TOOTHPASTE_MSC_SPIKE=y` 时编译源码，其他变体只拿到头文件，不会把 XTS 代码带进镜像。
 
-上板调试时踩过的四个坑，改这几处之前先看一眼：
+`TOOTHBRIDGE_STORAGE_ENCRYPT=n` 时 `StorageManager` 对所有后端使用 `PassthroughXtsCipher`，扇区原样读写。`FILE_CAPS` 和串口状态里的“加密”只在软件层开启，或内部卷由 flash encryption 加密时为真。flash encryption 变体不关闭这个选项：`StorageManager` 看到 `storage` 分区标记为 `encrypted` 时只让内部卷跳过 XTS，SD 卡仍走软件加密。单独关闭会让卡和内部卷都以明文落盘。
+
+上板调试时踩过的五个坑，改这几处之前先看一眼：
 
 - **`f_mkfs()` 不需要挂载，`f_setlabel()` 需要。** `f_setlabel()` 内部调 `mount_volume()`，第一句是 `if (!FatFs[vol]) return FR_NOT_ENABLED;`，而这个工作区只有 `f_mount()` 会建。格式化钩子里两者相邻，很容易想当然 —— 症状是卷建好了但卷标永远为空，日志里 `f_setlabel failed: 12`。
 - **FAT 卷序列号不能当“卷是否重建”的判据。** FatFS 拿 `get_fattime()` 当卷序列号，板子没有 RTC，每次建卷都得到同一个 UUID。判断是否重建看日志里的 `rebuilding` / `formatted`。
 - **验密文要看 flash 分区，不要看主机可见的块设备。** MSC 读路径逐扇区解密，`/dev/sdX` 拿到的就是明文 FAT，拿它做熵判据必然失败。
+- **flashenc 变体要显式关闭 NVS 加密。** IDF 在 flash encryption 开启时默认打开 `CONFIG_NVS_ENCRYPTION`，分区表没有 `nvs_keys` 时 `nvs_flash_init()` 返回 `ESP_ERR_INVALID_ARG`，配对和设备名全部失败。变体设 `CONFIG_NVS_ENCRYPTION=n`。分区表移动 NVS 后旧配对身份也会丢，需要重新配对。
 - **格式化很慢。** 4976 扇区建卷实测 23.4 s，写 307 KB 测试文件 7.1 s（≈ 43 KB/s）。阶段 2 的写文件路径在写盘期间断开 USB，阶段 3 的格式化不这样做：MSC 只是回 NOT READY，HID 一直可用。
 
 **组件只注册一次。** `components/storage/CMakeLists.txt` 调用一次 `idf_component_register()`，用条件化的 `SRCS` 决定是否编译源码。不要改成先注册再 `return()` 的写法：在同一个 `CMakeLists.txt` 里第二次调用会覆盖第一次记录的 `REQUIRES`，mbedtls 和 esp_partition 的头文件路径会静默消失。依赖走 `REQUIRES`（不是 `PRIV_REQUIRES`），因为 `MbedTlsCrypto.h` 和 `PartitionFlashRegion.h` 的 include 必须传给使用方。

@@ -52,6 +52,7 @@ IDF_USB       → esp_tinyusb
 toothPacket   → nanopb
 pqc           → esp_hw_support（ML-KEM-768，PQClean clean 实现）
 stateManager  → rgbRMT
+storage       → mbedtls, esp_partition, arduino-esp32（NVS）, esp_hw_support（eFuse HMAC 变体）, esp_driver_sdmmc/sdmmc/esp_driver_gpio（SD 变体）
 ```
 
 | 组件 | 职责 |
@@ -65,6 +66,7 @@ stateManager  → rgbRMT
 | `hwUI` | BOOT 按键消抖与事件识别（单击、双击、长按），回调注册机制 |
 | `rgbRMT` | WS2812 RGB LED 驱动（RMT 外设），引脚由 Kconfig 注入 |
 | `pqc` | ML-KEM-768（FIPS 203）参考实现，PQClean `clean` 版。对外只暴露 `pqc_keypair/encaps/decaps`；v2 握手状态机在 `ble/ble_v2.cpp` |
+| `storage` | 内部卷与 microSD 的卷生命周期：A/B 卷头、AES-256-XTS 扇区加解密、暂存区、格式化、热插拔输入、主密钥来源。平台相关部分由 `StoragePlatform` 注入，主机测试替换成 OpenSSL 和内存卡 |
 | `esp-cryptoauthlib` | git 子模块（espressif/esp-cryptoauthlib），ATECC608B 的 CryptoAuthLib，仅硬件加密路径使用 |
 
 `main/Kconfig.projbuild` 与构建变体见 [FIRMWARE.md](FIRMWARE.md)。`managed_components/` 与 `dependencies.lock` 由 IDF 组件管理器管理，不要手改。
@@ -129,7 +131,9 @@ Suite 2 不依赖 ATECC 的 ECDH：板子 ML-DSA-65 私钥存 NVS `pqcident`，�
 | 存储 | 内容 | 保护 |
 |---|---|---|
 | 浏览器 IndexedDB | 每设备的 SelfPublicKey、PeerPublicKey、sharedSecret，以及保存的宏与 Duckyscript | 可选：密码 + Argon2id 派生密钥加密（`localSecurity/EncryptedStorage.ts`） |
-| 固件 NVS | 对端身份登记，软件路径下还有对端绑定的私钥 | 未加密，依赖物理安全 |
+| 固件 NVS | 对端身份登记，软件路径下还有对端绑定的私钥。默认还包括设备主密钥 | 未加密，依赖物理安全。eFuse HMAC 变体不把主密钥写进 NVS |
+| 内部 `storage` 分区 | MSC 卷 `UPLOADS/` 与兼容性测试文件 | AES-256-XTS 软件加密，或 flash encryption 硬件加密 |
+| microSD 卡 | MSC 卷 `UPLOADS/` 与暂存区 | AES-256-XTS 软件加密，卷密钥由设备主密钥包装 |
 | ATECC608B（仅 V2.0） | ECDH 私钥 | 芯片内生成与保存，总线只出会话密钥 |
 
 Web BLE 上报的 MAC 是混淆过的，固件提供 MAC 读取特征返回真实 MAC，存储键用真实 MAC（`BLEContext.tsx`）。

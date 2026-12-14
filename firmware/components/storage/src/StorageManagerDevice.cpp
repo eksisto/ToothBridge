@@ -313,6 +313,22 @@ StoragePlatform DeviceStoragePlatform()
   platform.wrapper = &deviceWrapper;
   platform.master_key = &deviceMasterKey;
 
+  // Kconfig bools that are n are absent from sdkconfig.h rather than defined
+  // as 0, so the value has to be read through #ifdef.
+#ifdef CONFIG_TOOTHBRIDGE_STORAGE_ENCRYPT
+  platform.encrypt_data = true;
+#else
+  platform.encrypt_data = false;
+#endif
+#if CONFIG_SECURE_FLASH_ENC_ENABLED
+  // The partition table is the authority: only a storage row marked encrypted
+  // is decrypted by the flash layer. Reporting the flag without flash
+  // encryption would tell the App the volume is protected when it is not.
+  const esp_partition_t* storage_partition = internalPartition();
+  platform.internal_data_encrypted_by_platform =
+      storage_partition != nullptr && storage_partition->encrypted;
+#endif
+
 #if CONFIG_TOOTHBRIDGE_SD_ENABLE
   platform.sd.ctx = nullptr;
   platform.sd.init = &deviceSdInit;

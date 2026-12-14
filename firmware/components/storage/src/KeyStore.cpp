@@ -6,6 +6,15 @@
 #include <esp_log.h>
 #include <esp_random.h>
 
+#ifdef TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC
+#include <esp_hmac.h>
+#ifndef TOOTHBRIDGE_HMAC_KEY_ID
+#error "TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC needs TOOTHBRIDGE_HMAC_KEY_ID"
+#endif
+static_assert(TOOTHBRIDGE_HMAC_KEY_ID >= 0 && TOOTHBRIDGE_HMAC_KEY_ID <= 5,
+              "the eFuse HMAC key block must be 0..5");
+#endif
+
 namespace storage {
 namespace {
 
@@ -14,6 +23,16 @@ const char* TAG = "STORAGE_KEY";
 void defaultFiller(void* out, size_t len)
 {
   esp_fill_random(out, len);
+}
+
+bool allZero(const uint8_t* data, size_t len)
+{
+  for (size_t i = 0; i < len; i++) {
+    if (data[i] != 0) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // Replaced by setRandomFillerForTest(). File scope rather than a member because
@@ -37,6 +56,8 @@ const char* KeyStoreStatusName(KeyStoreStatus status)
       return "stored key is not a master key";
     case KeyStoreStatus::kWriteFailed:
       return "nvs write failed";
+    case KeyStoreStatus::kHmacUnavailable:
+      return "efuse hmac key unavailable or not HMAC_UP";
     case KeyStoreStatus::kNoEntropy:
       return "entropy source returned an unusable key";
     case KeyStoreStatus::kInvalidArgument:
@@ -74,6 +95,15 @@ KeyStore& KeyStore::instance()
 {
   static KeyStore store;
   return store;
+}
+
+KeyStoreSource KeyStore::source() const
+{
+#ifdef TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC
+  return KeyStoreSource::kEfuseHmac;
+#else
+  return KeyStoreSource::kNvsPlaintext;
+#endif
 }
 
 #ifdef STORAGE_KEYSTORE_TEST_HOOKS
@@ -122,9 +152,14 @@ KeyStoreStatus KeyStore::ensureMasterKey(uint8_t out[kMasterKeyBytes])
   }
 
   uint8_t key[kMasterKeyBytes] = {};
-  KeyStoreStatus status = readLocked(key);
-  if (status == KeyStoreStatus::kNoKey) {
-    status = generateLocked(key);
+  KeyStoreStatus status = KeyStoreStatus::kOk;
+  if (source() == KeyStoreSource::kEfuseHmac) {
+    status = deriveFromEfuseLocked(key);
+  } else {
+    status = readLocked(key);
+    if (status == KeyStoreStatus::kNoKey) {
+      status = generateLocked(key);
+    }
   }
   if (status != KeyStoreStatus::kOk) {
     secureZero(key, sizeof(key));
@@ -208,6 +243,43 @@ KeyStoreStatus KeyStore::readLocked(uint8_t key_out[kMasterKeyBytes])
   return KeyStoreStatus::kOk;
 }
 
+KeyStoreStatus KeyStore::deriveFromEfuseLocked(uint8_t key_out[kMasterKeyBytes])
+{
+#ifdef TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC
+  uint8_t derived[kMasterKeyBytes] = {};
+  // The HMAC is computed by the peripheral from a key the CPU cannot read.
+  // The label is a fixed domain separator, so the same eFuse block cannot be
+  // reused for another purpose and produce the same master key by accident.
+  const esp_err_t err = esp_hmac_calculate(
+      static_cast<hmac_key_id_t>(TOOTHBRIDGE_HMAC_KEY_ID),
+      kMasterKeyHmacLabel, sizeof(kMasterKeyHmacLabel) - 1, derived);
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG,
+             "eFuse HMAC key block %d is not usable (%s); provision it with "
+             "purpose HMAC_UP or the volumes stay locked",
+             TOOTHBRIDGE_HMAC_KEY_ID, esp_err_to_name(err));
+    secureZero(derived, sizeof(derived));
+    return KeyStoreStatus::kHmacUnavailable;
+  }
+  if (allZero(derived, sizeof(derived))) {
+    // A zero output is what a failing or uninitialised peripheral returns, and
+    // storing it would give every device the same master key.
+    ESP_LOGE(TAG, "refusing an all-zero master key from the eFuse HMAC");
+    secureZero(derived, sizeof(derived));
+    return KeyStoreStatus::kNoEntropy;
+  }
+
+  std::memcpy(key_out, derived, kMasterKeyBytes);
+  secureZero(derived, sizeof(derived));
+  ESP_LOGI(TAG, "device master key derived from eFuse HMAC key block %d",
+           TOOTHBRIDGE_HMAC_KEY_ID);
+  return KeyStoreStatus::kOk;
+#else
+  (void)key_out;
+  return KeyStoreStatus::kHmacUnavailable;
+#endif
+}
+
 KeyStoreStatus KeyStore::generateLocked(uint8_t key_out[kMasterKeyBytes])
 {
   uint8_t key[kMasterKeyBytes] = {};
@@ -216,14 +288,7 @@ KeyStoreStatus KeyStore::generateLocked(uint8_t key_out[kMasterKeyBytes])
   // All-zero output means the RNG is not seeded or not wired up. Storing that
   // key would give every device the same KEK, so every card written by one
   // device would open on any other.
-  bool all_zero = true;
-  for (size_t i = 0; i < sizeof(key); i++) {
-    if (key[i] != 0) {
-      all_zero = false;
-      break;
-    }
-  }
-  if (all_zero) {
+  if (allZero(key, sizeof(key))) {
     ESP_LOGE(TAG, "refusing to store an all-zero master key; RNG not ready");
     secureZero(key, sizeof(key));
     return KeyStoreStatus::kNoEntropy;

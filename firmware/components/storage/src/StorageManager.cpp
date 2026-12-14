@@ -82,7 +82,8 @@ StorageStatus StorageManager::statusLocked() const
   st.sd_present = sd_present_;
   st.sd_state = sd_state_;
   const bool mounted = state_ == StorageState::kReady;
-  st.encrypted = mounted;
+  st.encrypted = mounted && (softwareEncryptionForBackend(backend_) ||
+                             platformEncryptionForBackend(backend_));
   st.supports_secure_erase = supportsSecureEraseLocked();
   st.volume_sectors = mounted ? volume_sectors_ : 0;
   st.staging_sectors = mounted ? staging_sectors_ : 0;
@@ -513,12 +514,49 @@ int StorageManager::openRawSd()
   return kStorageOk;
 }
 
+bool StorageManager::platformEncryptionForBackend(StorageBackend backend) const
+{
+  // Flash encryption covers the internal flash only. A card in the same device
+  // is never covered by it, so it keeps the software layer.
+  return backend == StorageBackend::kInternal &&
+         platform_.internal_data_encrypted_by_platform;
+}
+
+bool StorageManager::softwareEncryptionForBackend(StorageBackend backend) const
+{
+  // TOOTHBRIDGE_STORAGE_ENCRYPT=n turns the software layer off for every
+  // medium. Otherwise only a backend that is encrypted below this layer skips
+  // XTS.
+  return platform_.encrypt_data && !platformEncryptionForBackend(backend);
+}
+
+uint32_t StorageManager::volumeHeaderFlagsForBackend(
+    StorageBackend backend) const
+{
+  // Absent means the software-XTS layout, which old volumes use. A pre-flag
+  // volume written by a build that skipped the software layer is rejected at
+  // open time instead of being guessed. Only the non-XTS case needs a bit.
+  return softwareEncryptionForBackend(backend) ? 0 : kHeaderFlagNoSoftwareXts;
+}
+
+XtsCipher* StorageManager::newCipherLocked()
+{
+  if (!softwareEncryptionForBackend(backend_)) {
+    return new PassthroughXtsCipher();
+  }
+  if (platform_.cipher == nullptr) {
+    return nullptr;
+  }
+  return platform_.cipher(platform_.ctx);
+}
+
 int StorageManager::prepareRawLocked(BlockDevice* medium,
                                      uint32_t backend_sectors,
                                      StorageBackend backend)
 {
   if (medium == nullptr || platform_.master_key == nullptr ||
-      platform_.wrapper == nullptr || platform_.cipher == nullptr) {
+      platform_.wrapper == nullptr ||
+      (softwareEncryptionForBackend(backend) && platform_.cipher == nullptr)) {
     return kStorageErrUnsupported;
   }
   if (backend_sectors == 0) {
@@ -630,6 +668,23 @@ int StorageManager::openVolumeLocked(const char* kind)
     return kStorageErrNeedsFormat;
   }
 
+  // The header records whether the data sectors went through this layer's
+  // XTS. A volume written under the other mode decrypts to garbage and would
+  // fail as a corrupt FAT, so the mismatch is reported as a format
+  // requirement before the filesystem sees it.
+  const bool no_software_xts = header.hasFlag(kHeaderFlagNoSoftwareXts);
+  if (no_software_xts != !softwareEncryptionForBackend(backend_)) {
+    ESP_LOGW(TAG,
+             "%s volume was built %s software XTS, this build uses %s. "
+             "Format required",
+             kind, no_software_xts ? "without" : "with",
+             softwareEncryptionForBackend(backend_) ? "software XTS"
+                                                    : "no software XTS");
+    headers_.reset();
+    state_ = StorageState::kNeedsFormat;
+    return kStorageErrNeedsFormat;
+  }
+
   uint8_t volume_key[kXtsKeyBytes] = {};
   if (!UnwrapVolumeKey(header, *wrapper_, volume_key)) {
     ESP_LOGE(TAG, "%s volume key did not unwrap", kind);
@@ -639,7 +694,7 @@ int StorageManager::openVolumeLocked(const char* kind)
     return kStorageErrForeign;
   }
 
-  cipher_.reset(platform_.cipher(platform_.ctx));
+  cipher_.reset(newCipherLocked());
   if (!cipher_) {
     secureZero(volume_key, sizeof(volume_key));
     releaseLocked();
@@ -733,12 +788,14 @@ int StorageManager::beginFormatLocked(const HeaderSecrets& secrets,
 
   // The header store works on the raw backend, so the new key pair is written
   // before the XTS layer can touch a volume sector.
-  if (!headers_->store(secrets, geometry, kHeaderFlagFormatting)) {
+  if (!headers_->store(secrets, geometry,
+                       kHeaderFlagFormatting |
+                           volumeHeaderFlagsForBackend(backend_))) {
     ESP_LOGE(TAG, "could not write the FORMATTING header");
     return kStorageErrIo;
   }
 
-  cipher_.reset(platform_.cipher(platform_.ctx));
+  cipher_.reset(newCipherLocked());
   if (!cipher_) {
     return kStorageErrCrypto;
   }
@@ -853,7 +910,9 @@ int StorageManager::formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx,
     // or no header at all, and asks for a format.
     const VolumeGeometry geometry{volume_sectors_, staging_sectors_};
     if (headers_ == nullptr ||
-        !headers_->store(secrets, geometry, kHeaderFlagFormatting)) {
+        !headers_->store(secrets, geometry,
+                         kHeaderFlagFormatting |
+                             volumeHeaderFlagsForBackend(backend_))) {
       ESP_LOGE(TAG, "could not write the pre-erase FORMATTING header");
       releaseLocked();
       state_ = StorageState::kError;
@@ -931,7 +990,8 @@ int StorageManager::formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx,
   // this fails the medium keeps FORMATTING, and the next open() asks for another
   // rebuild instead of mounting a volume whose key nobody recorded.
   const VolumeGeometry geometry{volume_sectors_, staging_sectors_};
-  if (!headers_->store(secrets, geometry, 0)) {
+  if (!headers_->store(secrets, geometry,
+                       volumeHeaderFlagsForBackend(backend_))) {
     ESP_LOGE(TAG, "could not clear the FORMATTING flag");
     secureZero(&secrets, sizeof(secrets));
     releaseLocked();

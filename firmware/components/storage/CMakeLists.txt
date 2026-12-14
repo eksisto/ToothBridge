@@ -40,6 +40,10 @@ set(storage_priv_requires arduino-esp32)
 if(CONFIG_TOOTHBRIDGE_SD_ENABLE)
     list(APPEND storage_priv_requires esp_driver_sdmmc sdmmc esp_driver_gpio)
 endif()
+if(CONFIG_TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC)
+    # esp_hmac_calculate() lives in esp_hw_support.
+    list(APPEND storage_priv_requires esp_hw_support)
+endif()
 
 idf_component_register(
     SRCS ${storage_srcs}
@@ -47,3 +51,13 @@ idf_component_register(
     REQUIRES mbedtls esp_partition
     PRIV_REQUIRES ${storage_priv_requires}
 )
+
+# The Kconfig choice is resolved in KeyStore.cpp only. Defining the macros on
+# the component target keeps KeyStore.h platform-neutral for the host tests and
+# keeps the key-block number out of every consumer.
+if(CONFIG_TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC=1
+        TOOTHBRIDGE_HMAC_KEY_ID=${CONFIG_TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC_KEY_ID}
+    )
+endif()

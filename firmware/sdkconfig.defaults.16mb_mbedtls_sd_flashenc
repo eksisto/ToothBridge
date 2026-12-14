@@ -1,0 +1,41 @@
+# Build variant: 16 MB flash, microSD backend, storage partition encrypted by
+# ESP32-S3 flash encryption.
+#
+# Stack this on top of the SD variant:
+#   idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_flashenc" build
+#
+# This variant does not turn software encryption off globally. The internal
+# volume skips XTS because the flash layer encrypts that partition, but the SD
+# card is not covered by flash encryption and keeps AES-256-XTS. StorageManager
+# makes that choice per backend from the partition table's encrypted flag.
+#
+# DEVELOPMENT MODE encrypts on first boot but still lets ROM download mode write
+# plaintext. Switch to CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y for a
+# production device: that is irreversible, and re-flashing then requires an
+# encrypted image. See docs/STORAGE_PROVISIONING.md.
+#
+# Do not flash this over a device whose storage partition already holds a
+# software-encrypted volume under a different key: the partition is marked
+# encrypted from the first boot with this image, so its raw bytes are treated as
+# flash-encryption ciphertext. Format the internal volume first or use a blank
+# part.
+
+CONFIG_SECURE_FLASH_ENC_ENABLED=y
+CONFIG_SECURE_FLASH_ENCRYPTION_MODE_DEVELOPMENT=y
+# CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE is not set
+CONFIG_SECURE_FLASH_ENCRYPTION_AES256=y
+
+# IDF turns NVS encryption on by default when flash encryption is enabled.
+# The partition table has no nvs_keys partition, so nvs_flash_init() then
+# returns ESP_ERR_INVALID_ARG and pairing/device-name storage is dead. Keep NVS
+# plaintext here. Use the eFuse-HMAC variant (alone or stacked) for a
+# device-bound master key, or add an nvs_keys partition and a separate HMAC
+# block if NVS itself must be encrypted.
+CONFIG_NVS_ENCRYPTION=n
+
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16mb_storage_flashenc.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions_16mb_storage_flashenc.csv"
+# A flash-encryption bootloader is about 0x8160 bytes. The default 0x8000 gap
+# cannot hold it, so the partition table starts at 0x9000 and the matching CSV
+# moves nvs and the app up.
+CONFIG_PARTITION_TABLE_OFFSET=0x9000

@@ -61,6 +61,20 @@ class XtsCipher {
   virtual void clear() = 0;
 };
 
+// Passes sectors through unchanged.
+//
+// Only for a medium that is encrypted below this layer, for example the
+// optional flash-encryption variant whose partition table marks storage as
+// encrypted. Selecting it on an unencrypted medium writes plaintext, so
+// StorageManager chooses it per backend and never for a card.
+class PassthroughXtsCipher final : public XtsCipher {
+ public:
+  bool setKey(const uint8_t key[kXtsKeyBytes]) override;
+  bool crypt(Direction direction, const uint8_t tweak[kXtsTweakBytes],
+             uint8_t sector[kSectorSize]) override;
+  void clear() override;
+};
+
 // Wraps a volume key with the device master key:
 //
 //   KEK         = HKDF-SHA256(master_key, salt, kKekInfo, 32)

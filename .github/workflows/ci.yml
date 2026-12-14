@@ -261,10 +261,25 @@ jobs:
         include:
           - config: 4MB_MBEDTLS_LED48
             defaults: sdkconfig.defaults;sdkconfig.defaults.4mb_mbedtls_led48
+          - config: 4MB_MBEDTLS_LED48_MSC
+            defaults: sdkconfig.defaults;sdkconfig.defaults.4mb_mbedtls_led48;sdkconfig.defaults.4mb_mbedtls_led48_msc
           - config: 8MB_ATECC
             defaults: sdkconfig.defaults;sdkconfig.defaults.8mb_atecc
           - config: 16MB_MBEDTLS_SD
             defaults: sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd
+          # Hardening variants. They are not release assets: one needs an eFuse
+          # key burned before first boot, the other cannot be re-flashed in
+          # plaintext once flash encryption is active. Compiling them here keeps
+          # a Kconfig or CMake break from reaching the bench, and keeps the
+          # existing no-SD variants in the matrix.
+          - config: 16MB_MBEDTLS_SD_EFUSE
+            defaults: sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_efuse
+          - config: 16MB_MBEDTLS_SD_FLASHENC
+            defaults: sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_flashenc
+          # Recommended production combination: hardware-encrypted internal
+          # flash and an eFuse-bound master key for both media.
+          - config: 16MB_MBEDTLS_SD_FLASHENC_EFUSE
+            defaults: sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_flashenc;sdkconfig.defaults.16mb_mbedtls_sd_efuse
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

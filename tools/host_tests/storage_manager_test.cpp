@@ -520,6 +520,90 @@ void testMkfsHookWritesThroughTheVolume()
   CHECK(f.mgr().open(StorageTarget::kActive) == storage::kStorageOk);
 }
 
+// Flash encryption covers the internal partition only. The command keeps XTS
+// on for the card, skips it for the internal volume when the partition table
+// says the hardware encrypts it, and reports the volume as encrypted either
+// way. The volume header records which layer encrypted the data, so switching
+// the same medium between the two modes asks for a format instead of mounting
+// a FAT whose bytes are in the other layer.
+void testHardwareEncryptedInternalSkipsSoftwareXts()
+{
+  storage::test::FakeFlashRegion flash(kPartitionBytes);
+  g_platform.flash = &flash;
+  g_platform.region_gone = false;
+  setMasterKey(0x31);
+
+  StoragePlatform platform = fakePlatform();
+  platform.encrypt_data = true;
+  platform.internal_data_encrypted_by_platform = true;
+  {
+    StorageManager mgr(platform);
+    CHECK(mgr.open(StorageTarget::kActive) == storage::kStorageErrNoVolume);
+    CHECK(mgr.format(StorageTarget::kInternal, true, nullptr, nullptr) ==
+          storage::kStorageOk);
+    CHECK(mgr.status().encrypted);
+
+    std::vector<uint8_t> want(storage::kSectorSize, 0xA7);
+    CHECK(mgr.writeSectors(10, want.data(), 1) == storage::kStorageOk);
+    CHECK(mgr.flush() == storage::kStorageOk);
+    // No XTS on this backend: the raw medium holds the plaintext, because the
+    // flash layer is what encrypts it.
+    CHECK(mediumContains(&flash, want.data(), want.size()));
+
+    std::vector<uint8_t> got(storage::kSectorSize, 0);
+    CHECK(mgr.readSectors(10, got.data(), 1) == storage::kStorageOk);
+    CHECK(std::memcmp(got.data(), want.data(), want.size()) == 0);
+  }
+
+  // The same medium under a build that expects software XTS. The header says
+  // the data was not XTS-encrypted, so the volume is rejected before FatFS can
+  // mount garbage.
+  platform.internal_data_encrypted_by_platform = false;
+  {
+    StorageManager mgr(platform);
+    CHECK(mgr.open(StorageTarget::kActive) == storage::kStorageErrNeedsFormat);
+    CHECK(!mgr.status().encrypted);
+
+    CHECK(mgr.format(StorageTarget::kInternal, true, nullptr, nullptr) ==
+          storage::kStorageOk);
+    CHECK(mgr.status().encrypted);
+
+    std::vector<uint8_t> want(storage::kSectorSize, 0xB3);
+    CHECK(mgr.writeSectors(11, want.data(), 1) == storage::kStorageOk);
+    CHECK(mgr.flush() == storage::kStorageOk);
+    CHECK(!mediumContains(&flash, want.data(), want.size()));
+  }
+
+  // A debug build that turns the software layer off without a hardware layer
+  // writes plaintext, must not claim the volume is encrypted, and rejects the
+  // XTS-formatted volume from the previous step.
+  platform.internal_data_encrypted_by_platform = false;
+  platform.encrypt_data = false;
+  {
+    StorageManager mgr(platform);
+    CHECK(mgr.open(StorageTarget::kActive) == storage::kStorageErrNeedsFormat);
+    CHECK(mgr.format(StorageTarget::kInternal, true, nullptr, nullptr) ==
+          storage::kStorageOk);
+    CHECK(!mgr.status().encrypted);
+
+    std::vector<uint8_t> want(storage::kSectorSize, 0xC5);
+    CHECK(mgr.writeSectors(12, want.data(), 1) == storage::kStorageOk);
+    CHECK(mgr.flush() == storage::kStorageOk);
+    CHECK(mediumContains(&flash, want.data(), want.size()));
+  }
+
+  // Adding flash encryption underneath a plaintext volume keeps it mountable:
+  // the header records the software layer, not the hardware one.
+  platform.internal_data_encrypted_by_platform = true;
+  {
+    StorageManager mgr(platform);
+    CHECK(mgr.open(StorageTarget::kActive) == storage::kStorageOk);
+    CHECK(mgr.status().encrypted);
+  }
+
+  g_platform.flash = nullptr;
+}
+
 // A rebuild has to be able to run on a blank medium without anyone having told
 // the manager how big the volume is: the geometry comes from the partition, not
 // from a caller-supplied value.
@@ -770,6 +854,7 @@ int main()
   RUN(testFormatWithoutAPartitionReportsAbsent);
   RUN(testFormatRequiresConfirmation);
   RUN(testRebuildKnowsGeometryWithoutAPriorOpen);
+  RUN(testHardwareEncryptedInternalSkipsSoftwareXts);
   RUN(testMkfsHookWritesThroughTheVolume);
   RUN(testMkfsFailureLeavesTheVolumeUnmounted);
   RUN(testNoPartitionIsNotAnError);

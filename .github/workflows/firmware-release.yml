@@ -258,4 +258,12 @@ jobs:
             The signature covers the download, not the boot chain: the ESP32-S3 ROM
             verifies RSA-3072 only, so secure boot is not quantum-safe on this
             hardware.
+
+            The MSC image keeps the device master key in plaintext NVS, which is
+            the development default. For a deployment, build the
+            `16mb_mbedtls_sd_efuse` or `16mb_mbedtls_sd_flashenc` variant
+            instead. Changing the key source makes every existing volume
+            unreadable, so export files and expect to format the card.
+            Provisioning, flashing and recovery steps are in
+            `docs/STORAGE_PROVISIONING.md`.
           generate_release_notes: true

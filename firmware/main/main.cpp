@@ -22,7 +22,35 @@ static const char* TAG = "MAIN";
 SecureSession sec; // Global Secure Session
 
 extern "C" void app_main() {
-    ESP_LOGI(TAG, "NVS Activation Status %x\n", nvs_flash_init());
+    // A partition-table change can move the NVS partition onto flash that still
+    // holds an old image. nvs_flash_init() then reports no free pages or an
+    // unknown version. The standard recovery is to erase and retry. NVS holds
+    // the pairing identity, the device name, and - with the NVS key store - the
+    // storage master key. It holds no user files, but on that key source the
+    // erase also makes existing SD volumes unreadable, so recover them first.
+    esp_err_t nvs_err = nvs_flash_init();
+    if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES ||
+        nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGW(TAG, "NVS init failed (%s); erasing and retrying",
+                 esp_err_to_name(nvs_err));
+#ifdef CONFIG_TOOTHBRIDGE_KEYSTORE_NVS
+        ESP_LOGW(TAG,
+                 "NVS key store source: the erase also discards the storage "
+                 "master key. Existing SD volumes will need a format. The "
+                 "internal volume will be rebuilt");
+#endif
+        const esp_err_t erase_err = nvs_flash_erase();
+        if (erase_err == ESP_OK) {
+            nvs_err = nvs_flash_init();
+        } else {
+            ESP_LOGE(TAG, "NVS erase failed: %s", esp_err_to_name(erase_err));
+        }
+    }
+    ESP_LOGI(TAG, "NVS init status: %s", esp_err_to_name(nvs_err));
+    if (nvs_err != ESP_OK) {
+        ESP_LOGE(TAG, "NVS unavailable (%s); pairing and device name will fail",
+                 esp_err_to_name(nvs_err));
+    }
 
     // initArduino() resets log levels back to CONFIG_LOG_DEFAULT_LEVEL internally,
     // so configure_log_levels() must run after it to take effect for all components.

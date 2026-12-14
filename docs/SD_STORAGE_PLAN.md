@@ -182,7 +182,7 @@ mscSpike / BLE → FatFS → diskio.read/write → SecureBlockDevice
 | `StorageCryptoSelfTest.h/.cpp` | 开机自检，用同一组向量验证设备侧密码学 | 已实现 |
 | `CardWatcher.h/.cpp` | 卡检测去抖。调用方给电平和单调时钟，它只报告稳定后的插入/拔出 | 已实现 |
 | `StorageManager.h/.cpp` | 选卷、挂载/卸载、格式化、容量、卡电平与格式化结论。热插拔的切换策略在 `mscSpike` 的存储轮询里 | 已实现（内部卷 + SD 启动选择、热插拔入口、格式化与安全擦除） |
-| `KeyStore.h/.cpp` | 主密钥读取/生成。当前只有 NVS 明文一种来源，eFuse 变体在阶段 5 | 已实现 |
+| `KeyStore.h/.cpp` | 主密钥读取/生成。NVS 明文与 eFuse HMAC 两种来源，阶段 5 完成 | 已实现 |
 | `SdBackend.h/.cpp` | SDMMC host/card 初始化、读扇区、写扇区、卡信息 | 已实现 |
 | `InternalBackend.h/.cpp` | 4 KB 读改写、裸头部读写。底层是可注入的 `FlashRegion` | 已实现 |
 | `PartitionFlashRegion.h/.cpp` | `FlashRegion` 的 esp_partition 实现（仅固件） | 已实现 |
@@ -392,7 +392,7 @@ MSC 报告的容量是 `volume_sectors`，所以主机看不到头部。FatFS �
 | 16 | 2 | key_bytes | 64 |
 | 18 | 2 | cipher | 1 = AES-256-XTS |
 | 20 | 16 | volume_id | 随机，参与 XTS tweak |
-| 36 | 4 | flags | bit0 dirty，bit1 formatting |
+| 36 | 4 | flags | bit0 dirty，bit1 formatting，bit2 数据未过软件 XTS |
 | 40 | 16 | hkdf_salt | 随机，每卷固定 |
 | 56 | 4 | volume_sectors | 格式化时的 FAT 卷扇区数 |
 | 60 | 4 | staging_sectors | 格式化时预留的暂存区扇区数 |
@@ -402,6 +402,8 @@ MSC 报告的容量是 `volume_sectors`，所以主机看不到头部。FatFS �
 | 156 | 356 | reserved | 全 0，忽略 |
 
 AAD 是偏移 0..75 的 76 字节，包含 magic、version、header_bytes、seq、key_bytes、cipher、volume_id、flags、hkdf_salt、volume_sectors、staging_sectors、gcm_nonce。GCM 同时认证 AAD 和 `wrapped_key`。攻击者改任一字段都会导致解包失败。
+
+flags 的 bit2（`kHeaderFlagNoSoftwareXts`）表示这个卷的数据扇区没有经过软件 XTS：内部卷由 flash encryption 加密，或构建把 `TOOTHBRIDGE_STORAGE_ENCRYPT` 设为 n。旧卷没有这一位，按软件 XTS 处理。例外是这个位出现之前、由已经跳过软件 XTS 的构建写的卷（flashenc 内部卷，或 `TOOTHBRIDGE_STORAGE_ENCRYPT=n` 构建写的所有卷），它们会被判为需要格式化。`openVolumeLocked` 拿它与当前 backend 的期望比较，不一致就返回 `kStorageErrNeedsFormat`，不让 FatFS 去读另一层加密后的字节。
 
 **布局字段是格式的一部分。** `volume_sectors` 与 `staging_sectors` 记录 FAT 卷和暂存区各占多少扇区。`StorageManager::openVolumeLocked()` 在挂载前把它们与本次构建算出的几何逐项比对，不相等就报“需要格式化”，既不挂载也不自动改写。FatFS 挂载时不比对 BPB 的总扇区数和设备容量，所以没有这个字段时，换过 `CONFIG_TOOTHBRIDGE_SD_STAGING_MB` 的卡会照常挂载，而暂存区的写入会覆盖旧卷尾部仍被 FAT 当作数据簇的扇区。
 
@@ -537,7 +539,7 @@ AES-XTS 只提供机密性，不提供数据认证。攻击者可以：
 
 主密钥和卷密钥都用 `esp_fill_random()` 生成。`hkdf_salt` 每卷生成一次，之后固定。GCM nonce 不随机生成，由 `seq` 派生（见 5.3），由结构保证不复用。
 
-**已实现的 KeyStore 行为**（`components/storage/src/KeyStore.cpp`，主机测试 `tools/host_tests/storage_keystore_test.cpp`）：
+**已实现的 KeyStore 行为**（`components/storage/src/KeyStore.cpp`，主机测试 `tools/host_tests/storage_keystore_test.cpp` 与 `storage_keystore_efuse_test.cpp`）：
 
 | 场景 | 结果 |
 |---|---|
@@ -549,6 +551,10 @@ AES-XTS 只提供机密性，不提供数据认证。攻击者可以：
 | NVS 分区只读（命名空间已存在） | 返回 `kWriteFailed`，不交出密钥 |
 | RNG 返回全 0 | 返回 `kNoEntropy`，不落盘 |
 | 调用方传空指针 | 返回 `kInvalidArgument`，不访问 NVS |
+| eFuse HMAC 来源，block 未烧（purpose=USER）或 purpose 不是 HMAC_UP | 返回 `kHmacUnavailable`，不挂载任何卷 |
+| eFuse HMAC 来源，purpose=HMAC_UP 但烧录的 key 为全 0 | 派生出的主密钥可被公开计算。读保护生效后固件无法检测，属 provisioning 错误 |
+| eFuse HMAC 来源，反复调用 | 第一次派生后缓存，后续不再调 HMAC |
+| eFuse HMAC 来源，HMAC 输出全 0 | 返回 `kNoEntropy`，不交出密钥 |
 
 存储格式：`"TBMK"` + 2 B 版本 + 2 B 密钥长度 + 32 B 密钥，共 40 B。magic 和版本防止把别的工具或未来格式写的条目当成密钥。NVS 自带校验，没有再做一层校验和。
 
@@ -565,6 +571,8 @@ AES-XTS 只提供机密性，不提供数据认证。攻击者可以：
 `StorageManager` 接进来时只用 `KeyStore::instance()`：另建实例不会出错，但会多一次 NVS 读、多一份主密钥副本，而且 `generated()` 只在真正生成密钥的那个实例上为真。
 
 两种方案都会烧 eFuse，必须提供 provisioning 文档和恢复说明。eFuse key 丢失等于所有加密卷永久不可读。
+
+**阶段 5 的选择：** 实现第 2 种，`TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC`。主密钥 = HMAC-SHA256(eFuse key, `ToothBridge storage master key v1`)，NVS 里不存密钥。第 1 种（NVS 加密）没有做单独的构建变体，但可以和 eFuse 方案叠加：`CONFIG_NVS_ENCRYPTION=y` 与 `CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y`，NVS 的 key block 用 `CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID` 另选一个，不要占主密钥的 block。NVS 加密与存储主密钥是两件事：前者保护 NVS 里的配对身份，后者保护卷密钥。provisioning 与恢复步骤见 `docs/STORAGE_PROVISIONING.md`。
 
 切换主密钥存储方案会让已有卷无法解包。NVS 加密也要在设备首次部署时开启，已有 NVS 数据可能需要先迁移或重刷。升级前先导出文件，或接受重新格式化。
 
@@ -833,8 +841,9 @@ SuperMini 2 MB PSRAM 实际约 1.7 MB。8 MB PSRAM 板约 6 MB。SD 卡容量再
 | `TOOTHBRIDGE_SD_CD_PIN` | int | -1 | 卡检测 GPIO，-1 关闭 |
 | `TOOTHBRIDGE_SD_CD_ACTIVE_LEVEL` | int | 0 | 0 低有效，1 高有效 |
 | `TOOTHBRIDGE_SD_CD_PULL` | int | 0 | 0 不配置，1 内部上拉，2 内部下拉。TF-123 用外部下拉，PULL=0；省掉外部电阻时用 2 |
-| `TOOTHBRIDGE_STORAGE_ENCRYPT` | bool | y | 卷加密总开关。关闭只用于调试和性能对比，发布构建必须开启 |
-| `TOOTHBRIDGE_KEYSTORE` | choice | NVS | NVS 主密钥 / eFuse HMAC 派生。NVS 是否加密由 `CONFIG_NVS_ENCRYPTION` 单独决定 |
+| `TOOTHBRIDGE_STORAGE_ENCRYPT` | bool | y | 软件加密总开关。关闭后所有卷（包括 SD 卡）都以明文落盘，只用于调试。flash encryption 变体保持 y，内部卷按分区表跳过 XTS |
+| `TOOTHBRIDGE_KEYSTORE` | choice | NVS | `TOOTHBRIDGE_KEYSTORE_NVS`（开发默认）/ `TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC`（生产） |
+| `TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC_KEY_ID` | int | 0 | eFuse key block 编号 0–5，必须与烧录的 `BLOCK_KEYn` 一致 |
 | `TOOTHBRIDGE_STORAGE_ALLOW_FORMAT_SD` | bool | y | 允许 App 触发 SD 格式化 |
 | `TOOTHBRIDGE_SD_FORMAT_ON_BOOT` | bool | n | 台架专用，启动时格式化 SD，会清卡 |
 | `TOOTHBRIDGE_SD_STAGING_MB` | int | 256 | 大文件暂存区大小，第二阶段使用。按卡容量和目标文件调整 |
@@ -907,12 +916,14 @@ storage,  data, fat,     0x210000, 0x3F0000,
 
 ### 8.4 构建与发布
 
-- 新增 SuperMini 台架变体：`sdkconfig.defaults.4mb_mbedtls_led48_sd`。
-- 新增自定义板变体：`sdkconfig.defaults.16mb_mbedtls_sd`（或按实际加密路径命名）。设置 `CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y`、`CONFIG_ESPTOOLPY_FLASHSIZE="16MB"`、`CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16mb_storage.csv"`，并填入板级 SD 引脚。
+- SuperMini 台架沿用三个 defaults 文件：`sdkconfig.defaults` + `sdkconfig.defaults.4mb_mbedtls_led48` + `sdkconfig.defaults.4mb_mbedtls_led48_msc`。
+- 自定义板变体：`sdkconfig.defaults.16mb_mbedtls_sd`。设置 `CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y`、`CONFIG_ESPTOOLPY_FLASHSIZE="16MB"`、`CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16mb_storage.csv"`，并填入板级 SD 引脚。
+- 生产加固变体叠加在 SD 变体上：`sdkconfig.defaults.16mb_mbedtls_sd_efuse`（eFuse HMAC 主密钥）与 `sdkconfig.defaults.16mb_mbedtls_sd_flashenc`（flash encryption，`partitions_16mb_storage_flashenc.csv`）。flash encryption 变体保持软件加密开启，内部卷因分区标记 `encrypted` 自动跳过 XTS，SD 卡继续用软件 XTS。两个变体不进入 Release 资产，只由 CI 编译并在部署时手工刷入。
+- flash encryption 的 bootloader 约 0x8160 字节，超过默认 0x8000 间隔，所以该变体的分区表偏移是 0x9000，nvs 从 0x10000、app 从 0x20000 开始。合并镜像的命令与其他变体不同。
 - `storage` 组件只在 `CONFIG_TOOTHPASTE_MSC_SPIKE=y` 时参与编译。HID-only 构建继续用 `mscSpike` 的桩，不把 SD/FatFS/XTS 代码带进来。
 - `FIRMWARE_VERSION` 从 0.15.0 升到 0.16.0。`FILE_CAPS.protocol` 在阶段 3 升到 2，阶段 4 用 flags bit4 表示流式，不另升协议。
 - 默认发布的变体不启用 SD 和 flash encryption，避免影响现有板子。
-- 发布说明写清楚：哪个变体支持 SD、需要什么分区表、卡上数据与设备绑定。
+- 发布说明写清楚：哪个变体支持 SD、需要什么分区表、卡上数据与设备绑定、主密钥来源和恢复步骤。
 
 ## 9. 分阶段实施计划
 
@@ -1121,13 +1132,57 @@ storage,  data, fat,     0x210000, 0x3F0000,
 
 ### 阶段 5：加固、文档、发布（2–4 天）
 
-- NVS 加密或 eFuse HMAC 主密钥变体 + provisioning 文档。
-- 可选 flash encryption 变体，标记 `storage` 为 `encrypted`。
-- 更新 `docs/FIRMWARE.md`、`docs/FILE_TRANSFER.md`、`docs/ARCHITECTURE.md`、`docs/FIRMWARE_BUILD.md`。
-- 硬件评审结论写进自定义板文档。
-- CI 增加编译各变体的 job（不带 SD 的现有变体必须继续通过）。
+**已完成（2026-12-14），主机侧、编译和上板验证通过。** release 模式、丢密钥恢复和 Windows/macOS 未验证。
 
-验收：release 说明、构建命令、烧录步骤、格式化/恢复步骤齐全。
+| 交付 | 位置 | 验收 |
+|---|---|---|
+| eFuse HMAC 主密钥来源 | `storage/KeyStore.cpp`、`main/Kconfig.projbuild` | `storage_keystore_efuse_test.cpp` + 真机 eFuse 烧录与启动 |
+| NVS 明文来源保持默认 | `TOOTHBRIDGE_KEYSTORE_NVS` | 现有 `storage_keystore_test.cpp` |
+| 主密钥来源选择与 key block 编号 | `TOOTHBRIDGE_KEYSTORE`、`TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC_KEY_ID` | 变体编译，真机 eFuse summary |
+| 软件 XTS 可跳过由硬件加密的内部卷 | `internal_data_encrypted_by_platform`、`PassthroughXtsCipher` | `storage_manager_test.cpp` + 真机内部卷格式化 |
+| 可选 flash encryption 变体 | `partitions_16mb_storage_flashenc.csv`、`sdkconfig.defaults.16mb_mbedtls_sd_flashenc` | 真机首次加密、`--encrypt` 重刷、SD/内部卷 |
+| NVS 迁移恢复 | `main/main.cpp`、`CONFIG_NVS_ENCRYPTION=n` | 真机 NVS 页头重建，配对身份可写入 |
+| 硬件加密分区检查 | `tools/check_ciphertext_dump.py --flash-encrypted` | 真机 dump PASS |
+| provisioning、烧录、迁移和恢复步骤 | `docs/STORAGE_PROVISIONING.md` | 文档步骤与真机操作一致 |
+| 板级接线与评审 | `docs/HARDWARE_SD.md` | 引脚表、卡检测、strapping、电源和换板检查表 |
+| 文档更新 | `FIRMWARE.md`、`FILE_TRANSFER.md`、`ARCHITECTURE.md`、`FIRMWARE_BUILD.md` | 交叉链接和 Kconfig 名一致 |
+| CI 编译加固变体 | `.github/workflows/ci.yml` 的 `firmware-build` 矩阵 | 本地编译 4MB no-MSC、4MB MSC、16MB SD、16MB SD eFuse、16MB SD flash encryption、16MB SD flash encryption + eFuse |
+
+**上板实测（2026-12-14，16 MB 板 + 32 GB microSD）：**
+
+| 项 | 实测 |
+|---|---|
+| eFuse 烧录 | `KEY_PURPOSE_0=HMAC_UP`，`BLOCK_KEY0` 读回 `?? -/-`，`RD_DIS` 与 `WR_DIS` 已置位 |
+| eFuse 启动 | `device master key derived from eFuse HMAC key block 0`；SD 卷 61,809,648 扇区 |
+| eFuse 文件传输 | 64 KiB 和 128 KiB BLE 传输 SHA-256 一致（约 53 KiB/s）；64 KiB 文件在重启后保留 |
+| flash encryption | `SPI_BOOT_CRYPT_CNT=Enable`，`KEY_PURPOSE_1/2=XTS_AES_256_KEY_1/2` |
+| 原始 `storage` | 857 个非擦除扇区，最低熵 7.48 bit/字节；FAT 标记、测试文件名和 `TBSTOR01` 均为 0；`check_ciphertext_dump.py --flash-encrypted` PASS |
+| 已加密重刷 | `esptool write_flash --encrypt` 成功，重启后 SD 卷和文件保留 |
+| flashenc 下 SD 格式化 | `SD volume formatted: 61,809,648 sectors`，主机看到 29.5 GiB |
+| 热插拔回退 | 拔卡后内部卷 26,352 扇区重建，主机看到 13.46 MB；插回后 0.8 s 内 `SD volume ready`，再 0.6 s 切到 SD |
+| 内部卷 | `verify_msc.sh` 全部 PASS：README、PATTERN.BIN、IMAGE.BMP、长文件名、子目录 |
+| 主机只读 | `verify_msc.sh` PASS：RO=1、只读挂载、写入被拒 |
+
+**实现细节与计划的差异：**
+
+- **选 eFuse HMAC，不做单独的 NVS 加密变体。** 计划允许二选一。NVS 加密仍可作为叠加项开启，用另一个 `CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID`，文档写明不要和主密钥共用一个 block。
+- **eFuse 主密钥用固定标签派生。** 标签是 `ToothBridge storage master key v1`，与 HKDF 的 info 字符串分开。eFuse 密钥只做 HMAC 输入，CPU 读不到。主机测试用假的 HMAC 外设编译同一份 `KeyStore.cpp`。
+- **flash encryption 变体只让内部卷跳过软件 XTS。** `StorageManager` 根据 `storage` 分区的 `encrypted` 标记为内部卷选 `PassthroughXtsCipher`，SD 卡继续用 XTS。`FILE_CAPS` 的加密位在软件层开启，或内部卷由平台加密时为真。
+- **flash encryption 的分区表偏移改成 0x9000。** bootloader 实测 0x8160 字节，默认 0x8000 间隔放不下。CSV 把 nvs 移到 0x10000、app 移到 0x20000，`storage` 为 0x320000 + 0xCE0000。这个变体不进入 Release，烧录命令由 `idf.py` 生成。
+- **flashenc 变体显式关闭 NVS 加密。** IDF 在 `SECURE_FLASH_ENC_ENABLED=y` 时默认打开 `CONFIG_NVS_ENCRYPTION`，但分区表没有 `nvs_keys`，`nvs_flash_init()` 返回 `ESP_ERR_INVALID_ARG`。变体设 `CONFIG_NVS_ENCRYPTION=n`，保持 NVS 明文。
+- **分区表移动 NVS 会丢配对身份。** flashenc 把 nvs 从 0x9000 移到 0x10000，旧 NVS 不在新位置，必须重新配对。`main.cpp` 在 `nvs_flash_init()` 返回 `NO_FREE_PAGES` / `NEW_VERSION_FOUND` 时擦除重试，避免旧 app 数据让 NVS 永久不可用。
+- **`check_ciphertext_dump.py` 增加 `--flash-encrypted`。** 硬件加密会把卷头也加密，原来的“卷头 magic 必须存在”判据只适用于软件 XTS。新分支要求 magic 不存在，其余明文标记和熵检查不变。
+- **两个加固变体都不发布。** CI 只编译，防止 Kconfig 或 CMake 破坏悄悄进入 PR。发布说明和 `STORAGE_PROVISIONING.md` 写明手工部署步骤。
+
+**仍未验证：**
+
+- release 模式 flash encryption、`DIS_DOWNLOAD_MANUAL_ENCRYPT` 烧写后的更新路径。
+- 丢失 eFuse HMAC 密钥或 flash encryption 密钥后的恢复。
+- 首次加密过程中断电，以及 flash encryption eFuse 只剩一次明文刷写时的边界。
+- NVS 加密（`nvs_keys` 或 HMAC NVS）与存储主密钥叠加的真机组合。
+- Windows/macOS 主机行为。
+
+验收：构建命令、烧录步骤、格式化/恢复步骤齐全，主机测试、编译和真机加固流程均通过。
 
 ## 10. 测试计划
 
@@ -1232,8 +1287,13 @@ storage,  data, fat,     0x210000, 0x3F0000,
 - 交换两个数据扇区，确认文件损坏但不泄漏明文。
 - 翻转头部一个字节，确认 GCM 失败。
 - dump NVS，确认开发构建能看到主密钥，生产构建看不到。
-- dump `storage` 分区，确认没有文件名/内容。
+- 烧 eFuse HMAC 后 dump 整片 flash，确认 NVS 里没有主密钥，卷仍能打开。
+- 把 eFuse key block 指向错误的 block，确认启动报 `master key unavailable`，不挂载也不格式化。
+- dump `storage` 分区，确认没有文件名/内容。软件 XTS 用 `check_ciphertext_dump.py`；硬件加密加 `--flash-encrypted`。
 - 可选：开启 flash encryption 后 dump 整片 flash，确认 app 和标记过的分区是密文，设备能正常启动。NVS 只有在同时开启 NVS 加密时才是密文。
+- flashenc 变体确认 `CONFIG_NVS_ENCRYPTION=n` 或 `nvs_keys` / HMAC NVS 已就位，启动日志没有 `NVS unavailable`。
+- 分区表移动 NVS 后确认设备能重新配对，NVS 页头状态有效。
+- flash encryption 变体下确认 SD 卡仍是软件密文，内部卷由硬件解密。
 
 ### 10.5 掉电与热插拔组合
 
@@ -1269,7 +1329,7 @@ storage,  data, fat,     0x210000, 0x3F0000,
 | 大文件方案 B 触发 USB 复位 | HID 短暂消失 | 先做方案 A。方案 B 只在主机测试通过后采用 |
 | BLE 吞吐低 | 256 MB 要数小时 | 阶段 4 做窗口/ACK 优化，目标 ≥ 50 KiB/s。不够则考虑换传输方式 |
 | 断点续传复杂 | 重连后重复传输 | 暂存元数据 + offset，SHA 重算。先做最简单的 resume |
-| NVS 明文主密钥 | dump flash 可解内部卷 | 开发默认，生产切 NVS 加密/eFuse |
+| NVS 明文主密钥 | dump flash 可解内部卷 | 开发默认。生产刷 `16mb_mbedtls_sd_efuse`，主密钥从 eFuse HMAC 派生 |
 | eFuse 烧写不可逆 | 配错即报废密钥 | provisioning 文档 + 备份 + 只读校验 |
 | FAT32 无日志 | 掉电后 FAT 可能损坏 | dirty 标记 + 临时文件 + 要求格式化 |
 | XTS 无数据认证 | 卡被篡改会损坏文件 | 文档说明。需要时再加分组 MAC |
@@ -1303,6 +1363,8 @@ storage,  data, fat,     0x210000, 0x3F0000,
 | PSRAM | 按 N16R8 的 8 MB octal 配置，第一阶段单文件上限约 6 MB |
 
 ## 12. 硬件评审
+
+> 这一节是设计阶段的评审记录。可移植的引脚表、卡检测接法和换板检查表见 [HARDWARE_SD.md](HARDWARE_SD.md)。
 
 ### 12.1 引脚映射
 

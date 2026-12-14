@@ -10,20 +10,23 @@ namespace storage {
 
 // Where the device master key comes from.
 //
-// Only plaintext NVS exists today. The enum exists so phase 5
-// (docs/SD_STORAGE_PLAN.md 5.8) can put NVS-encrypted and eFuse-HMAC sources
-// behind the same accessor without touching callers.
+// The source is a build-time Kconfig choice (ToothBridge storage -> KeyStore).
+// kNvsPlaintext is the development default. kEfuseHmac derives the master key
+// from a 32-byte eFuse key whose purpose is HMAC_UP, so a flash dump yields no
+// readable key material.
 enum class KeyStoreSource {
   kNvsPlaintext = 0,
+  kEfuseHmac = 1,
 };
-
-// The source this build uses. Phase 5 turns it into a Kconfig choice.
-inline constexpr KeyStoreSource kKeyStoreSource = KeyStoreSource::kNvsPlaintext;
 
 // NVS location of the stored key. Exposed because a factory reset or a
 // provisioning tool has to name the same entry.
 inline constexpr char kKeyStoreNvsNamespace[] = "storage";
 inline constexpr char kKeyStoreNvsEntry[] = "masterkey";
+
+// HMAC input that turns the eFuse key into the master key. The string is part
+// of the on-device key hierarchy: changing it re-keys every volume.
+inline constexpr char kMasterKeyHmacLabel[] = "ToothBridge storage master key v1";
 
 // Outcome of ensureMasterKey().
 //
@@ -33,7 +36,8 @@ inline constexpr char kKeyStoreNvsEntry[] = "masterkey";
 //   kReadFailed       the stored blob could not be read, a key may well exist
 //   kCorrupt          an entry exists but is not a master key this build accepts
 //   kWriteFailed      the key did not reach NVS, so it is not handed out
-//   kNoEntropy        the RNG produced an unusable key
+//   kHmacUnavailable  the eFuse HMAC block is empty, unreadable, or not HMAC_UP
+//   kNoEntropy        the RNG or HMAC produced an unusable key
 //   kInvalidArgument  the caller passed a null buffer
 //
 // Collapsing kReadFailed into kNoKey is how a transient NVS read error turns
@@ -45,6 +49,7 @@ enum class KeyStoreStatus {
   kReadFailed,
   kCorrupt,
   kWriteFailed,
+  kHmacUnavailable,
   kNoEntropy,
   kInvalidArgument,
 };
@@ -69,10 +74,12 @@ void FillRandom(void* out, size_t len);
 // landed last in NVS. The lock is shared, so a second instance is a wasted NVS
 // read and a second copy of the key in RAM, never a second key.
 //
-// Storage is plaintext NVS for now. That protects a stolen card, which carries
-// no usable key, but not a stolen device: dumping the flash yields the master
-// key. The warning is printed when the key is generated, which happens once per
-// device because the key is cached in NVS and in this instance.
+// With kNvsPlaintext the key sits in NVS in the clear. That protects a stolen
+// card, which carries no usable key, but not a stolen device: dumping the flash
+// yields the master key. The warning is printed when the key is generated,
+// which happens once per device because the key is cached in NVS and in this
+// instance. With kEfuseHmac the key never leaves the eFuse peripheral, and the
+// derived master key is recomputed on every boot instead of being stored.
 class KeyStore {
  public:
   // On-medium form of the stored blob:
@@ -113,7 +120,10 @@ class KeyStore {
   // only safe way: an unreadable entry is an error, never a fresh device.
   KeyStoreStatus ensureMasterKey(uint8_t out[kMasterKeyBytes]);
 
-  KeyStoreSource source() const { return kKeyStoreSource; }
+  // The source this build was compiled with. A runtime query rather than a
+  // header constant so the Kconfig choice stays private to the component's
+  // sources and a consumer cannot disagree with the compiled path.
+  KeyStoreSource source() const;
 
   // True when this instance minted the key it currently holds.
   bool generated() const;
@@ -144,6 +154,7 @@ class KeyStore {
   static std::mutex& mutex();
 
   KeyStoreStatus readLocked(uint8_t key_out[kMasterKeyBytes]);
+  KeyStoreStatus deriveFromEfuseLocked(uint8_t key_out[kMasterKeyBytes]);
   KeyStoreStatus generateLocked(uint8_t key_out[kMasterKeyBytes]);
   void cacheLocked(const uint8_t key[kMasterKeyBytes]);
 

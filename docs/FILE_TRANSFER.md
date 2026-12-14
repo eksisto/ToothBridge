@@ -24,6 +24,18 @@ ToothBridge，落到只读 MSC 卷的 `UPLOADS/` 目录，目标机打开磁盘�
 | App | `web/src/views/Files.tsx` + `context/BLEContext.tsx` | 拖入/粘贴/选择、分片窗口、进度、容量、清空 |
 | 桌面壳 | `src-tauri/tauri.conf.json` | `dragDropEnabled: false`，让 WebView 接收 HTML5 拖放 |
 
+## 静态加密与密钥来源
+
+文件落到卷上之前，`StorageManager` 按 512 B 扇区做 AES-256-XTS 加密。FatFS 和 MSC 读回调只看到明文，直接读卡或读 flash 分区只看到密文。卷密钥由设备主密钥包装，主密钥来源由固件变体决定：
+
+| 变体 | 主密钥 | 适用场景 |
+|---|---|---|
+| 默认 | 32 字节随机数，存 NVS 明文 | 开发、台架。防偷卡，不防偷设备 |
+| eFuse HMAC | eFuse 密钥 + HMAC-SHA256，NVS 不存密钥 | 部署。CPU 读不到 eFuse 密钥 |
+| flash encryption | 内部卷由硬件加密，跳过软件 XTS；SD 卡仍用软件 XTS | 可选生产加固。分区表带 `encrypted` |
+
+`FILE_CAPS.flags` 的 bit0 表示卷已加密，App 用它在文件页标注。主密钥来源变了，旧卷会变成“外来卷”：内部卷自动重建，SD 卡要求格式化。配置和迁移步骤见 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。
+
 ## 数据流
 
 ```

@@ -1,0 +1,17 @@
+# Build variant: 16 MB flash, software mbedTLS, microSD backend, eFuse-HMAC
+# master key.
+#
+# Stack this on top of the SD variant:
+#   idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_efuse" build
+#
+# The eFuse key is not part of the image. Provision BLOCK_KEY0 with purpose
+# HMAC_UP before the first boot, otherwise the firmware reports
+# "efuse hmac key unavailable" and mounts no volume. See
+# docs/STORAGE_PROVISIONING.md.
+#
+# This is a production key source: a flash dump yields no readable key. Burning
+# the block is irreversible, and pointing a provisioned device at a different
+# block re-keys it, so every existing volume becomes unreadable.
+
+CONFIG_TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC=y
+CONFIG_TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC_KEY_ID=0

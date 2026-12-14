@@ -12,6 +12,10 @@ Take the dump with the board in download mode:
     esptool.py --chip esp32s3 --port PORT erase_region  # never, for a read
     esptool.py --chip esp32s3 --port PORT read_flash OFFSET SIZE storage_dump.bin
 
+For a partition encrypted by ESP32 flash encryption, add --flash-encrypted.
+The volume header is then ciphertext too, so the plaintext-header check is
+replaced by "the magic must not appear".
+
 OFFSET and SIZE come from the partition table; the script reads them from
 firmware/partitions_4mb_storage.csv unless --partition-offset/--partition-size
 are given, so a changed partition table does not silently check the wrong
@@ -92,6 +96,9 @@ def main() -> int:
     ap.add_argument("--partition-size", help="override, e.g. 0x270000")
     ap.add_argument("--threshold", type=float, default=ENTROPY_THRESHOLD,
                     help=f"minimum bits per 512-byte sector (default {ENTROPY_THRESHOLD})")
+    ap.add_argument("--flash-encrypted", action="store_true",
+                    help="the partition is encrypted by ESP32 flash encryption, "
+                         "so the volume header is ciphertext too")
     args = ap.parse_args()
 
     if args.partition_offset or args.partition_size:
@@ -145,24 +152,39 @@ def main() -> int:
                   file=sys.stderr)
         return 1
 
-    # --- layer 2: the header area is the only plaintext in the partition ---
-    a = data_end
-    b = a + HEADER_COPY_SECTORS * SECTOR
-    has_a = data[a:a + len(HEADER_MAGIC)] == HEADER_MAGIC
-    has_b = data[b:b + len(HEADER_MAGIC)] == HEADER_MAGIC
-    print(f"\nheader: copy A at sector {a // SECTOR}: {has_a}, "
-          f"copy B at sector {b // SECTOR}: {has_b}")
-    if not (has_a or has_b):
-        print("FAIL: no volume header at the end of the partition.")
-        print("  Either this is not the storage partition, or the device never created a")
-        print("  volume. Boot it once, then dump again.")
-        return 1
+    # --- layer 2: software-XTS header, or no plaintext header when the
+    # partition is encrypted by the flash layer ---
+    if args.flash_encrypted:
+        a = data_end
+        b = a + HEADER_COPY_SECTORS * SECTOR
+        has_a = data[a:a + len(HEADER_MAGIC)] == HEADER_MAGIC
+        has_b = data[b:b + len(HEADER_MAGIC)] == HEADER_MAGIC
+        print(f"\nheader: flash-encrypted partition; plaintext magic at "
+              f"sector {a // SECTOR}: {has_a}, sector {b // SECTOR}: {has_b}")
+        if has_a or has_b:
+            print("FAIL: a plaintext volume header is present in a partition that")
+            print("  should be encrypted by flash encryption.")
+            return 1
+        entropy_sectors = range(sectors)
+    else:
+        a = data_end
+        b = a + HEADER_COPY_SECTORS * SECTOR
+        has_a = data[a:a + len(HEADER_MAGIC)] == HEADER_MAGIC
+        has_b = data[b:b + len(HEADER_MAGIC)] == HEADER_MAGIC
+        print(f"\nheader: copy A at sector {a // SECTOR}: {has_a}, "
+              f"copy B at sector {b // SECTOR}: {has_b}")
+        if not (has_a or has_b):
+            print("FAIL: no volume header at the end of the partition.")
+            print("  Either this is not the storage partition, or the device never created a")
+            print("  volume. Boot it once, then dump again.")
+            return 1
+        entropy_sectors = range(data_sectors)
 
-    # --- layer 2: every sector that is not erased must look random ---
+    # --- layer 3: every sector that is not erased must look random ---
     checked = erased = 0
     worst = (99.0, -1)
     failures = []
-    for lba in range(data_sectors):
+    for lba in entropy_sectors:
         sector = data[lba * SECTOR:(lba + 1) * SECTOR]
         if sector == b"\xff" * SECTOR:
             erased += 1
@@ -174,7 +196,7 @@ def main() -> int:
         if bits < args.threshold:
             failures.append((lba, bits, sector))
 
-    print(f"\nentropy: {checked} non-erased sectors of {data_sectors} "
+    print(f"\nentropy: {checked} non-erased sectors of {len(entropy_sectors)} "
           f"({erased} erased, threshold {args.threshold:.1f} bits)")
     if not checked:
         print("FAIL: every sector is erased; the device has not written a volume yet.")
@@ -188,8 +210,12 @@ def main() -> int:
                   file=sys.stderr)
         return 1
 
-    print("\nRESULT: PASS - the partition holds a volume header and high-entropy data,")
-    print("        and none of the FAT or test-file strings appear in plaintext.")
+    if args.flash_encrypted:
+        print("\nRESULT: PASS - the flash-encrypted partition holds high-entropy data,")
+        print("        no plaintext volume header, and no FAT or test-file strings.")
+    else:
+        print("\nRESULT: PASS - the partition holds a volume header and high-entropy data,")
+        print("        and none of the FAT or test-file strings appear in plaintext.")
     return 0
 
 

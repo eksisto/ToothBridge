@@ -101,15 +101,16 @@ idf.py -B build \
 idf.py -B build flash
 ```
 
-Release variants cover 4 MB and 8 MB flash, software crypto or ATECC608B, different LED pins, and optional MSC support. Build variants, Kconfig options, and flashing details are in [docs/FIRMWARE.md](docs/FIRMWARE.md) and [docs/FIRMWARE_BUILD.md](docs/FIRMWARE_BUILD.md).
+Release variants cover 4 MB and 8 MB flash, software crypto or ATECC608B, different LED pins, and optional MSC support. The repository also carries microSD, eFuse-HMAC master key, and flash-encryption variants; the last two are for deployment and are not release assets. Build variants, Kconfig options, and flashing details are in [docs/FIRMWARE.md](docs/FIRMWARE.md) and [docs/FIRMWARE_BUILD.md](docs/FIRMWARE_BUILD.md).
 
 ## Security notes
 
 - Session keys are derived per connection and never reused. AES-256-GCM provides confidentiality and integrity for every packet.
 - Pairing is out-of-band, so a passive BLE sniffer never sees the long-term identity material. Suite 2 removes static ECDH from new pairings entirely.
 - On ATECC608B hardware, long-term private keys are generated and kept inside the secure element. On software-crypto builds, physical access to the board can expose NVS-stored keys.
+- Storage volumes are encrypted per 512-byte sector with AES-256-XTS. A stolen card holds ciphertext only, and the volume key is wrapped by the device master key. The development default keeps that master key in plaintext NVS. The `16mb_mbedtls_sd_efuse` build derives it from an eFuse HMAC key the CPU cannot read. An optional flash-encryption build is documented in [docs/STORAGE_PROVISIONING.md](docs/STORAGE_PROVISIONING.md).
 - ToothBrush keeps secrets in the OS keyring. The local script library is optionally encrypted with Argon2id; passwordless mode deliberately does not encrypt local data.
-- Release manifests are signed with ML-DSA-65, and both the web app and the CLI tools verify them against a built-in public key. A manifest or binary that fails verification is never flashed through the in-app updater. This covers the download path only: the ESP32-S3 ROM verifies RSA-3072, and secure boot and flash encryption are disabled. Firmware you build yourself is flashed with `idf.py flash` or esptool and never passes through this check.
+- Release manifests are signed with ML-DSA-65, and both the web app and the CLI tools verify them against a built-in public key. A manifest or binary that fails verification is never flashed through the in-app updater. This covers the download path only: the ESP32-S3 ROM verifies RSA-3072. Release builds leave secure boot and flash encryption disabled. The repository also carries a flash-encryption hardening variant that is not published. Firmware you build yourself is flashed with `idf.py flash` or esptool and never passes through this check.
 - The device accepts one BLE client at a time. USB MSC is read-only; files can only be written through the encrypted BLE path.
 
 The full threat model and the post-quantum migration plan are in [docs/PQC_PLAN.md](docs/PQC_PLAN.md) and [PROJECT_SUMMARY.md](PROJECT_SUMMARY.md).
@@ -125,6 +126,8 @@ The full threat model and the post-quantum migration plan are in [docs/PQC_PLAN.
 | [docs/FIRMWARE_BUILD.md](docs/FIRMWARE_BUILD.md) | Step-by-step firmware build and flashing |
 | [docs/WEBAPP.md](docs/WEBAPP.md) | ToothBrush UI, transport abstraction, local storage |
 | [docs/FILE_TRANSFER.md](docs/FILE_TRANSFER.md) | Encrypted file transfer and MSC volume |
+| [docs/STORAGE_PROVISIONING.md](docs/STORAGE_PROVISIONING.md) | eFuse master key, flash encryption, recovery |
+| [docs/HARDWARE_SD.md](docs/HARDWARE_SD.md) | microSD board wiring and review |
 | [docs/SERIAL_DEBUG.md](docs/SERIAL_DEBUG.md) | UART logging and USB identity |
 | [docs/PQC_PLAN.md](docs/PQC_PLAN.md) | Post-quantum migration plan and threat model |
 

@@ -140,6 +140,9 @@ struct PlatformState {
   // Sectors the platform reserves for staged transfers. 0 is the layout used
   // before docs/SD_STORAGE_PLAN.md phase 4; the staging tests set it.
   uint32_t staging_sectors = 0;
+  // Whether the platform encrypts the internal partition below the storage
+  // layer. The card is never covered by flash encryption.
+  bool internal_data_encrypted_by_platform = false;
   uint8_t master_key[storage::kMasterKeyBytes] = {};
 };
 
@@ -244,6 +247,8 @@ StoragePlatform fakePlatform()
   platform.wrapper = &openSslWrapper;
   platform.master_key = &fakeMasterKey;
   platform.staging_sectors = g_platform.staging_sectors;
+  platform.internal_data_encrypted_by_platform =
+      g_platform.internal_data_encrypted_by_platform;
 
   if (g_platform.sd_hooks) {
     platform.sd.ctx = &g_platform;
@@ -273,7 +278,8 @@ void setMasterKey(uint8_t seed)
 
 struct Fixture {
   explicit Fixture(bool detect_pin = true, bool sd_hooks = true,
-                   bool erase_hook = true, uint32_t staging_sectors = 0)
+                   bool erase_hook = true, uint32_t staging_sectors = 0,
+                   bool internal_platform_encrypted = false)
   {
     flash = new storage::test::FakeFlashRegion(kInternalBytes);
     sd = new FakeSdCard(kSdBytes);
@@ -286,6 +292,7 @@ struct Fixture {
     g_platform.erase_hook = erase_hook;
     g_platform.sd_release_calls = 0;
     g_platform.staging_sectors = staging_sectors;
+    g_platform.internal_data_encrypted_by_platform = internal_platform_encrypted;
     setMasterKey(0x51);
     manager = std::make_unique<StorageManager>(fakePlatform());
   }
@@ -641,6 +648,37 @@ void testFormatSdRewritesHeaderOnly()
   std::vector<uint8_t> readback(kSectorBytes, 0);
   CHECK(f.mgr().readSectors(3, readback.data(), 1) == storage::kStorageOk);
   CHECK(std::memcmp(readback.data(), sector.data(), sector.size()) == 0);
+}
+
+void testCardKeepsSoftwareXtsWhenInternalIsHardwareEncrypted()
+{
+  // The internal volume is hardware-encrypted and skips the software layer;
+  // the card is not covered by flash encryption and must keep XTS. Skipping
+  // XTS for one backend must not leak into the other.
+  Fixture f(/*detect_pin=*/true, /*sd_hooks=*/true, /*erase_hook=*/true,
+            /*staging_sectors=*/0,
+            /*internal_platform_encrypted=*/true);
+
+  CHECK(f.mgr().format(StorageTarget::kSd, true, nullptr, nullptr) ==
+        storage::kStorageOk);
+  CHECK(f.mgr().status().encrypted);
+
+  const char marker[] = "CARD-PLAINTEXT-MARKER";
+  std::vector<uint8_t> sector(kSectorBytes, 0x5C);
+  std::memcpy(sector.data(), marker, sizeof(marker) - 1);
+  CHECK(f.mgr().writeSectors(2, sector.data(), 1) == storage::kStorageOk);
+  CHECK(f.mgr().flush() == storage::kStorageOk);
+
+  CHECK(!f.sd->contains(marker, sizeof(marker) - 1));
+  std::vector<uint8_t> got(kSectorBytes, 0);
+  CHECK(f.mgr().readSectors(2, got.data(), 1) == storage::kStorageOk);
+  CHECK(std::memcmp(got.data(), sector.data(), sector.size()) == 0);
+
+  // The header must agree with the layer that encrypted these sectors. If it
+  // recorded "no software XTS" while the bytes went through XTS, the next open
+  // would reject the card as a layout mismatch.
+  f.mgr().close();
+  CHECK(f.mgr().open(StorageTarget::kSd) == storage::kStorageOk);
 }
 
 void testFormatSdNeedsConfirmation()
@@ -1256,6 +1294,7 @@ int main()
   RUN(testForeignCardKeepsInternalUsable);
   RUN(testSdInitFailureIsReportedAndFallsBack);
   RUN(testFormatSdRewritesHeaderOnly);
+  RUN(testCardKeepsSoftwareXtsWhenInternalIsHardwareEncrypted);
   RUN(testFormatSdNeedsConfirmation);
   RUN(testFormatSdWithoutASlotKeepsTheOpenVolume);
   RUN(testFormatSdWithAnEmptySocketTouchesNothing);

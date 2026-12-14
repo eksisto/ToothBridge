@@ -99,7 +99,7 @@ python3 tools/ble_probe.py
 - **协议对包大小有硬限制**，改 `shared/toothpacket.proto` 前先读 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 - **固件有两条加密路径**：软件（mbedTLS PSA）与硬件（ATECC608B），由 `CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO` 切换，`SecureSession.cpp` 用 `USE_SOFTWARE_CRYPTO` 宏区分。改加密相关代码时两条路径都要验证。
 - **固件日志默认不输出原始密钥材料**。`main/log_config.cpp` 当前为 `LOG_BUILD_DEBUG` 模式，但共享密钥与会话盐要打开 menuconfig 的 `CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS` 才会打印。发布前切到 `LOG_BUILD_PROD`。
-- **文件传输需要固件 0.11.0+，一次一整文件**。文件先暂存在 PSRAM（SuperMini 约 1.7 MB），写盘时短暂断开 USB MSC 再重新枚举；细节和测试步骤见 [docs/FILE_TRANSFER.md](docs/FILE_TRANSFER.md)。
+- **文件传输需要固件 0.17.0+**。内部卷仍把整个文件放 PSRAM（SuperMini 约 1.7 MB）。SD 卡把分片写进卷尾暂存区，支持断点续传，64 MB 已实测；PSRAM 占用保持在小缓冲水平。细节和测试步骤见 [docs/FILE_TRANSFER.md](docs/FILE_TRANSFER.md)。
 
 ## 安全模型
 
@@ -107,7 +107,8 @@ python3 tools/ble_probe.py
 - V2.0 硬件：ECDH 私钥只在 ATECC608B 内生成与保存，I2C 总线上只出现会话级密钥。
 - V1 / 开发板（软件路径）：私钥导出后存 NVS，物理攻击者可提取。
 - UI 端把密钥材料存 IndexedDB，可用密码 + Argon2id 派生密钥加密（与带扩展的密码管理器同做法）。若本地数据被 dump，密钥即泄漏。README「More Security / 更多安全机制」一节有讨论。桌面客户端另有 OS 钥匙串路径（`src-tauri/src/secrets.rs`）。
-- 发布清单用 ML-DSA-65 签名，二进制哈希写进清单。构建期（`web/scripts/fetch-firmware.mjs`）与刷写前（`UpdateOverlay`）各验一次，验证不通过就拒绝。签名只覆盖下载路径：ESP32-S3 的 ROM 只验 RSA-3072，安全启动与 flash encryption 未启用。
+- 发布清单用 ML-DSA-65 签名，二进制哈希写进清单。构建期（`web/scripts/fetch-firmware.mjs`）与刷写前（`UpdateOverlay`）各验一次，验证不通过就拒绝。签名只覆盖下载路径：ESP32-S3 的 ROM 只验 RSA-3072。默认发布固件不启用安全启动与 flash encryption，仓库另带不发布的 flash encryption 加固变体。
+- 存储卷用 AES-256-XTS 按扇区加密。默认主密钥存 NVS 明文，部署用 eFuse HMAC 变体，配置与恢复见 [docs/STORAGE_PROVISIONING.md](docs/STORAGE_PROVISIONING.md)。
 
 ## 文档索引
 
@@ -116,6 +117,8 @@ python3 tools/ble_probe.py
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 系统架构、端到端数据流、固件组件依赖、状态机、Web 分层 |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | BLE GATT、ToothPacket 包格式、配对流程、密钥派生参数、文件传输消息 |
 | [docs/FILE_TRANSFER.md](docs/FILE_TRANSFER.md) | 文件传输：PSRAM 缓冲、UPLOADS 写盘、USB 重枚举、测试计划 |
+| [docs/STORAGE_PROVISIONING.md](docs/STORAGE_PROVISIONING.md) | eFuse 主密钥、flash encryption 变体、烧录与恢复步骤 |
+| [docs/HARDWARE_SD.md](docs/HARDWARE_SD.md) | microSD 板级接线、卡检测、strapping 与电源评审 |
 | [docs/FIRMWARE.md](docs/FIRMWARE.md) | 固件构建变体、Kconfig、日志级别、按钮与 LED 状态、nanopb 生成 |
 | [docs/WEBAPP.md](docs/WEBAPP.md) | ToothBrush UI 目录、命令、传输层抽象、输入流水线、本地加密存储、PWA 与固件拉取 |
 | [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) | 诊断日志：行格式与会话编号、落盘位置与轮转、环境变量、字段白名单、运行时不变量含义 |

@@ -101,15 +101,16 @@ idf.py -B build \
 idf.py -B build flash
 ```
 
-发布变体覆盖 4 MB / 8 MB flash、软件加密或 ATECC608B、不同 LED 引脚，以及可选的 MSC 支持。构建变体、Kconfig 选项和烧录细节见 [docs/FIRMWARE.md](docs/FIRMWARE.md) 与 [docs/FIRMWARE_BUILD.md](docs/FIRMWARE_BUILD.md)。
+发布变体覆盖 4 MB / 8 MB flash、软件加密或 ATECC608B、不同 LED 引脚，以及可选的 MSC 支持。仓库另带 microSD、eFuse HMAC 主密钥和 flash encryption 变体，其中后两个用于部署，不进入 Release。构建变体、Kconfig 选项和烧录细节见 [docs/FIRMWARE.md](docs/FIRMWARE.md) 与 [docs/FIRMWARE_BUILD.md](docs/FIRMWARE_BUILD.md)。
 
 ## 安全说明
 
 - 会话密钥每次连接重新派生，不复用；AES-256-GCM 为每个包提供机密性和完整性。
 - 配对是带外的，被动 BLE 监听者看不到长期身份材料。suite 2 的新配对完全不含静态 ECDH。
 - ATECC608B 硬件上，长期私钥在安全元件内生成和保存；软件加密构建在物理接触板子时可能被读出 NVS 中的密钥。
+- 存储卷默认按 512 B 扇区做 AES-256-XTS。卡上只有密文，卷密钥由设备主密钥包装。开发变体把主密钥存 NVS 明文；部署用 `16mb_mbedtls_sd_efuse` 从 eFuse HMAC 派生，CPU 读不到 eFuse 密钥。另有可选的 flash encryption 变体，步骤见 [docs/STORAGE_PROVISIONING.md](docs/STORAGE_PROVISIONING.md)。
 - ToothBrush 把密钥放在操作系统钥匙串里。本地脚本库可选择用 Argon2id 加密；免密模式有意不加密本地数据。
-- 发布清单用 ML-DSA-65 签名，网页端和命令行工具都用内置公钥验证签名。验证不通过的清单或二进制不会被应用内更新界面刷进设备。这道检查防的是下载内容被替换，不保护启动过程：ESP32-S3 的 ROM 只验 RSA-3072，安全启动与 flash encryption 未启用。自己编译的固件用 `idf.py flash` 或 esptool 直接写，不经过这道检查。
+- 发布清单用 ML-DSA-65 签名，网页端和命令行工具都用内置公钥验证签名。验证不通过的清单或二进制不会被应用内更新界面刷进设备。这道检查防的是下载内容被替换，不保护启动过程：ESP32-S3 的 ROM 只验 RSA-3072。默认发布固件不启用安全启动与 flash encryption，仓库另带不发布的 flash encryption 加固变体。自己编译的固件用 `idf.py flash` 或 esptool 直接写，不经过这道检查。
 - 设备同一时间只接受一个 BLE 客户端。USB MSC 是只读的，文件只能通过加密 BLE 链路写入。
 
 完整威胁模型和后量子迁移计划见 [docs/PQC_PLAN.md](docs/PQC_PLAN.md) 与 [PROJECT_SUMMARY.md](PROJECT_SUMMARY.md)。
@@ -125,6 +126,8 @@ idf.py -B build flash
 | [docs/FIRMWARE_BUILD.md](docs/FIRMWARE_BUILD.md) | 固件构建与烧录步骤 |
 | [docs/WEBAPP.md](docs/WEBAPP.md) | ToothBrush UI、传输层、本地存储 |
 | [docs/FILE_TRANSFER.md](docs/FILE_TRANSFER.md) | 加密文件传输与 MSC 卷 |
+| [docs/STORAGE_PROVISIONING.md](docs/STORAGE_PROVISIONING.md) | eFuse 主密钥、flash encryption、恢复步骤 |
+| [docs/HARDWARE_SD.md](docs/HARDWARE_SD.md) | microSD 板级接线与评审 |
 | [docs/SERIAL_DEBUG.md](docs/SERIAL_DEBUG.md) | UART 日志与 USB 身份 |
 | [docs/PQC_PLAN.md](docs/PQC_PLAN.md) | 后量子迁移计划与威胁模型 |
 

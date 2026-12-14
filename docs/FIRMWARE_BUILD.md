@@ -201,9 +201,56 @@ idf.py -B build_16mb_sd \
   build
 ```
 
-SD 引脚写在 `sdkconfig.defaults.16mb_mbedtls_sd` 里。换板时改那个文件，不要改代码。第一次使用前卡上没有本设备的卷，固件不会自动格式化：插卡后打开 App 的文件页，确认后点「格式化 SD 卡」。台架也可以临时加 `CONFIG_TOOTHBRIDGE_SD_FORMAT_ON_BOOT=y` 建卷（会清卡），但发布固件不要带这个选项。
+SD 引脚写在 `sdkconfig.defaults.16mb_mbedtls_sd` 里。换板时改那个文件，不要改代码。接线和 strapping 评审见 [HARDWARE_SD.md](HARDWARE_SD.md)。第一次使用前卡上没有本设备的卷，固件不会自动格式化：插卡后打开 App 的文件页，确认后点「格式化 SD 卡」。台架也可以临时加 `CONFIG_TOOTHBRIDGE_SD_FORMAT_ON_BOOT=y` 建卷（会清卡），但发布固件不要带这个选项。
 
 这个变体把 `CONFIG_LOG_MAXIMUM_LEVEL` 固定成 INFO，覆盖基线的 VERBOSE。原因有两个：SDMMC 驱动在 VERBOSE 下每 4 KB 打约 30 行，32 GB 卡的格式化会从 24 秒拖到几十秒；更严重的是套件 2 握手期间 UART 被日志占满，NimBLE 通知缓冲区分配失败（`BLE_INIT: Malloc failed`、GATT rc=6），BOARD_SIG 分片丢失，握手直接失败。不要为了调试把这个变体改回 VERBOSE 再做连接测试。
+
+### 加固变体
+
+两个变体只在部署时使用，不进入 Release。完整步骤和恢复办法见 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。
+
+用 eFuse HMAC 保护主密钥：
+
+```bash
+idf.py -B build_16mb_sd_efuse \
+  -D SDKCONFIG=sdkconfig_16mb_sd_efuse \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_efuse" \
+  build
+```
+
+烧录固件前先烧 eFuse 密钥。没有密钥时固件不挂载任何卷。
+
+用 flash encryption 加密 `storage` 分区：
+
+```bash
+idf.py -B build_16mb_sd_flashenc \
+  -D SDKCONFIG=sdkconfig_16mb_sd_flashenc \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_flashenc" \
+  build
+```
+
+推荐的部署组合再把 eFuse 主密钥叠上：
+
+```bash
+idf.py -B build_16mb_sd_flashenc_efuse \
+  -D SDKCONFIG=sdkconfig_16mb_sd_flashenc_efuse \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_flashenc;sdkconfig.defaults.16mb_mbedtls_sd_efuse" \
+  build
+```
+
+这个变体的 bootloader 超过 0x8000，分区表偏移是 0x9000，nvs 从 0x10000 开始，app 从 0x20000 开始。用 `idf.py -p <端口> flash` 烧录，不要套用其他变体的合并命令。第一次启动时 bootloader 生成 flash encryption 密钥并加密标记过的分区，期间不要断电。development 模式可以反复调试，release 模式不可逆，切换前先读完 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。
+
+这个变体显式设置 `CONFIG_NVS_ENCRYPTION=n`。IDF 在 flash encryption 开启时默认打开 NVS 加密，但分区表没有 `nvs_keys` 分区，`nvs_flash_init()` 会返回 `ESP_ERR_INVALID_ARG`，配对和设备名都写不进去。要加密 NVS，按 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)「NVS 与配对」加 `nvs_keys` 或用 HMAC NVS 方案。
+
+分区表把 NVS 从 0x9000 移到 0x10000，旧配对身份不在新分区里，第一次启动后需要重新配对。换掉主密钥来源（NVS 与 eFuse 互换）会让设备改用另一把主密钥，NVS 密钥源下 NVS 分区移到 0x10000 也一样，旧 SD 卡需要格式化。从 eFuse 变体切到 flashenc + eFuse 时主密钥不变，卡可以继续用。`main.cpp` 会在 NVS 返回 `NO_FREE_PAGES` / `NEW_VERSION_FOUND` 时擦除并重试。这次擦除同样会丢 NVS 里的主密钥。
+
+已经开启 flash encryption 的板子不能直接写明文镜像。development 模式下用 `idf.py ... encrypted-flash`，或进下载模式后执行：
+
+```bash
+cd build_16mb_sd_flashenc
+python -m esptool --chip esp32s3 --port <端口> -b 460800 \
+  --before no_reset --after no_reset write_flash --encrypt @flash_args
+```
 
 ## 打发布包并签名
 

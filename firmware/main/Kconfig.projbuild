@@ -46,6 +46,60 @@ endmenu
 menu "ToothBridge storage"
     depends on TOOTHPASTE_MSC_SPIKE
 
+    config TOOTHBRIDGE_STORAGE_ENCRYPT
+        bool "Encrypt volume sectors in software (AES-256-XTS)"
+        default y
+        help
+            Encrypt every 512-byte sector between FatFS/MSC and the medium.
+            Turning this off writes every volume in plaintext, including a
+            microSD card, and is only for a debug or performance comparison
+            build. The flash-encryption variant keeps this on: the internal
+            volume skips XTS automatically when the partition table marks
+            storage as encrypted, while the card keeps software encryption.
+
+    choice TOOTHBRIDGE_KEYSTORE
+        prompt "Device master key source"
+        default TOOTHBRIDGE_KEYSTORE_NVS
+        help
+            The master key wraps every volume key. Losing it makes all volumes
+            on this device unreadable, and changing the source re-keys the
+            device: export the files and expect the internal volume to be
+            rebuilt and the SD card to require a format.
+
+        config TOOTHBRIDGE_KEYSTORE_NVS
+            bool "Plaintext NVS (development)"
+            help
+                Store a random 32-byte master key in NVS in the clear. This
+                protects a stolen SD card, which carries only wrapped keys,
+                but not a stolen device: a flash dump yields the master key.
+                Use the eFuse option before deployment.
+
+        config TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC
+            bool "eFuse HMAC key (production)"
+            help
+                Derive the master key from a 32-byte eFuse key whose purpose
+                is HMAC_UP. The CPU cannot read the eFuse key, so a flash dump
+                yields no key material. Provisioning burns eFuse and is
+                irreversible; see docs/STORAGE_PROVISIONING.md.
+    endchoice
+
+    config TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC_KEY_ID
+        int "eFuse key block for the HMAC master key"
+        depends on TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC
+        range 0 5
+        default 0
+        help
+            Which BLOCK_KEYn holds the HMAC_UP key. Provision that block with a
+            32-byte key and purpose HMAC_UP before the first boot: an empty
+            block, or a purpose other than HMAC_UP, makes
+            esp_hmac_calculate() fail and no volume mounts. The eFuse
+            controller accepts all-zero key material, which would derive a
+            master key anyone can compute, so reject such a file before
+            burning. After read protection is set the firmware cannot check
+            the key. The value is part of the device identity: pointing a
+            provisioned device at a different block derives a different
+            master key and locks every existing volume.
+
     config TOOTHBRIDGE_SD_ENABLE
         bool "Enable microSD card"
         default n

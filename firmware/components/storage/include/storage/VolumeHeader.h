@@ -82,10 +82,18 @@ constexpr uint32_t StagingSectors(uint32_t backend_sectors, uint32_t configured)
   return staging;
 }
 
-// flags field, offset 36. Both bits are covered by the GCM AAD, so clearing
-// them requires rewrapping the volume key.
+// flags field, offset 36. Every bit is covered by the GCM AAD, so clearing one
+// requires rewrapping the volume key.
 inline constexpr uint32_t kHeaderFlagDirty = 1u << 0;
 inline constexpr uint32_t kHeaderFlagFormatting = 1u << 1;
+// The data sectors did not go through this layer's software XTS: either the
+// platform encrypts the medium below us (flash encryption on the internal
+// partition), or the build sets TOOTHBRIDGE_STORAGE_ENCRYPT=n. Absent means the
+// software-XTS layout. A volume written before this flag existed by a build
+// that already skipped software XTS is therefore indistinguishable from a
+// software-XTS one and asks for a format. StorageManager rejects the mismatch
+// instead of mounting a FAT whose bytes are in the other layer.
+inline constexpr uint32_t kHeaderFlagNoSoftwareXts = 1u << 2;
 
 // The on-medium layout a volume was built with: the FAT volume's sector count
 // and the staging area reserved behind it. Stored in the header and covered by

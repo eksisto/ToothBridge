@@ -79,8 +79,30 @@ run_test() {
     "$BUILD_DIR/$name"
 }
 
+# KeyStore compiles its source branch in, so the eFuse path needs a second build
+# of the same sources with the Kconfig macros the device build defines. The
+# fake HMAC peripheral in stubs_efuse/ is the only substitute.
+run_efuse_test() {
+  local name="$1"
+  local source="$2"
+
+  "$CXX" "${CXXFLAGS[@]}" \
+    -DTOOTHBRIDGE_KEYSTORE_EFUSE_HMAC=1 \
+    -DTOOTHBRIDGE_HMAC_KEY_ID=0 \
+    -I "$ROOT/tools/host_tests/stubs_efuse" \
+    "${STORAGE_SOURCES[@]}" \
+    "$source" \
+    -lcrypto -o "$BUILD_DIR/$name"
+
+  ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=1:abort_on_error=1}" \
+  UBSAN_OPTIONS="${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=1}" \
+    "$BUILD_DIR/$name"
+}
+
 run_test storage_card_watcher_test "$ROOT/tools/host_tests/storage_card_watcher_test.cpp"
 run_test storage_keystore_test "$ROOT/tools/host_tests/storage_keystore_test.cpp"
+run_efuse_test storage_keystore_efuse_test \
+  "$ROOT/tools/host_tests/storage_keystore_efuse_test.cpp"
 run_test storage_manager_test "$ROOT/tools/host_tests/storage_manager_test.cpp"
 run_test storage_header_test "$ROOT/tools/host_tests/storage_header_test.cpp"
 run_test storage_sbd_test "$ROOT/tools/host_tests/storage_sbd_test.cpp"

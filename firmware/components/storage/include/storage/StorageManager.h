@@ -102,6 +102,16 @@ struct StoragePlatform {
   WrapperFactory wrapper = nullptr;     // returns a new wrapper; manager owns it
   MasterKeySource master_key = nullptr; // fills kMasterKeyBytes
 
+  // Whether this layer encrypts sectors on media that are not encrypted below
+  // it. The SD card always needs this. A hardware-encrypted internal flash
+  // partition skips it per medium, see internal_data_encrypted_by_platform.
+  bool encrypt_data = true;
+  // The internal storage partition is encrypted below this layer, for example
+  // by ESP32-S3 flash encryption with the partition row marked encrypted.
+  // Only the internal volume skips XTS. The SD card is never covered by flash
+  // encryption, so it keeps software encryption.
+  bool internal_data_encrypted_by_platform = false;
+
   // Null `init` means "this board has no card slot"; kSd then reports no
   // medium. `sync` may stay null when the medium has no write cache.
   SdCardOps sd;
@@ -128,7 +138,7 @@ struct StoragePlatform {
 
 // Owns the one active volume: backend, header, XTS layer, geometry.
 //
-// Scope (docs/SD_STORAGE_PLAN.md 9, phases 2-4): the internal volume and the
+// Scope (docs/SD_STORAGE_PLAN.md 9, phases 2-5): the internal volume and the
 // microSD card, the transfer staging area at the end of a card, and the
 // hot-plug inputs a caller needs. Debounce and the decision to switch live in
 // the caller (mscSpike's storage task), because that decision depends on
@@ -328,6 +338,21 @@ class StorageManager {
   // Reads and validates the volume header on the prepared medium and mounts
   // the XTS layer. `kind` is only for log messages.
   int openVolumeLocked(const char* kind);
+  // XTS cipher for this build, or a pass-through when encryption is delegated
+  // to the platform for the active backend.
+  XtsCipher* newCipherLocked();
+  // True when this layer's XTS encrypts sectors of `backend`. False when the
+  // build turns software encryption off, or when the platform already encrypts
+  // that backend below this layer.
+  bool softwareEncryptionForBackend(StorageBackend backend) const;
+  // True when the platform encrypts `backend` below this layer, i.e. ESP32
+  // flash encryption on the internal partition.
+  bool platformEncryptionForBackend(StorageBackend backend) const;
+  // Header flags for a volume on `backend`. Only the case that skips this
+  // layer's software XTS sets a bit. A volume written before that flag existed
+  // by a build that already skipped software XTS cannot be told apart from a
+  // software-XTS one, so it reads as a mismatch and asks for a format.
+  uint32_t volumeHeaderFlagsForBackend(StorageBackend backend) const;
   // Whether beginFormatLocked wipes the medium before writing the header. The
   // internal partition is a device cache and is wiped; a card is not, because
   // erasing 64 GB takes hours and is not what the user confirmed.
