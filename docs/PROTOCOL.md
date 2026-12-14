@@ -281,7 +281,7 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 否则回 FILE_ERROR（code 2），App 从 0 重新开始。接受后续传从 ACK 回的 offset 继续。
 `fileEndPacket` 仍带整个文件的 SHA-256，所以固件不信任暂存内容本身。
 
-续传只保证跨 BLE 断线。掉电续传依赖卡的写缓存，未验证。
+续传实测只覆盖跨 BLE 断线（2026-12-14，2 MB 文件从 527,520 B 续完，SHA 一致）。掉电续传依赖卡的写缓存，未验证。
 
 `fileBeginPacket` 和 `fileEndPacket` 至少要有一个 32 B 的 `sha256`。两者都有时都要匹配。
 
