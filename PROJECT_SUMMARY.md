@@ -19,7 +19,7 @@ ToothBridge 是一个硬件级 BLE 剪贴板，解决「在不装任何软件的
 | `firmware/` | ESP32-S3 固件（ESP-IDF，组件见 `firmware/components/`） | [docs/FIRMWARE.md](docs/FIRMWARE.md) |
 | `shared/` | 前后端共享的 Protobuf 协议定义（`toothpacket.proto` + `.options`） | [docs/PROTOCOL.md](docs/PROTOCOL.md) |
 | `tools/` | `ble_probe.py`：不经浏览器、直接连板子做自检的探针（Python） | [docs/PROTOCOL.md](docs/PROTOCOL.md) 末节 |
-| `hardware/` | PCB 生产文件（Gerber、PDF、渲染图、3D 模型），无代码 | — |
+| `hardware/` | PCB 生产文件（Gerber、PDF、渲染图、3D 模型）与外壳 STL，无代码 | [外壳 STL 说明](hardware/ToothBridge/enclosure/README.md) |
 | `docs/` | 项目文档 | 下文「文档索引」 |
 
 ## 核心数据流

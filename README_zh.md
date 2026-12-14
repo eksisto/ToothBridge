@@ -45,7 +45,7 @@ ToothBridge 让一台可信设备扮演无线键盘、鼠标和文件源，向�
 | `src-tauri/` | ToothBrush 桌面壳（Tauri 2 + Rust） | [docs/WEBAPP.md](docs/WEBAPP.md) |
 | `shared/` | Protobuf 线协议定义 | [docs/PROTOCOL.md](docs/PROTOCOL.md) |
 | `tools/` | BLE 探针、主机测试、烧录与 MSC 辅助脚本 | [docs/PROTOCOL.md](docs/PROTOCOL.md) |
-| `hardware/` | V1 板卡的 Gerber、渲染图和 3D 模型 | [docs/ESP32-S3-SuperMini.md](docs/ESP32-S3-SuperMini.md) |
+| `hardware/` | V1 板卡的 Gerber、渲染图、3D 模型和外壳 STL | [板卡资料](docs/ESP32-S3-SuperMini.md) · [外壳 STL](hardware/ToothBridge/enclosure/README.md) |
 | `docs/` | 架构、协议、固件、安全与构建文档 | [PROJECT_SUMMARY.md](PROJECT_SUMMARY.md) |
 
 ## 工作原理
