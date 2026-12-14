@@ -156,6 +156,26 @@ tools/test_storage.sh                      # 主机侧交叉验证
 
 **组件只注册一次。** `components/storage/CMakeLists.txt` 调用一次 `idf_component_register()`，用条件化的 `SRCS` 决定是否编译源码。不要改成先注册再 `return()` 的写法：在同一个 `CMakeLists.txt` 里第二次调用会覆盖第一次记录的 `REQUIRES`，mbedtls 和 esp_partition 的头文件路径会静默消失。依赖走 `REQUIRES`（不是 `PRIV_REQUIRES`），因为 `MbedTlsCrypto.h` 和 `PartitionFlashRegion.h` 的 include 必须传给使用方。
 
+## 随机数与熵源
+
+固件里的随机数都来自 `esp_fill_random()`，PSA 和 mbedTLS 的熵回调最终也调用它。仓库里没有 `rand()` 或自研 PRNG。
+
+ESP32-S3 只在至少一个主熵源开启时保证真随机。主熵源有两个：蓝牙或 Wi-Fi 启用后由 RF 子系统打开的高速 ADC，以及 `bootloader_random_enable()` 打开的 SAR ADC。只剩 `RC_FAST_CLK` 二级源时，输出按伪随机对待。首次启动的长期密钥在蓝牙控制器打开 RF 之前就要生成，所以启动顺序固定：
+
+1. `app_main()` 在 `nvs_flash_init()` 之后、`hidSetup()` 之前清掉 `SYSTEM_PERIP_RST_EN0_REG` 的 `SYSTEM_APB_SARADC_RST`，再调用 `bootloader_random_enable()`。IDF 5.5 的 bootloader 关闭熵源时会把这个复位位置起，同一版本的 `bootloader_random_enable()` 不会清除它，所以只调 enable 不够：ADC 不采样，只有二级源在跑。
+2. `hidSetup()` 调用 `mscSpikeInit()`。启用 `CONFIG_TOOTHPASTE_MSC_SPIKE` 的变体在这里生成或派生存储主密钥、卷密钥、`volume_id` 和 `hkdf_salt`。
+3. `bleSetup()` 里的 `initPqcIdentity()` 生成 ML-DSA-65 身份密钥。
+4. `bleSetup()` 在 `BLEDevice::init()` 之前调用 `bootloader_random_disable()`。
+5. `BLEDevice::init()` 启用 RF 主熵源。suite 2 的 CHALLENGE 盐、ML-KEM 临时密钥和 `sec.init()` 里 `psa_crypto_init()` 的种子都由它提供。
+
+这个源不能提前到 `nvs_flash_init()` 之前打开。开启 `CONFIG_NVS_ENCRYPTION` 且用 HMAC 方案时，`nvs_flash_init()` 首次运行会经 `nvs_sec_provider` 自己调一对 `bootloader_random_enable()`/`bootloader_random_disable()` 去生成 eFuse 里的密钥，把刚打开的源关掉并重新置起复位位；后面铸密钥时只剩二级源，而自检行早就打过去了。当前所有变体都显式关闭 NVS 加密。
+
+`bootloader_random_disable()` 必须留在 `BLEDevice::init()` 之前，因为 SAR ADC 源和 RF 子系统不能同时开。第 4 步之后取熵的代码必须位于 `BLEDevice::init()` 之后。
+
+启动日志里的 `MAIN: SAR ADC entropy source: rst=0 timer=1` 是主熵源自检。`rst` 非 0 或 `timer` 为 0 时，固件会再打一行错误，说明引导阶段的密钥生成没有 SAR ADC 源。
+
+ATECC608B 变体里，suite 1 的会话盐和 ECDH 私钥来自芯片自身的硬件随机数发生器（`atcab_random()`、`atcab_genkey()`），与 ESP32 RNG 无关；suite 2 的 CHALLENGE 盐仍走 `esp_fill_random()`。`KeyStore` 遇到全零主密钥返回 `kNoEntropy`，不会落盘。这个检查只挡最坏情况，不能替代熵源。
+
 ## 主机侧回归测试
 
 数据路径的安全边界全部抽成了纯函数或可独立编译的源文件，因此不必上板就能回归：

@@ -4,6 +4,7 @@
 #include <BLEUtils.h>
 #include <BLE2902.h>
 #include <nvs_flash.h>
+#include <bootloader_random.h>
 #include <cstring>
 
 // ClipBoard libraries
@@ -15,6 +16,8 @@
 #include "ble.h"
 #include "mscSpike.h"
 #include "sdkconfig.h"
+#include "soc/apb_saradc_reg.h"
+#include "soc/system_reg.h"
 
 //#define ATCA_NO_POLL
 static const char* TAG = "MAIN";
@@ -50,6 +53,39 @@ extern "C" void app_main() {
     if (nvs_err != ESP_OK) {
         ESP_LOGE(TAG, "NVS unavailable (%s); pairing and device name will fail",
                  esp_err_to_name(nvs_err));
+    }
+
+    // True random numbers need a main entropy source: the SAR ADC, or the RF
+    // high-speed ADC once Bluetooth is enabled. The bootloader disables the SAR
+    // ADC source before it starts the application, and hidSetup() below mints
+    // long-term keys (storage master and volume keys) while the Bluetooth
+    // controller is still off. Keep the SAR ADC source on across that window;
+    // bleSetup() disables it again before the RF subsystem starts, because the
+    // two sources must not run together.
+    //
+    // The bootloader holds the SAR ADC digital part in reset when it disables the
+    // boot-time entropy source, and bootloader_random_enable() does not
+    // de-assert that reset, so clear it first. Otherwise the ADC never samples
+    // and only the RC_FAST_CLK secondary source runs.
+    //
+    // Must stay after nvs_flash_init(): with CONFIG_NVS_ENCRYPTION and the HMAC
+    // scheme, the first boot generates its key through nvs_sec_provider, which
+    // calls bootloader_random_enable()/disable() itself and would leave this
+    // source off before the keys below are minted.
+    CLEAR_PERI_REG_MASK(SYSTEM_PERIP_RST_EN0_REG, SYSTEM_APB_SARADC_RST);
+    bootloader_random_enable();
+
+    // Read the state once so a missing reset or a future IDF change shows up in
+    // the boot log instead of silently leaving only the secondary entropy
+    // source.
+    const uint32_t saradc_rst =
+        REG_READ(SYSTEM_PERIP_RST_EN0_REG) & SYSTEM_APB_SARADC_RST;
+    const uint32_t saradc_timer =
+        REG_READ(APB_SARADC_CTRL2_REG) & APB_SARADC_TIMER_EN;
+    ESP_LOGI(TAG, "SAR ADC entropy source: rst=%u timer=%u",
+             (unsigned)(saradc_rst != 0), (unsigned)(saradc_timer != 0));
+    if (saradc_rst != 0 || saradc_timer == 0) {
+        ESP_LOGE(TAG, "boot-time key generation has no SAR ADC entropy source");
     }
 
     // initArduino() resets log levels back to CONFIG_LOG_DEFAULT_LEVEL internally,

@@ -10,6 +10,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 
+#include <bootloader_random.h>
 #include <cstdio>
 
 #include "host/ble_att.h"
@@ -390,6 +391,15 @@ void bleSetup(SecureSession* session)
 
   const char* gapName = deviceName.length() > 0 ? deviceName.c_str()
                                                 : BLE_DEVICE_DEFAULT_NAME;
+
+  // app_main() enabled the SAR ADC entropy source for the key material minted
+  // above. It must be off before the controller starts the RF subsystem, which
+  // then provides the RNG's main entropy source (the high-speed ADC). Both
+  // sources must not run at the same time. Everything from here on - including
+  // the volume formats later triggered from app_main's loop - draws on the RF
+  // source.
+  bootloader_random_disable();
+
   BLEDevice::init(gapName);
   // Must run after init(). Registered before advertising so every link that
   // ends gets a reason line, including the one lost while the board restarts.

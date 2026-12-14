@@ -4,4 +4,5 @@ idf_component_register(
         "log_config.cpp"
     INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}"
     REQUIRES espHID ble hwUI rgbRMT SecureSession stateManager arduino-esp32 tinyusb mscSpike
+    PRIV_REQUIRES bootloader_support
 )
