@@ -1010,6 +1010,11 @@ storage,  data, fat,     0x210000, 0x3F0000,
 
 **设备侧已验证（2026-12-13，16 MB 板 + 32 GB microSD）：**
 
+> 下表的数字来自**加暂存区之前**的布局（卷头 version 1，无暂存区，
+> `SD volume ready: 62333936 sectors`）。它们验证的是热插拔、格式化和安全擦除，这些行为没有变；
+> 但卷扇区数和 `flags` 已经与 0.17.0 不同，不要把这里的数值当作当前格式的样例。
+> 暂存区与卷头 version 2 的实测见「阶段 4」末尾。
+
 | 项 | 实测 |
 |---|---|
 | 插卡启动 | `SD volume ready: 62333936 sectors`（卷扇区；卡容量 62333952 减 16 个头部扇区），seq=10；主机 29.7 GiB、FAT32、`TOOTHBRIDGE`、RO=1、根目录 `UPLOADS/` |
@@ -1063,13 +1068,16 @@ storage,  data, fat,     0x210000, 0x3F0000,
 | 交付 | 位置 | 验收 |
 |---|---|---|
 | 暂存区几何（卷 / 暂存区 / 卷头三段） | `storage/VolumeHeader.h` 的 `StagingSectors` / `VolumeSectors` | `tools/host_tests/storage_sd_test.cpp` |
+| 布局记录在卷头（version 2，AAD 覆盖），旧卡报“需要格式化” | `VolumeGeometry`、`StorageManager::openVolumeLocked` | `storage_header_test.cpp`、`storage_sd_test.cpp` + 设备侧 |
 | 暂存日志（id、大小、已落盘字节、文件名哈希、CRC-32） | `storage/StagingArea.h/.cpp` | 同上 |
+| 续传判定（无日志 / 不匹配 / offset 超前 / 接受） | `storage::CheckResume` | `storage_sd_test.cpp` |
 | XTS 视图可绑定任意物理扇区段 | `SecureBlockDevice::begin(..., first_sector, sector_count)` | `storage_sbd_test.cpp` |
 | 暂存区读写（AES-XTS，tweak 用物理 LBA） | `StorageManager::stagingRead/stagingWrite/stagingSync` | 同上 |
 | 流式接收、END 拷贝并边拷边校验 SHA-256 | `mscSpikeTransfer.cpp` | 设备侧，见下表 |
 | 断点续传（BEGIN 带 offset，日志校验 id/大小/文件名哈希） | `mscSpikeBeginTransfer`、`mscSpikeCheckpointTransfer` | 设备侧 |
 | App 侧分块读取、增量 SHA-256、自动续传 | `web/src/services/fileTransfer/sha256.ts`、`BLEContext.tsx` | `npm test` + `npx vite build` |
 | 协议：BEGIN 可省 sha，END 带 sha，BEGIN 带 offset，Caps 请求带 streaming | `shared/toothpacket.proto` | 固件/前端生成代码 + 设备侧 |
+| 协议：App 只随 END 发摘要，并要求固件 0.17.0 | `MIN_FIRMWARE_VERSION`、`BLEContext.tsx` | `npm test` + 设备侧 |
 | 连接参数请求 7.5–15 ms（延迟 1.5 s、最多 3 次） | `ble.cpp` | 设备侧 |
 | 台架工具：`--stop-after` / `--resume-tid` / `--resume-offset` | `tools/ble_file_probe.py` | 设备侧 |
 
@@ -1084,7 +1092,7 @@ storage,  data, fat,     0x210000, 0x3F0000,
 | 64 MB SHA-256 | PASS（`f7213b1f…`） |
 | 16 MB 发送 / 落盘 | 306.5 s，53.5 KiB/s / 107.7 s |
 | 断点续传 | 发到 8,386,560 B 断开，重连后从该 offset 续完，SHA PASS |
-| 旧客户端（sha 在 BEGIN） | 1 MB，53.9 KiB/s，SHA PASS |
+| 旧客户端（sha 在 BEGIN） | 1 MB，53.9 KiB/s，SHA PASS。固件仍接受这种形状，但 App 0.17.0 起只随 END 发并拒绝 <0.17.0 的固件 |
 | 内部卷（PSRAM 路径） | 256 KB，71.1 KiB/s，SHA PASS |
 | 主机 | `verify_msc.sh`：RO=1、只读挂载、写被拒、`UPLOADS/` 存在 |
 | FILE_CLEAR | 在暂存卷上成功，`UPLOADS/` 清空 |
@@ -1099,9 +1107,17 @@ storage,  data, fat,     0x210000, 0x3F0000,
 - **正常 SD 变体固定 INFO 日志。** 原先继承基线的 VERBOSE：SDMMC 每 4 KB 打约 30 行，套件 2 握手期间 NimBLE 通知分配失败（`Malloc failed`、GATT rc=6），BOARD_SIG 分片丢失，握手失败。台架格式化变体本来就用 INFO。
 - **上板发现并修复：XTS 视图的物理地址。** `SecureBlockDevice` 原来用 `first_sector + lba` 算 tweak，却用 `lba` 读写介质，暂存区的第一个扇区覆盖了卷的 MBR。`storage_sbd_test.cpp` 的 `testRegionViewAddressesTheMedium` 和 `storage_sd_test.cpp` 的卷快照断言钉住这一点。
 
-仍未覆盖：App 本体的 64 MB 计时（本次是 `ble_file_probe.py` 路径）；Windows/macOS；暂存区 256 MB 上限的满额写入；卷头 version 2 的设备侧验证（0.17.0 的实测都跑在改布局之前）。
+仍未覆盖：App 本体的 64 MB 计时（本次是 `ble_file_probe.py` 路径）；Windows/macOS；暂存区 256 MB 上限的满额写入。
 
-**续传的耐用性边界。** `SdBackend::sync()` 在板上是空实现：`sdmmc_write_sectors()` 返回即认为卡已接收，协议里没有能真正刷卡的命令（`CTRL_SYNC` 也一样）。所以 checkpoint 只能保证“数据按顺序先于日志发出”，不能保证“掉电后仍在”。BLE 断线续传是可靠的；掉电续传依赖卡自己的写缓存，**未验证**。
+**卷头 version 2 的设备侧验证（2026-12-14）。** 在 16 MB 板 + 32 GB 卡上刷入 0.17.0：
+
+- `storage crypto self-test: pass`：新的 v2 测试向量（含布局字段的 AAD）在 mbedTLS 上通过。
+- v1 卡启动时报 `no SD volume on a 62333952-sector medium`，`SD card verdict: needs format`，内部卷自动重建。这正是迁移路径：旧卡不被挂载、不被改写。
+- 用 `build_16mb_sd_fmt` 格式化后：`SD volume formatted: 61809648 sectors`（= 62,333,952 − 16 − 524,288），重启直接挂载。
+- 正式变体（无 `FORMAT_ON_BOOT`）刷回后卷照常挂载，`FILE_CAPS` 报 `flags=0x00B3`（含 bit4 streaming）、`maxFile=268369408`（255.94 MiB）。
+- 64 KB 与 1 MB 传输 SHA-256 一致；2 MB 文件在 527,520 B 处断线，用同一个 transfer id 续传完成，SHA 一致。
+
+**续传的耐用性边界。** `SdBackend::sync()` 在板上是空实现：`sdmmc_write_sectors()` 返回即认为卡已接收，协议里没有能真正刷卡的命令（`CTRL_SYNC` 也一样）。所以 checkpoint 只能保证“数据按顺序先于日志发出”，不能保证“掉电后仍在”。BLE 断线续传在 2026-12-14 实测可用（2 MB 文件在 527,520 B 处断开，用同一 transfer id 续传完成，SHA 一致）；掉电续传依赖卡自己的写缓存，**未验证**。
 
 ### 阶段 5：加固、文档、发布（2–4 天）
 

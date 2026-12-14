@@ -177,7 +177,7 @@ FILE_BEGIN{transferId: 原 id, name: 原文件名, size: 原大小, offset: 最�
 
 **耐用性边界。** `SdBackend::sync()` 在板上是空实现：`sdmmc_write_sectors()` 返回即认为卡
 已接收，协议里没有能真正刷卡的命令。checkpoint 只能保证暂存数据按顺序先于日志发出，
-不能保证掉电后仍在。**BLE 断线续传可靠，掉电续传未验证。**
+不能保证掉电后仍在。**BLE 断线续传实测可用（2026-12-14，2 MB 文件在 527,520 B 处断开后续传完成，SHA 一致）；掉电续传未验证。**
 
 ### 吞吐
 
@@ -205,9 +205,14 @@ App 本体的 64 MB 计时仍待补。
 | 64 MB SHA-256 | PASS（`f7213b1f…`） |
 | 16 MB 发送 / 落盘 | 306.5 s，53.5 KiB/s / 107.7 s |
 | 断点续传 | 发到 8,386,560 B 断开，重连后从该 offset 续完，SHA PASS |
-| 旧客户端（sha 在 BEGIN） | 1 MB，53.9 KiB/s，SHA PASS |
+| 旧客户端（sha 在 BEGIN） | 1 MB，53.9 KiB/s，SHA PASS。固件仍接受这种形状，但 App 0.17.0 起只随 END 发并拒绝 <0.17.0 的固件 |
 | 内部卷（PSRAM） | 256 KB，71.1 KiB/s，SHA PASS |
 | 主机只读 | `verify_msc.sh`：RO=1、只读挂载、写被拒、`UPLOADS/` 存在 |
+
+卷头 version 2 的迁移在 2026-12-14 另外验证过：v1 卡报“需要格式化”后被拒挂载、
+格式化后卷为 61,809,648 扇区、正式变体重新挂载成功、`FILE_CAPS` 报 `flags=0x00B3`。
+1 MB 与 2 MB（断线后从 527,520 B 续传）的 SHA-256 都一致。细节见
+[SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md)「阶段 4」末尾。
 
 64 MB 落盘约 180 KiB/s，比发送慢得多，但它只发生在 END 之后，App 的 store 预算
 （`20 s + 25 s/MB`）覆盖 6 分钟绰绰有余。
