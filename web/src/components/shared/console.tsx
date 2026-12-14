@@ -34,8 +34,11 @@ export function useLinkLabel(status: ConnectionStatus): string {
         case ConnectionStatus.ready:
             return t('link.ready');
         case ConnectionStatus.connected:
-        case ConnectionStatus.unsupported:
             return t('link.unpaired');
+        // A refused firmware is not "unpaired": saying so would send the user
+        // back to pairing for a problem only a firmware update fixes.
+        case ConnectionStatus.unsupported:
+            return t('link.unsupported');
         case ConnectionStatus.verifying:
             return t('link.verifying');
         case ConnectionStatus.scanning:

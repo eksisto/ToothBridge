@@ -204,5 +204,8 @@ Web 侧生成物是 `src/services/packetService/toothpacket/toothpacket_pb.js`�
 ## 固件版本兼容
 
 - 固件版本号定义在 `firmware/components/ble/ble.h`（`FIRMWARE_VERSION`），随响应通知下发。
-- 网页端的兼容列表在 `BLEContext.tsx`（`supportedFirmwareVersions`），`^` 后缀表示「不低于」，如 `0.9.0^`。不兼容时连接状态置为 unsupported。
-- 连接验证（VERIFY/PONG）的版本门控在 `packetFunctions.ts` 的 `supportsVerify`：固件低于 0.10.0 不发 VERIFY，收到 CHALLENGE 直接 ready。判定逻辑的单测在 `packetFunctions.test.ts`（`npm test`）。
+- **最低支持 0.17.0**。常量是 `packetFunctions.ts` 的 `MIN_FIRMWARE_VERSION`。`BLEContext.tsx` 用它在 `supportedFirmwareVersions` 里拼出 `` `${MIN_FIRMWARE_VERSION}^` ``。`^` 表示「不低于」，所以 0.17.0 之后的版本都接受。
+- 为什么卡在 0.17.0：文件传输依赖 `FileBeginPacket.offset`、`FileEndPacket.sha256` 和 `FileCapsRequest.streaming`，三者都是 0.17.0 新增。低于它的固件会忽略 `streaming` 标志并回 PSRAM 上限，传输会在第一个 FILE_BEGIN 就失败。App 因此在握手阶段就拒绝连接。
+- 不兼容时：连接状态置 `ConnectionStatus.unsupported`，导航栏标签是「固件版本过低」。文件页横幅显示设备上报的版本号和需要达到的最低版本，发送按钮禁用。
+- 升级要求：固件 0.17.0 改了卷头布局（version 2，见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md) 5.3）。升级后**现有 SD 卡需要在 App 里格式化一次**，卡上原有文件会丢失。内部卷会在启动时自动重建。升级步骤见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)。
+- 连接验证（VERIFY/PONG）另有版本门控 `supportsVerify`，固件低于 0.10.0 不发 VERIFY。最低版本已经是 0.17.0，这个门控只剩探针和旧版本兼容测试在用。单测在 `packetFunctions.test.ts`（`npm test`）。
