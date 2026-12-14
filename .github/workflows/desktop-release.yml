@@ -61,6 +61,38 @@ jobs:
           uploadWorkflowArtifacts: true
           tagName: ${{ github.ref_name }}
           releaseName: 'ToothBrush ${{ github.ref_name }}'
-          releaseBody: 'ToothBridge 桌面客户端 ToothBrush 的 Linux 安装包（deb / rpm）。'
+          # English only, like every other release-facing string. The highlight
+          # list is per release: update it with the next app-v* tag.
+          releaseBody: |
+            Linux installers (`.deb` / `.rpm`) for ToothBrush, the desktop client
+            for ToothBridge.
+
+            The bundle embeds the newest signed firmware release: `manifest.json`,
+            its ML-DSA-65 signature and every board image. The in-app updater
+            checks that signature against the built-in public key. It also checks
+            every image SHA-256 before it flashes anything, so a board can be
+            updated without GitHub access.
+
+            This build talks to firmware 0.17.0 and newer. Older firmware is
+            refused at the handshake and the Files view names the upgrade.
+
+            **Changes since app-v0.2.0**
+
+            - Large-file transfer: the app sends chunks in a stream and reports
+              progress. The SHA-256 digest now travels in the END packet.
+            - Device storage: send and clear files on the device's storage
+              volume, with capacity and free space in the Files view. When the
+              firmware exposes a microSD card, the app formats it and updates
+              when the card is inserted or removed.
+            - Light theme with a per-install toggle.
+            - Diagnostics: copy the recent log buffer from the menu. Every link
+              carries a session id that shows up in both the UI log and the Rust
+              shell log.
+            - Pairing and link fixes. A rejected re-pair no longer destroys the
+              existing registration, and duplicate handshake fragments are
+              ignored. A too-small MTU is now an error the UI can name, and a
+              dropped link no longer leaks listeners or notifications into the
+              next session.
+            - The new ToothBrush mark replaces the ToothPaste logo.
           releaseDraft: false
           prerelease: false

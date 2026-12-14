@@ -242,7 +242,49 @@ jobs:
             release-artifacts/manifest.json
             release-artifacts/manifest.json.sig
           body: |
-            Firmware binaries for ${{ github.ref_name }}.
+            Firmware images for ${{ github.ref_name }}. These images report
+            firmware version 0.17.0, the floor the current app requires.
+
+            **Changes since fw-v1.0.0 (firmware 0.15.0)**
+
+            - Encrypted storage. Files received over BLE land in `UPLOADS/` on an
+              AES-256-XTS volume. The target host sees that volume as a read-only
+              USB drive. `4MB_MBEDTLS_LED48_MSC` carries a 2.4 MB storage
+              partition. The other images keep their previous layout.
+            - Large files. The SHA-256 digest moved to `FILE_END`, and chunks are
+              acknowledged every eight. On a microSD build a resend after a
+              reconnect continues from the last acknowledged offset. The staging
+              area sits at the tail of the card (256 MiB by default). The
+              internal volume keeps the whole file in PSRAM.
+            - microSD. Hot-plug switches between the card and the internal
+              volume. The volume header records the layout, and the App can
+              format a card the firmware cannot mount. A card is never formatted
+              automatically.
+            - Boot keys. Before this fix, boot-time key generation had only the
+              RC_FAST clock. The bootloader left the ADC block in reset, and the
+              RF source starts only with the Bluetooth controller. Key
+              generation now also uses the SAR ADC entropy source.
+            - Link handling. Connection handle 0 is a valid link. A too-small MTU
+              is reported as `HANDSHAKE_MTU_TOO_SMALL`, and duplicate handshake
+              fragments are ignored. A rejected fragment drops the half message
+              instead of poisoning the next one.
+            - Input. A stuck key or button is released, unsent text is replayed,
+              and the text path stays on US ASCII.
+            - Logging. Client session ids appear on firmware lines, and handshake
+              fragments are logged at one in eight. Session secrets and user
+              input stay out of the UART log.
+            - New build variants `16mb_mbedtls_sd_efuse` and
+              `16mb_mbedtls_sd_flashenc` keep the device master key in eFuse or
+              hardware-encrypt the internal volume. They need provisioning before
+              first boot.
+
+            The microSD variant is not in this release. Its card-detection pins
+            follow one reference board wiring. Build `16mb_mbedtls_sd`, or its
+            hardened combination, for your own board. Steps are in
+            `docs/FIRMWARE_BUILD.md`.
+
+            Each image is one merged flash image: bootloader at `0x0`, partition
+            table at `0x8000`, application at `0x10000`.
 
             `manifest.json` is signed with ML-DSA-65. On load, the web app verifies
             it against the built-in public key and refuses to flash anything that
