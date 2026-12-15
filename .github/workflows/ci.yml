@@ -248,6 +248,30 @@ jobs:
       - name: cargo check (global input capture)
         run: cargo check --all-targets --locked --features global-input
 
+  rust-windows:
+    name: Desktop shell (cargo check, Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: src-tauri
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      # build.rs embeds windows/app.manifest into every test binary on Windows
+      # (Common Controls v6), which needs the Windows SDK rc.exe that ships
+      # with the runner's Visual Studio Build Tools.
+      - name: cargo check
+        run: cargo check --all-targets --locked
+      - name: cargo test
+        run: cargo test --locked
+      # Windows is the only platform where global-input builds without X11 or
+      # evdev; it exercises the rdev low-level hook code path. The test run
+      # covers the Windows capture-mode test inside the feature gate.
+      - name: cargo check (global input capture)
+        run: cargo check --all-targets --locked --features global-input
+      - name: cargo test (global input capture)
+        run: cargo test --locked --features global-input
+
   firmware-build:
     name: Firmware build (${{ matrix.config }})
     runs-on: ubuntu-latest

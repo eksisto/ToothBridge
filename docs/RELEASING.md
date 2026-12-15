@@ -5,7 +5,7 @@
 | 要发布的东西 | tag 前缀 | 工作流 | Release 里的资产 |
 |---|---|---|---|
 | 固件 | `fw-v` | `.github/workflows/firmware-release.yml` | 五个 `ToothBridgeFirmware_*.bin`、`manifest.json`、`manifest.json.sig` |
-| 桌面端 | `app-v` | `.github/workflows/desktop-release.yml` | Linux 安装包（deb / rpm） |
+| 桌面端 | `app-v` | `.github/workflows/desktop-release.yml` | Linux 安装包（deb / rpm）、Windows 安装包（NSIS `.exe`） |
 
 共用一个 `v*` 前缀时，两个工作流会被同一个 tag 触发，并都去创建那个 tag 的 Release，后写入的一方拿到 422 already_exists 失败。现在每个工作流只认自己的前缀，各建各的 Release。
 
@@ -105,7 +105,7 @@ python3 tools/firmware_signing_key.py show \
    git push origin app-v0.2.0
    ```
 
-4. 看这次运行。只有一个 build job，依次做三件事：装 Linux 依赖和 Tauri CLI、装 web 依赖、执行 `tauri build`。`tauri build` 的 `beforeBuildCommand` 会跑 `fetch-firmware` 和 `vite build`，然后打包 deb/rpm 并上传到该 tag 的 Release。
+4. 看这次运行。有两个构建 job：`build-linux` 在 ubuntu-22.04 上装 Linux 依赖和 Tauri CLI，`build-windows` 在 windows-latest 上构建。两个 job 都装 web 依赖并执行 `npm run build`（即 `tauri build`）。`tauri build` 的 `beforeBuildCommand` 会跑 `fetch-firmware` 和 `vite build`，然后 Linux 打包 deb/rpm，Windows 打包 NSIS `.exe`。两个构建 job 只上传 workflow artifact，最后的 `release` job 下载两边的安装包并创建 Release。工作流不带 `global-input` feature，Release 安装包不含全局输入捕获，界面会显示「当前构建未包含全局捕获」。
 
    日志里的 `[fetch-firmware] <tag>: manifest signature verified` 说明这份安装包内嵌了哪个固件版本的清单。
 
@@ -116,9 +116,9 @@ python3 tools/firmware_signing_key.py show \
    gh release view app-v0.2.0
    ```
 
-安装包也挂在这次运行的 Artifacts 里。Release 那一步出问题时从 Artifacts 取。
+安装包也挂在这次运行的 Artifacts 里（`bundles-linux` 与 `bundles-windows`）。`release` job 出问题时从 Artifacts 取。
 
-桌面端没有手动触发。`tauri-action` 需要 tag 才能创建 Release。要在本地出安装包，见下一节。
+桌面端没有手动触发。工作流只在 `app-v*` tag 推送时运行。要在本地出安装包，见下一节。
 
 ## 本地构建，不发 Release
 
@@ -137,6 +137,10 @@ npm install
 npm --prefix web ci
 npm run build      # tauri build，安装包在 src-tauri/target/release/bundle/
 ```
+
+Linux 上产出 deb/rpm，Windows 上产出 NSIS `.exe`。Windows 构建需要 MSVC 生成工具，WebView2 运行时由安装包在缺失时引导安装。打包目标写在平台配置里：`src-tauri/tauri.linux.conf.json` 与 `src-tauri/tauri.windows.conf.json`。
+
+`npm run build` 的安装包不含全局输入捕获。需要该功能时用 `npm run build:full`（`--features global-input`），Linux 上还需安装 `libevdev-dev`。
 
 在仓库根目录跑 `npm run dev` 起开发窗口，同样先跑 `fetch-firmware`。
 

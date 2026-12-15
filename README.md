@@ -32,7 +32,7 @@ Typical use cases are BIOS/UEFI setup, air-gapped machines, recovery consoles, b
 - **Hardware key storage** — ATECC608B builds keep long-term keys inside the secure element; software builds use mbedTLS PSA and NVS.
 - **USB HID output** — boot keyboard, mouse, and consumer control. Optional read-only MSC volume.
 - **File transfer** — send files from ToothBrush over the encrypted BLE link; they land in `UPLOADS/` on the device's read-only FAT volume, visible to the target as a normal USB drive.
-- **ToothBrush desktop client** — Tauri 2 shell in Rust (BLE via btleplug), OS keyring storage, optional global input capture (X11), in-app firmware update, English and 中文 UI.
+- **ToothBrush desktop client** — Tauri 2 shell in Rust (BLE via btleplug), OS keyring storage, optional global input capture (X11 on Linux, Win32 low-level hooks on Windows), in-app firmware update, English and 中文 UI.
 - **Browser UI** — the same React UI runs in Chromium browsers through Web Bluetooth and installs as a PWA.
 - **Local-first** — no server, account, or cloud. The local DuckyScript library can be encrypted at rest with a password-derived Argon2id key.
 
@@ -68,14 +68,16 @@ The client requires firmware **0.17.0 or newer**. File transfer depends on the r
 
 ### ToothBrush desktop client (recommended)
 
-Requirements: Node 22.18+, a Rust toolchain, Bluetooth, and the Tauri 2 system dependencies for your platform (WebKitGTK and friends on Linux).
+Requirements: Node 22.18+, a Rust toolchain, Bluetooth, and the Tauri 2 system dependencies for your platform (WebKitGTK on Linux, MSVC build tools on Windows).
 
 ```bash
 npm install
 npm --prefix web ci
 npm run dev          # development window
-npm run build        # Linux deb/rpm packages
+npm run build        # Linux deb/rpm packages or Windows NSIS installer
 ```
+
+The `npm run build` installers do not include global input capture. Build with `npm run build:full` to enable it.
 
 The build fetches the `ToothBridgeFirmware_*.bin` assets of the newest firmware release (tags `fw-v*`) so the in-app updater can flash firmware over Web Serial. Release images must pass signature verification: the manifest has to be signed by the key pinned in `web/src/services/firmware/firmwarePublicKey.json`, and the updater lists release images only. Firmware you build yourself has a second entry in the same dialog: pick the merged `.bin` under "Local firmware file". A local file has no signature, so this entry only checks the image header, the partition table, the flash size the image declares, and the file size. Anything that does not match is rejected. You can also flash with `idf.py flash` or esptool; the device does not verify signatures. See [docs/WEBAPP.md](docs/WEBAPP.md).
 

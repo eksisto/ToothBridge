@@ -64,8 +64,8 @@ ESP32-S3 固件（接收端）：解密，按包类型分发
 |---|---|
 | `npm install` | 安装 Tauri CLI（根目录 `devDependencies`，首次需要） |
 | `npm run dev` | `tauri dev`：构建 UI（vite 1420）并打开桌面窗口 |
-| `npm run build` | `tauri build`：产出 deb / rpm（`src-tauri/target/release/bundle/`） |
-| `npm run build:full` | 同上，带 `global-input` feature（X11 全局键鼠捕获；其他会话回退 rdev，需 libevdev） |
+| `npm run build` | `tauri build`：Linux 产出 deb / rpm，Windows 产出 NSIS 安装包（`src-tauri/target/release/bundle/`） |
+| `npm run build:full` | 同上，带 `global-input` feature（Linux X11 / Windows 低级钩子全局键鼠捕获；Linux 无 X11 时回退 rdev，需 libevdev） |
 
 首次使用先在 `web/` 里 `npm ci` 安装 UI 依赖；Rust 工具链与 Tauri 系统依赖（Linux 需要 WebKitGTK 等）按 Tauri 2 官方文档安装。固件拉取失败时：本地已有 `public/firmware/manifest.json` 则保留并继续构建，否则失败。机制见 [docs/WEBAPP.md](docs/WEBAPP.md)。
 
@@ -129,5 +129,5 @@ python3 tools/ble_probe.py
 ## CI
 
 - `firmware-release.yml`：`fw-v*` tag 推送时构建五个固件变体，把每个变体的三部分合并成一个镜像，检查布局，用 ML-DSA-65 对 `manifest.json` 签名，然后发布 Release。`web/scripts/fetch-firmware.mjs` 从最新的 `fw-v*` Release 拉取并验证签名。
-- `desktop-release.yml`：`app-v*` tag 推送时构建 ToothBrush（deb / rpm）并发布 Release。
-- `ci.yml`：密码策略检查、握手与 PQC 主机测试、Python 探针自检、网页类型检查与单测、发布清单签名往返与篡改检测（`tools/test_firmware_manifest.sh`）。
+- `desktop-release.yml`：`app-v*` tag 推送时分别构建 ToothBrush 的 Linux 包（deb / rpm）和 Windows 包（NSIS `.exe`），再由 release job 统一发布到 Release。
+- `ci.yml`：密码策略检查、握手与 PQC 主机测试、Python 探针自检、网页类型检查与单测、Rust 桌面壳在 Linux 和 Windows 上的检查与单测、发布清单签名往返与篡改检测（`tools/test_firmware_manifest.sh`）。

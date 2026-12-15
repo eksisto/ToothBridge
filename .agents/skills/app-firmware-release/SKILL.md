@@ -108,7 +108,7 @@ gh release view "app-v$APP_VERSION" --repo "$REPO"
 
 判据：
 
-- 有 `.deb` 和 `.rpm`。
+- 有 `.deb`、`.rpm` 和 Windows 的 NSIS `.exe`。
 - 构建日志有 `[fetch-firmware] <fw tag>: manifest signature verified`。
 - 安装包版本等于 tag 号。
 
@@ -157,5 +157,5 @@ gh run list --workflow=firmware-release.yml --repo "$REPO" --limit 1
 - [ ] 发布说明是英文，每条能指到 commit，且没把资产里没有的功能写成可直接刷？
 - [ ] 目标 commit 的 CI 绿，已推到 origin，且两个 tag 都打在这个 commit 上？
 - [ ] 固件 Release 先发，`tools/sign_firmware.py verify` PASS，之后才打 App tag？
-- [ ] App Release 有 deb/rpm，构建日志里有 `manifest signature verified`？
+- [ ] App Release 有 deb/rpm 和 Windows 的 NSIS `.exe`，构建日志里有 `manifest signature verified`？
 - [ ] 敏感材料没有进入仓库、日志或 Release 说明？

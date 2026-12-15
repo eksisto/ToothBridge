@@ -32,7 +32,7 @@ ToothBridge 让一台可信设备扮演无线键盘、鼠标和文件源，向�
 - **硬件密钥存储**：ATECC608B 构建把长期私钥保存在安全元件内；软件构建走 mbedTLS PSA 和 NVS。
 - **USB HID 输出**：BOOT 键盘、鼠标、消费控制；可选只读 MSC 卷。
 - **文件传输**：从 ToothBrush 经加密 BLE 链路发送文件，落到设备只读 FAT 卷的 `UPLOADS/`，目标机看到的就是普通 U 盘。
-- **ToothBrush 桌面客户端**：Tauri 2 + Rust（btleplug 访问 BLE），操作系统钥匙串存储，可选全局输入捕获（X11），应用内固件更新，中英双语界面。
+- **ToothBrush 桌面客户端**：Tauri 2 + Rust（btleplug 访问 BLE），操作系统钥匙串存储，可选全局输入捕获（Linux X11 / Windows 低级钩子），应用内固件更新，中英双语界面。
 - **浏览器 UI**：同一套 React UI 可在 Chromium 浏览器里通过 Web Bluetooth 运行，并支持 PWA 安装。
 - **完全本地**：无服务器、无账号、无云同步。本地 DuckyScript 脚本库可选择用密码派生的 Argon2id 密钥加密。
 
@@ -68,14 +68,16 @@ ToothBrush 桌面客户端 / 浏览器 UI
 
 ### ToothBrush 桌面客户端（推荐）
 
-需要 Node 22.18+、Rust 工具链、蓝牙，以及对应平台的 Tauri 2 系统依赖（Linux 上主要是 WebKitGTK 等）。
+需要 Node 22.18+、Rust 工具链、蓝牙，以及对应平台的 Tauri 2 系统依赖（Linux 上主要是 WebKitGTK 等，Windows 上需要 MSVC 生成工具）。
 
 ```bash
 npm install
 npm --prefix web ci
 npm run dev          # 开发窗口
-npm run build        # Linux deb/rpm 安装包
+npm run build        # Linux deb/rpm 安装包或 Windows NSIS 安装包
 ```
+
+`npm run build` 的安装包不含全局输入捕获。需要该功能时用 `npm run build:full` 构建。
 
 构建时会从最新的固件 Release（tag 为 `fw-v*`）拉取 `ToothBridgeFirmware_*.bin`，供应用内通过 Web Serial 烧录。Release 里的镜像必须通过签名验证：清单必须由 `web/src/services/firmware/firmwarePublicKey.json` 里固定的公钥签过，更新界面也只列出 Release 里的镜像。自己编译的固件在同一个对话框里另有入口：选「本地固件文件」中的合并 `.bin`。本地文件没有签名可验，这个入口只检查镜像头、分区表、镜像声明的 flash 容量和文件大小，不匹配的文件会被拒绝。也可以用 `idf.py flash` 或 esptool 刷；固件本身不验证签名。详见 [docs/WEBAPP.md](docs/WEBAPP.md)。
 

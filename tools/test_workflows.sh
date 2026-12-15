@@ -2,10 +2,11 @@
 # Structural checks on the release workflows (B06-R2 / B12-O3, PH-15).
 #
 # These are the constraints that cannot be verified by running the workflow:
-# every action must be pinned to a commit, the signing job must not inherit a
-# writable token, and the dependencies of the job that holds
-# FIRMWARE_SIGNING_KEY must be hash-pinned. All three are cheap and invisible in
-# a diff once they regress, so they get a check instead of a comment.
+# every action must be pinned to a commit, every release workflow must deny
+# write by default and grant it only to the release job, the signing job must
+# not inherit a writable token, and the dependencies of the job that holds
+# FIRMWARE_SIGNING_KEY must be hash-pinned. All of them are cheap and invisible
+# in a diff once they regress, so they get a check instead of a comment.
 #
 #     tools/test_workflows.sh
 
@@ -27,8 +28,9 @@ uncommented=$(grep -rh "uses:" "$WF"/*.yml | grep -c "@[0-9a-f]\{40\} # " || tru
 [[ "$uses_total" -eq "$uncommented" ]] \
   || fail "every SHA pin needs a trailing '# vX.Y.Z' so the next bump is reviewable"
 
-# 2. The firmware workflow denies by default and grants write to release only.
-python3 - "$WF/firmware-release.yml" <<'PY' || fail "firmware-release.yml permissions"
+# 2. Both release workflows deny by default and grant write to release only.
+for wf in firmware-release.yml desktop-release.yml; do
+  python3 - "$WF/$wf" <<'PY' || fail "$wf permissions"
 import sys
 import yaml
 
@@ -43,9 +45,18 @@ for name, job in doc["jobs"].items():
             sys.exit(f'release job must ask for contents: write, got {perms!r}')
     elif perms is not None:
         sys.exit(f"job {name} should inherit the read-only default, not {perms!r}")
+PY
+done
+
+# 3-5. Signing-side checks on firmware-release.yml.
+python3 - "$WF/firmware-release.yml" <<'PY' || fail "firmware-release.yml signing job"
+import sys
+import yaml
+
+doc = yaml.safe_load(open(sys.argv[1]))
+sign = doc["jobs"]["sign"]
 
 # 3. The signing job is behind the protected environment.
-sign = doc["jobs"]["sign"]
 if sign.get("environment") != "firmware-release":
     sys.exit("sign job must run in the firmware-release environment")
 
