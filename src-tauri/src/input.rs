@@ -1,14 +1,19 @@
 //! Global keyboard/mouse capture.
 //!
-//! Two backends, picked at start time:
+//! Backends, picked at start time:
 //!
-//! * X11 (`XGrabKeyboard`/`XGrabPointer`): works for a plain user account
+//! * Linux X11 (`XGrabKeyboard`/`XGrabPointer`): works for a plain user account
 //!   without `/dev/input` access, which is what the evdev path required.
-//! * evdev (`rdev::grab`): the legacy path, still used when there is no usable
-//!   X11 session (Wayland, headless, non-Linux) and the feature is compiled in.
+//! * rdev (`rdev::grab`): Linux evdev outside a usable X11 session (Wayland,
+//!   headless) and the only backend on Windows, where it installs the Win32
+//!   low-level hooks (WH_KEYBOARD_LL / WH_MOUSE_LL). A non-elevated process
+//!   does not receive input aimed at elevated windows or the secure desktop.
 //!
 //! Without the `global-input` feature the commands report capture as
 //! unavailable so the frontend stays on the window-focused DOM capture path.
+//! The capture mode is then `uncompiled`, distinct from `none` (Linux without
+//! a usable display), so the UI can say the build lacks the feature instead of
+//! blaming the session.
 
 // The event payload types live outside the feature gate (input_event.rs) so
 // the contract test runs without pulling in rdev; the grab code imports them.
@@ -23,7 +28,7 @@ mod stub {
 
     #[tauri::command]
     pub async fn input_capture_mode() -> String {
-        "none".into()
+        "uncompiled".into()
     }
 
     #[tauri::command]
@@ -39,6 +44,16 @@ mod stub {
     #[tauri::command]
     pub async fn input_grab_active() -> bool {
         false
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn without_the_feature_reports_uncompiled() {
+            assert_eq!(tauri::async_runtime::block_on(input_capture_mode()), "uncompiled");
+        }
     }
 }
 
@@ -63,7 +78,7 @@ mod grab_impl {
     static GRAB_GENERATION: AtomicU64 = AtomicU64::new(0);
 
     const BACKEND_NONE: u8 = 0;
-    const BACKEND_EVDEV: u8 = 1;
+    const BACKEND_RDEV: u8 = 1;
     const BACKEND_X11: u8 = 2;
     static BACKEND: AtomicU8 = AtomicU8::new(BACKEND_NONE);
 
@@ -80,15 +95,32 @@ mod grab_impl {
 
     #[tauri::command]
     pub async fn input_capture_mode() -> String {
-        // "x11" (full grab) | "wayland" (grab unavailable) | "none".
-        let wayland = std::env::var("WAYLAND_DISPLAY").is_ok();
-        let x11 = std::env::var("DISPLAY").is_ok();
-        if !wayland && x11 {
-            "x11".into()
-        } else if wayland {
-            "wayland".into()
-        } else {
-            "none".into()
+        capture_mode().into()
+    }
+
+    /// "x11" (Linux X11 full grab) | "windows" (Win32 low-level hooks) |
+    /// "wayland" (Linux, grab unavailable) | "none". The stub module above
+    /// reports "uncompiled" when this module is not built.
+    fn capture_mode() -> &'static str {
+        #[cfg(target_os = "windows")]
+        {
+            "windows"
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+            let x11 = std::env::var_os("DISPLAY").is_some();
+            if !wayland && x11 {
+                "x11"
+            } else if wayland {
+                "wayland"
+            } else {
+                "none"
+            }
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        {
+            "none"
         }
     }
 
@@ -107,8 +139,8 @@ mod grab_impl {
         #[cfg(not(target_os = "linux"))]
         let x11_session = false;
 
-        if GRAB_RUNNING.load(Ordering::SeqCst) && BACKEND.load(Ordering::SeqCst) == BACKEND_EVDEV {
-            // The evdev loop keeps running (and stays transparent) after a
+        if GRAB_RUNNING.load(Ordering::SeqCst) && BACKEND.load(Ordering::SeqCst) == BACKEND_RDEV {
+            // The rdev loop keeps running (and stays transparent) after a
             // stop; reactivating it does not need a new grab.
             GRAB_GENERATION.fetch_add(1, Ordering::SeqCst);
             GRAB_ACTIVE.store(true, Ordering::SeqCst);
@@ -124,7 +156,7 @@ mod grab_impl {
             }
         }
 
-        start_evdev(app)
+        start_rdev(app)
     }
 
     #[tauri::command]
@@ -190,7 +222,7 @@ mod grab_impl {
     }
 
     struct CaptureState {
-        // Only the evdev loop uses the generation: the X11 loop owns its
+        // Only the rdev loop uses the generation: the X11 loop owns its
         // display for exactly one capture session.
         generation: u64,
         last_pos: Option<(f64, f64)>,
@@ -351,15 +383,15 @@ mod grab_impl {
     }
 
     // ---------------------------------------------------------------------
-    // evdev backend (rdev)
+    // rdev backend (Linux evdev / Windows low-level hooks)
     // ---------------------------------------------------------------------
 
-    fn start_evdev(app: AppHandle) -> Result<String, String> {
+    fn start_rdev(app: AppHandle) -> Result<String, String> {
         let (result_tx, result_rx) = std::sync::mpsc::channel();
         GRAB_RUNNING.store(true, Ordering::SeqCst);
         GRAB_ACTIVE.store(true, Ordering::SeqCst);
         GRAB_GENERATION.fetch_add(1, Ordering::SeqCst);
-        BACKEND.store(BACKEND_EVDEV, Ordering::SeqCst);
+        BACKEND.store(BACKEND_RDEV, Ordering::SeqCst);
 
         thread::spawn(move || {
             // rdev's grab takes an Fn callback, so the mutable state lives
@@ -407,8 +439,8 @@ mod grab_impl {
 
             // grab() only returns when the loop stops. Reaching this point
             // before the startup probe times out means it failed to start
-            // (no permission, Wayland, no X11); report that instead of
-            // claiming the capture is active.
+            // (no permission, Wayland, no X11, hook installation refused on
+            // Windows); report that instead of claiming the capture is active.
             GRAB_ACTIVE.store(false, Ordering::SeqCst);
             GRAB_RUNNING.store(false, Ordering::SeqCst);
             BACKEND.store(BACKEND_NONE, Ordering::SeqCst);
@@ -791,7 +823,7 @@ mod grab_impl {
     }
 
     #[cfg(test)]
-    mod evdev_tests {
+    mod rdev_tests {
         use super::*;
         use std::time::SystemTime;
 
@@ -817,6 +849,12 @@ mod grab_impl {
             assert_eq!(protocol_button(Button::Left), 1);
             assert_eq!(protocol_button(Button::Right), 2);
             assert_eq!(protocol_button(Button::Middle), 3);
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn windows_reports_the_low_level_hook_capture_mode() {
+            assert_eq!(capture_mode(), "windows");
         }
     }
 

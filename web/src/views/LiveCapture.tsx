@@ -12,7 +12,7 @@ import { useInputController } from "../services/inputHandlers/liveCaptureHooks";
 
 import { mouseHandler } from "../services/inputHandlers/mouseHandler";
 import { keyboardHandler } from "../services/inputHandlers/keyboardHandler";
-import { useGlobalCapture } from "../services/inputHandlers/globalCapture";
+import { captureModeLabelKey, captureModeSupported, useGlobalCapture } from "../services/inputHandlers/globalCapture";
 
 interface Point {
     x: number;
@@ -290,8 +290,9 @@ export default function LiveCapture() {
 
     // Desktop-only global capture (phase 3). While the grab is active the OS
     // never delivers input to this window, so the DOM capture path below is
-    // naturally muted. Under Wayland the grab is unavailable and the bar
-    // reports window-focused capture as the fallback mode.
+    // naturally muted. Under Wayland (and without the global-input feature)
+    // the grab is unavailable and the bar reports window-focused capture as
+    // the fallback mode.
     const globalCapture = useGlobalCapture(sendEncrypted, status === ConnectionStatus.ready);
 
     // Ending a global capture leaves focus on the toggle button (or on the
@@ -316,7 +317,7 @@ export default function LiveCapture() {
                     </span>
                     <button
                         onClick={() => (globalCapture.active ? globalCapture.stop() : globalCapture.start())}
-                        disabled={globalCapture.mode !== "x11" || status !== ConnectionStatus.ready}
+                        disabled={!captureModeSupported(globalCapture.mode) || status !== ConnectionStatus.ready}
                         className={`px-2.5 py-1 rounded-md border text-xs font-medium cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                             globalCapture.active
                                 ? "border-primary/60 text-primary bg-primary/10"
@@ -326,11 +327,7 @@ export default function LiveCapture() {
                         {globalCapture.active ? t('liveCapture.stopGlobalCapture') : t('liveCapture.startGlobalCapture')}
                     </button>
                     <span className="text-dust">
-                        {globalCapture.mode === "x11"
-                            ? globalCapture.active
-                                ? t('liveCapture.globalActive')
-                                : t('liveCapture.globalInactive')
-                            : t('liveCapture.globalUnsupported')}
+                        {t(captureModeLabelKey(globalCapture.mode, globalCapture.active))}
                     </span>
                     {globalCapture.error && <span className="text-secondary">{globalCapture.error}</span>}
                 </div>

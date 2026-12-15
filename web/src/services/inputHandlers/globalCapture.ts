@@ -6,9 +6,11 @@
 // swallows events at OS level, the WebView never sees them, so no double
 // sends are possible while global capture is on.
 //
-// Capture modes reported by the backend: "x11" = full grab,
-// "wayland"/"none" = unavailable; the UI then stays on window-focused DOM
-// capture and labels the mode.
+// Capture modes reported by the backend: "x11" (Linux X11 grab) and
+// "windows" (Win32 low-level hooks) = full grab; "wayland"/"none" =
+// unavailable; "uncompiled" = built without the global-input feature. In the
+// unavailable modes the UI stays on window-focused DOM capture and labels the
+// mode.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -81,7 +83,22 @@ export function dispatchInputEvent(e: InputEventPayload, send: SendEncrypted): v
     }
 }
 
-export type CaptureMode = "x11" | "wayland" | "none";
+export type CaptureMode = "x11" | "windows" | "wayland" | "none" | "uncompiled";
+
+/** Modes in which the backend can grab keyboard and mouse system-wide. */
+export function captureModeSupported(mode: CaptureMode | null): boolean {
+    return mode === "x11" || mode === "windows";
+}
+
+/** i18n key for the capture-mode label in the Live Capture bar. */
+export function captureModeLabelKey(mode: CaptureMode | null, active: boolean): string {
+    if (captureModeSupported(mode)) {
+        return active ? "liveCapture.globalActive" : "liveCapture.globalInactive";
+    }
+    if (mode === "wayland") return "liveCapture.globalUnsupportedWayland";
+    if (mode === "uncompiled") return "liveCapture.globalUnsupportedNotCompiled";
+    return "liveCapture.globalUnsupported";
+}
 
 export interface GlobalCaptureController {
     /** null while probing, then the backend's capture capability */
@@ -175,7 +192,7 @@ export function useGlobalCapture(sendEncrypted: SendEncrypted, enabled = true): 
     const start = useCallback(() => {
         setError(null);
         if (!isTauriHost()) return;
-        if (mode !== null && mode !== "x11") {
+        if (mode !== null && !captureModeSupported(mode)) {
             // The button is disabled in this state too; this guards other
             // callers (and makes the failure visible instead of claiming
             // that capture is running).

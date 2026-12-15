@@ -27,9 +27,11 @@ futures = "0.3"
 thiserror = "2"
 open = "5"
 rdev = { version = "0.5", features = ["unstable_grab"], optional = true }
-# "sync-secret-service" is required: without any backend feature keyring
-# silently uses its in-memory mock store (set succeeds, get returns NoEntry)
-keyring = { version = "3", features = ["sync-secret-service"] }
+# A store feature per platform is required: without one keyring silently
+# uses its in-memory mock store (set succeeds, get returns NoEntry after a
+# restart). sync-secret-service is the Linux DBus backend (GNOME Keyring /
+# KWallet), windows-native is the Windows Credential Manager.
+keyring = { version = "3", features = ["sync-secret-service", "windows-native"] }
 
 # X11 grab backend: no /dev/input permission needed. dlopen'd at runtime.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -37,9 +39,12 @@ x11-dl = { version = "2.21", optional = true }
 libc = { version = "0.2", optional = true }
 
 [features]
-# Global keyboard/mouse capture (phase 3). The evdev fallback needs
-# libevdev-dev (Linux); the X11 backend needs nothing beyond libX11 at runtime.
-# Build with: cargo build --features global-input / npm run build -- --features global-input
+# Global keyboard/mouse capture (phase 3). On Linux the X11 backend needs
+# nothing beyond libX11 at runtime; the evdev fallback through rdev needs
+# libevdev-dev. On Windows rdev uses Win32 low-level hooks (WH_KEYBOARD_LL /
+# WH_MOUSE_LL), so only dep:rdev applies there. x11-dl and libc are declared
+# in the Linux-only target table above.
+# Build with: cargo build --features global-input / npm run build:full
 default = []
 global-input = ["dep:rdev", "dep:x11-dl", "dep:libc"]
 
