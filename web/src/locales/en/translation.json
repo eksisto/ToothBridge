@@ -42,7 +42,7 @@
         },
         "copyDiagnostics": {
             "action": "Copy diagnostics",
-            "tooltip": "Copy the last 200 WebView log lines. The Rust and UART halves stay in .debug/latest.log.",
+            "tooltip": "Copy WebView logs",
             "copied": "Copied {{lines}} lines",
             "empty": "No diagnostics yet",
             "clipboard": "Clipboard unavailable"

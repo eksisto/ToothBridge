@@ -42,7 +42,7 @@
         },
         "copyDiagnostics": {
             "action": "复制诊断",
-            "tooltip": "复制最近 200 行 WebView 日志（Rust 与串口日志位于 .debug/latest.log）",
+            "tooltip": "复制 WebView 日志",
             "copied": "已复制 {{lines}} 行",
             "empty": "暂无诊断日志",
             "clipboard": "剪贴板不可用"

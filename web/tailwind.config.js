@@ -13,6 +13,12 @@ export default {
   // Tailwind CSS Config
   theme: {
     extend: {
+      // The desktop navbar fits all its labelled actions from this width up;
+      // narrower desktop widths (xl and above) show the secondary actions as
+      // icons so the in-flow row still fits between logo and link button.
+      screens: {
+        '3xl': '1800px',
+      },
       fontFamily: {
         sans: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
         header: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],

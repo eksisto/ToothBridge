@@ -548,31 +548,36 @@ function NavItem({ active, disabled, onClick, Icon, label }: NavItemProps) {
         <button
             disabled={disabled}
             onClick={onClick}
-            className={`relative flex items-center gap-2 px-3 self-stretch text-sm font-medium border-b-2 -mb-px transition-colors
+            className={`relative flex items-center gap-2 px-3 min-w-0 self-stretch text-sm font-medium border-b-2 -mb-px transition-colors
                 ${active
                     ? "border-primary text-text"
                     : "border-transparent text-dust hover:text-text"}
                 ${disabled ? "cursor-not-allowed text-graphite hover:text-graphite" : "cursor-pointer"}`}
         >
-            <Icon className="h-[18px] w-[18px]" />
-            <span className="font-header">{label}</span>
+            <Icon className="h-[18px] w-[18px] shrink-0" />
+            <span className="font-header truncate">{label}</span>
         </button>
     );
 }
 
-// Secondary actions (overlays, pairing): quiet ghost buttons, no underline
+// Secondary action labels collapse to icons below 3xl so the row fits beside
+// the link button; the button title still names the action, and sr-only keeps
+// the label for readers.
+const COLLAPSED_LABEL = "sr-only 3xl:not-sr-only";
+
+// Secondary actions (overlays, pairing): quiet ghost buttons, no underline.
 function ActionItem({ active, disabled, onClick, Icon, label, title }: NavItemProps & { title?: string }) {
     return (
         <button
             disabled={disabled}
             onClick={onClick}
-            title={title}
+            title={title ?? label}
             className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors
                 ${active ? "text-text bg-ash/60" : "text-dust hover:text-text hover:bg-ash/60"}
                 ${disabled ? "cursor-not-allowed text-graphite hover:bg-transparent" : "cursor-pointer"}`}
         >
-            <Icon className="h-[18px] w-[18px]" />
-            <span className="font-header">{label}</span>
+            <Icon className="h-[18px] w-[18px] shrink-0" />
+            <span className={`font-header ${COLLAPSED_LABEL}`}>{label}</span>
         </button>
     );
 }
@@ -666,20 +671,22 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
         <>
         <div id="navbar" className="w-full bg-ink text-text border-b border-ash">
             <ConnectionBanner onChangeOverlay={onChangeOverlay} onReconnect={requestConnect} />
-            <div className="relative flex justify-between h-14 items-stretch px-5">
+            <div className="relative flex justify-between gap-4 h-14 items-stretch px-5">
                 {/* Left: Logo */}
-                <div className="flex items-center gap-2.5 cursor-pointer select-none" onClick={() => setIsOpen(false)}>
+                <div className="flex items-center gap-2.5 shrink-0 cursor-pointer select-none" onClick={() => setIsOpen(false)}>
                     <span role="img" aria-label="ToothBrush" className="brand-mark h-8 w-8 text-text" />
                     <span className="hidden md:block font-display font-semibold text-[17px] tracking-[0.02em] text-text">
                         ToothBrush
                     </span>
                 </div>
 
-                {/* Center: Desktop menu. inset-y-0 keeps it aligned with the row's vertical
-                    center (an absolutely positioned box otherwise sits at its static top
-                    position under items-stretch); the view tabs inside stretch to the full
-                    height so their underline meets the navbar's bottom border. */}
-                <div className="hidden xl:flex absolute left-1/2 inset-y-0 -translate-x-1/2 items-center gap-1">
+                {/* Center: Desktop menu. In flow between logo and right cluster,
+                    not absolutely centred: an absolute box kept its content width
+                    and overlapped the right cluster once the row got narrow (the
+                    diagnostics button landed on the theme switch). flex-1 lets it
+                    take the space that is actually left. The view tabs stretch to
+                    the row height so their underline meets the navbar's bottom border. */}
+                <div className="hidden xl:flex flex-1 min-w-0 justify-center items-center gap-1">
                     <NavItem
                         active={activeView === "live"}
                         disabled={false}
@@ -735,6 +742,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                     {isTauriHost() && (
                         <CopyDiagnosticsItem
                             itemClassName="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors text-dust hover:text-text hover:bg-ash/60 cursor-pointer"
+                            labelClassName={COLLAPSED_LABEL}
                         />
                     )}
 
@@ -773,7 +781,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                 </div>
 
                 {/* Right: Desktop ConnectionButton, theme and language switchers, and Mobile Hamburger */}
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 shrink-0">
                     <ThemeSwitcher />
                     <LanguageSwitcher />
 
