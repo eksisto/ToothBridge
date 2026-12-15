@@ -2,6 +2,40 @@
 import { mtConfig } from "@material-tailwind/react";
 import { appColors } from "./src/styles/colors.ts";
 
+// CJK sans fallbacks. The shipped webfonts are Latin subsets, so Chinese glyphs
+// always resolve here. Keep this ahead of the generic family keyword: on
+// Windows WebView2 maps generic `monospace` to SimSun (serif) for zh-CN, which
+// turns monospace Chinese into a serif face. Listed OS-default first.
+const cjkSans = [
+  '"Microsoft YaHei"', // Windows
+  '"PingFang SC"', // macOS
+  '"Hiragino Sans GB"', // older macOS
+  '"Noto Sans CJK SC"', // Linux (Noto CJK package)
+  '"Noto Sans SC"', // Linux / Android
+  '"Source Han Sans SC"', // Linux (Source Han OTF)
+  '"WenQuanYi Micro Hei"', // Linux fallback
+  '"WenQuanYi Zen Hei"',
+];
+
+const monoStack = [
+  '"JetBrains Mono"',
+  'ui-monospace',
+  'SFMono-Regular',
+  'Menlo',
+  'Consolas',
+  ...cjkSans,
+  'monospace',
+];
+
+const displayStack = [
+  '"Chakra Petch"',
+  '"JetBrains Mono"',
+  ...cjkSans,
+  'ui-sans-serif',
+  'system-ui',
+  'sans-serif',
+];
+
 /** @type {import('tailwindcss').Config} */
 export default {
   content: [
@@ -20,13 +54,13 @@ export default {
         '3xl': '1800px',
       },
       fontFamily: {
-        sans: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
-        header: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
-        body: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
+        sans: monoStack,
+        header: monoStack,
+        body: monoStack,
         // Latin display face for the wordmark, page titles and readouts. CJK
         // glyphs fall through to the system face, which keeps Chinese titles
         // readable instead of shipping a multi-megabyte CJK webfont.
-        display: ['"Chakra Petch"', '"JetBrains Mono"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+        display: displayStack,
       },
       colors: {
         ...appColors,
