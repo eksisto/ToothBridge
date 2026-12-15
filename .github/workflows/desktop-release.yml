@@ -191,4 +191,9 @@ jobs:
               ignored. A too-small MTU is now an error the UI can name, and a
               dropped link no longer leaks listeners or notifications into the
               next session.
+            - Windows desktop support: the NSIS installer and the Windows
+              Credential Manager keyring.
+            - CJK text uses the system sans fallbacks, and the navbar no
+              longer overlaps in narrow desktop windows.
+            - The BLE scan adapter stays available for the next connect.
             - The new ToothBrush mark replaces the ToothPaste logo.
