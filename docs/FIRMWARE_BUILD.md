@@ -271,21 +271,21 @@ python -m esptool --chip esp32s3 merge_bin \
 
 ```bash
 python3 tools/check_firmware_layout.py --assets <目录>
-python3 tools/sign_firmware.py sign \
+.venv/bin/python tools/sign_firmware.py sign \
   --tag <tag> \
   --private-key <签名私钥文件> \
   --out-dir <目录> <目录>/ToothBridgeFirmware_*.bin
-python3 tools/sign_firmware.py verify <目录>
+.venv/bin/python tools/sign_firmware.py verify <目录>
 ```
 
 两个子命令默认使用 `web/src/services/firmware/firmwarePublicKey.json` 里的公钥。漏掉这个参数不会跳过验证，仍然按仓库里的公钥验。要检查别处的产物时，显式传 `--public-key`。
 
 布局检查核对三件事：0x0 处必须是 ESP 镜像头；0x8000 处必须是分区表，否则说明这是没合并的应用镜像；文件大小必须装得进目标 flash。MSC 变体还会核对其分区表不重叠、不越界。
 
-签名需要 `cryptography >= 50`（ML-DSA-65）。首次使用先生成密钥对：
+签名需要 `cryptography >= 50`（ML-DSA-65）。发行版自带的 `python3` 通常低于这个版本，导入 `mldsa` 时会报 `ImportError`。先建 venv：`python3 -m venv .venv && .venv/bin/pip install -r tools/firmware-signing-requirements.txt`，上面的签名与校验命令都用 `.venv/bin/python`。首次使用先生成密钥对：
 
 ```bash
-python3 tools/firmware_signing_key.py init \
+.venv/bin/python tools/firmware_signing_key.py init \
   --private-key <仓库外的私钥文件> \
   --public-key web/src/services/firmware/firmwarePublicKey.json
 ```

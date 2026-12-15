@@ -89,7 +89,7 @@ VERSION=1.1.0
 gh release view "fw-v$VERSION" --repo "$REPO"
 gh release download "fw-v$VERSION" --repo "$REPO" \
   --pattern '*.bin' --pattern 'manifest.json*' --dir /tmp/fw-release
-python3 tools/sign_firmware.py verify /tmp/fw-release
+.venv/bin/python tools/sign_firmware.py verify /tmp/fw-release
 ```
 
 判据：

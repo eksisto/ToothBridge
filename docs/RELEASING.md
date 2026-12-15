@@ -17,6 +17,7 @@
 
 - tag 指向的 commit 就是要发布的 commit。工作流 checkout 这个 commit 的内容，与分支头无关。先推 commit 再推 tag，不容易搞错。
 - Actions 已启用。
+- 本地校验固件产物要用 `tools/sign_firmware.py`，它需要 `cryptography >= 50`（ML-DSA-65）。发行版自带的 `python3` 通常低于这个版本，导入 `mldsa` 时会报 `ImportError`。先建 venv：`python3 -m venv .venv && .venv/bin/pip install -r tools/firmware-signing-requirements.txt`，下文命令里的 `.venv/bin/python` 都指这个环境。
 
 ### 固件要的
 
@@ -73,7 +74,7 @@ python3 tools/firmware_signing_key.py show \
 
    ```bash
    gh release download fw-v3.2.0 --pattern '*.bin' --pattern 'manifest.json*' --dir /tmp/fw-release   # 下载目录自己换
-   python3 tools/sign_firmware.py verify /tmp/fw-release
+   .venv/bin/python tools/sign_firmware.py verify /tmp/fw-release
    ```
 
    输出里每个 bin 一行 `PASS`，最后一行是清单的 tag 和板型数量。签名或哈希对不上时退出码非 0。

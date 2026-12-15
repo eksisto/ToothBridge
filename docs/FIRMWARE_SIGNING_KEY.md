@@ -190,7 +190,7 @@ git push origin app-v<版本> # 再出桌面包
 旧私钥更稳妥的用途是离线复查历史版本：
 
 ```bash
-python3 tools/sign_firmware.py verify \
+.venv/bin/python tools/sign_firmware.py verify \
   --public-key "<旧公钥文件>" \
   --expected-fingerprint <旧指纹> \
   "<下载目录>"
