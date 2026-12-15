@@ -19,6 +19,12 @@
 > **ToothBridge is derived from [ToothPaste](https://github.com/Brisk4t/ToothPaste).**
 > ToothPaste was created by [Brisk4t](https://github.com/Brisk4t). Its ESP32-S3 firmware, BLE protocol, and original web app are the foundation of this project. ToothBridge is a separate, heavily modified fork — it is **not** the upstream project.
 
+<div align="center">
+  <img alt="ToothBridge hardware — AI-generated product render" src="docs/brand/toothbridge-render-ai.jpg" width="720">
+  <br>
+  <sub>AI-generated product render. Concept artwork, not a photo of the physical device.</sub>
+</div>
+
 ## What is ToothBridge?
 
 ToothBridge lets a trusted device act as a wireless keyboard, mouse, and file source for a host that accepts USB input. A small ESP32-S3 sits in between: it receives AES-256-GCM encrypted Protobuf packets over BLE, decrypts them, and emits ordinary USB HID reports. The target sees a plain keyboard and mouse — and, on storage builds, a read-only flash drive. Nothing is installed on the target.

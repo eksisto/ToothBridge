@@ -19,6 +19,12 @@
 > **ToothBridge 衍生自 [ToothPaste](https://github.com/Brisk4t/ToothPaste)。**
 > ToothPaste 由 [Brisk4t](https://github.com/Brisk4t) 创建；本项目的 ESP32-S3 固件、BLE 协议和原始网页应用都源自该项目。ToothBridge 是独立的大幅修改分支，**不是**上游项目本身。
 
+<div align="center">
+  <img alt="ToothBridge 硬件：AI 生成的产品渲染图" src="docs/brand/toothbridge-render-ai.jpg" width="720">
+  <br>
+  <sub>AI 生成的产品渲染图，仅作概念展示，不是实物照片。</sub>
+</div>
+
 ## ToothBridge 是什么
 
 ToothBridge 让一台可信设备扮演无线键盘、鼠标和文件源，向只接受 USB 输入的目标主机发送内容。中间是一块 ESP32-S3：它通过 BLE 接收 AES-256-GCM 加密的 Protobuf 包，解密后转成普通 USB HID 报文。目标机看到的只是一个键盘和鼠标，带存储的固件还会多出一个只读 U 盘。目标端不需要安装任何软件。
