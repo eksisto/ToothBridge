@@ -135,13 +135,15 @@ jobs:
       # that asset. The skill checklist checked this by hand; check it here.
       - name: Check every installer type is present
         run: |
+          # download-artifact keeps the directory layout from upload-artifact:
+          # Linux bundles arrive under deb/ and rpm/, Windows under the root.
           for ext in deb rpm exe; do
-            if ! compgen -G "release-artifacts/*.$ext" > /dev/null; then
+            if [ -z "$(find release-artifacts -type f -name "*.$ext" -print -quit)" ]; then
               echo "missing *.$ext in release-artifacts" >&2
               exit 1
             fi
           done
-          ls -l release-artifacts
+          find release-artifacts -type f -ls
 
       - name: Create release with installers
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
