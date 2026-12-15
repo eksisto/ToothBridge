@@ -183,7 +183,7 @@ fn requests_current_session(current: Option<u64>, expected: u64) -> bool {
 /// advertise this app's service are touched: disconnecting a user's headset
 /// over a stale-handle guess would be worse than the bug.
 pub async fn cleanup_stale_sessions() {
-    let Ok(adapter) = adapter().await else { return };
+    let Ok(adapter) = fresh_adapter().await else { return };
     let Ok(peripherals) = adapter.peripherals().await else { return };
 
     // "Still cannot connect" reports are only actionable if the sweep says
@@ -236,16 +236,40 @@ pub async fn cleanup_stale_sessions() {
 
 fn peripheral_id_string(p: &Peripheral) -> String {
     // PeripheralId is opaque, not a MAC: on Linux btleplug serializes the BlueZ
-    // object path (`{"object_path":"/org/bluez/hci0/dev_..."}`), on Windows a
-    // u64. The frontend only passes it back to name a device, and both sides
-    // must print the same value so a failed connect can be matched in the log.
-    // The GATT MAC is logged separately as `mac=` after connecting.
+    // object path (`{"object_path":"/org/bluez/hci0/dev_..."}`), on Windows the
+    // BDAddr as colon-separated hex (`AA:BB:CC:DD:EE:FF`). The frontend only
+    // passes it back to name a device, and both sides must print the same value
+    // so a failed connect can be matched in the log. The GATT MAC is logged
+    // separately as `mac=` after connecting.
     serde_json::to_string(&p.id())
         .map(|s| s.trim_matches('"').to_string())
         .unwrap_or_else(|_| format!("{:?}", p.id()))
 }
 
-async fn adapter() -> Result<Adapter, String> {
+// The adapter the last `ble_scan()` used, kept so `ble_connect()` can look the
+// device up in its peripheral map.
+//
+// On WinRT btleplug gives every Manager::adapters() call a brand-new Adapter
+// that owns its own advertisement watcher and its own peripheral map. A
+// scanned device exists only in the map of the adapter that scanned it, so
+// building a second adapter for ble_connect() could never find the id
+// ble_scan() had just returned: Windows reported "device <id> not found; scan
+// again" for a device sitting right there. BlueZ exposes one system-wide
+// device table, which is why Linux worked without this.
+//
+// `ble_scan()` always replaces the cached adapter with a fresh one. WinRT's
+// btleplug adapter keeps a peripheral map that grows with every advertisement
+// and is never cleared by `stop_scan()`, and its `start_scan()` adds another
+// Received handler without removing the old one. Reusing one adapter across
+// scans would return devices from earlier scan windows and leak a handler per
+// scan; a fresh adapter per scan avoids both.
+static ADAPTER: OnceLock<Mutex<Option<Adapter>>> = OnceLock::new();
+
+fn adapter_slot() -> &'static Mutex<Option<Adapter>> {
+    ADAPTER.get_or_init(|| Mutex::new(None))
+}
+
+async fn fresh_adapter() -> Result<Adapter, String> {
     let manager = Manager::new().await.map_err(|e| format!("BLE manager init failed: {e}"))?;
     let adapters = manager
         .adapters()
@@ -257,27 +281,87 @@ async fn adapter() -> Result<Adapter, String> {
         .ok_or_else(|| "no Bluetooth adapter found".to_string())
 }
 
-#[tauri::command]
-pub async fn ble_scan(service_uuid: String, timeout_ms: Option<u64>) -> Result<Vec<DiscoveredDevice>, String> {
-    let service = service_uuid
-        .parse::<Uuid>()
-        .map_err(|_| format!("invalid service UUID: {service_uuid}"))?;
-    let adapter = adapter().await?;
+/// Return the adapter cached by the last scan, or open and cache one when no
+/// scan has run.
+async fn adapter() -> Result<Adapter, String> {
+    let mut slot = adapter_slot().lock().await;
+    if let Some(adapter) = slot.as_ref() {
+        return Ok(adapter.clone());
+    }
+    let adapter = fresh_adapter().await?;
+    *slot = Some(adapter.clone());
+    Ok(adapter)
+}
 
-    adapter
+// GAP Device Name (Generic Access, 0x2A00). The firmware sets this to the same
+// name it advertises (bleSetup re-applies it after NimBLE's GAP init), so it is
+// the reliable source when an advertisement carries no local name.
+const DEVICE_NAME_CHARACTERISTIC_UUID: Uuid = uuid!("00002a00-0000-1000-8000-00805f9b34fb");
+
+/// Trim a GAP Device Name value into the string the UI shows. The value is
+/// NUL-padded on the wire; an all-empty value means "this board has no name".
+fn parse_gap_name(bytes: &[u8]) -> Option<String> {
+    let name = String::from_utf8_lossy(bytes)
+        .trim_matches('\0')
+        .trim()
+        .to_string();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
+}
+
+async fn read_gap_name(
+    session: u64,
+    peripheral: &Peripheral,
+    characteristics: &HashMap<Uuid, Characteristic>,
+) -> Option<String> {
+    let Some(characteristic) = characteristics.get(&DEVICE_NAME_CHARACTERISTIC_UUID) else {
+        log(
+            Some(session),
+            "warn",
+            "GAP device name characteristic not discovered",
+        );
+        return None;
+    };
+    match peripheral.read(characteristic).await {
+        Ok(bytes) => parse_gap_name(&bytes),
+        Err(error) => {
+            log(
+                Some(session),
+                "warn",
+                &format!("reading GAP device name failed: {error}"),
+            );
+            None
+        }
+    }
+}
+
+/// Run one scan on a dedicated adapter. Always stops scanning on the way out,
+/// including when listing peripherals fails.
+async fn run_scan(
+    central: Adapter,
+    service: Uuid,
+    timeout: std::time::Duration,
+) -> Result<Vec<DiscoveredDevice>, String> {
+    central
         .start_scan(ScanFilter { services: vec![service] })
         .await
         .map_err(|e| format!("starting scan failed: {e}"))?;
 
     // Advertisements arrive asynchronously; collect everything seen in the
-    // window so the user can choose when several boards are around
-    tokio::time::sleep(std::time::Duration::from_millis(timeout_ms.unwrap_or(5000))).await;
-
-    let peripherals = adapter
-        .peripherals()
-        .await
-        .map_err(|e| format!("listing peripherals failed: {e}"))?;
-    let _ = adapter.stop_scan().await;
+    // window so the user can choose when several boards are around.
+    let listed = async {
+        tokio::time::sleep(timeout).await;
+        central
+            .peripherals()
+            .await
+            .map_err(|e| format!("listing peripherals failed: {e}"))
+    }
+    .await;
+    let _ = central.stop_scan().await;
+    let peripherals = listed?;
 
     let mut devices = Vec::new();
     for p in peripherals {
@@ -293,6 +377,32 @@ pub async fn ble_scan(service_uuid: String, timeout_ms: Option<u64>) -> Result<V
         });
     }
     logging::info("ble", &format!("scan found {} device(s)", devices.len()));
+    Ok(devices)
+}
+
+#[tauri::command]
+pub async fn ble_scan(service_uuid: String, timeout_ms: Option<u64>) -> Result<Vec<DiscoveredDevice>, String> {
+    let service = service_uuid
+        .parse::<Uuid>()
+        .map_err(|_| format!("invalid service UUID: {service_uuid}"))?;
+
+    // A fresh adapter per scan: see the ADAPTER comment above. Clearing the
+    // slot first keeps a failed scan from leaving the previous scan's map
+    // behind for ble_connect() to search.
+    *adapter_slot().lock().await = None;
+    let central = fresh_adapter().await?;
+
+    // Spawn the wait: if this command future is dropped mid-scan, the task
+    // still sleeps out the window and calls stop_scan().
+    let worker = central.clone();
+    let timeout = std::time::Duration::from_millis(timeout_ms.unwrap_or(5000));
+    let scan = tauri::async_runtime::spawn(async move {
+        run_scan(worker, service, timeout).await
+    });
+    let devices = scan
+        .await
+        .map_err(|e| format!("scan task failed: {e}"))??;
+    *adapter_slot().lock().await = Some(central);
     Ok(devices)
 }
 
@@ -383,7 +493,24 @@ pub async fn ble_connect(app: AppHandle, device_id: String) -> Result<ConnectedD
         .await
         .ok()
         .flatten()
-        .and_then(|p| p.local_name);
+        .and_then(|p| p.local_name)
+        .filter(|name| !name.trim().is_empty());
+    // Windows often has no name here: the board's 128-bit service UUID fills
+    // the 31-byte advertising packet, so the name rides in the scan response,
+    // which the service-filtered WinRT watcher does not always merge in. Read
+    // the GAP name instead of showing "not connected" for a connected board.
+    let (name, name_source) = match name {
+        Some(name) => (Some(name), "advertisement"),
+        None => (read_gap_name(session, &peripheral, &characteristics).await, "gap"),
+    };
+    log(
+        Some(session),
+        "info",
+        &format!(
+            "device name source={name_source} value={}",
+            name.as_deref().unwrap_or("<none>")
+        ),
+    );
 
     // Forward all value notifications to the frontend as one event; the
     // TauriTransport dispatches on the characteristic UUID
@@ -567,7 +694,16 @@ pub async fn ble_disconnect(expected_session_id: u64) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::requests_current_session;
+    use super::{parse_gap_name, requests_current_session};
+
+    #[test]
+    fn a_gap_name_is_trimmed_of_padding_and_blanks() {
+        assert_eq!(parse_gap_name(b"ToothBridge\0\0"), Some("ToothBridge".into()));
+        assert_eq!(parse_gap_name(b"   \0"), None);
+        assert_eq!(parse_gap_name(b""), None);
+        // A renamed board can be non-ASCII; the value is UTF-8 on the wire.
+        assert_eq!(parse_gap_name("牙刷\0".as_bytes()), Some("牙刷".into()));
+    }
 
     #[test]
     fn a_close_only_matches_the_link_it_names() {

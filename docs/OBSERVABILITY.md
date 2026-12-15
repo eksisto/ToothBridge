@@ -39,7 +39,7 @@ Rust 的 `connect device=<id>` 与前端的 `connect started device=<id>` 用同
 
 ### 设备标识与 MAC
 
-`device=<id>` 是 btleplug 的设备标识，不是 MAC。Linux 上它是 BlueZ 的 object path（形如 `{"object_path":"/org/bluez/hci0/dev_..."}`），Windows 上是数字。两端只把它当作关联键，格式不保证稳定，所以按设备过滤时用从日志里复制的完整值：
+`device=<id>` 是 btleplug 的设备标识，不保证等于 GATT 读到的 MAC。Linux 上它是 BlueZ 的 object path（形如 `{"object_path":"/org/bluez/hci0/dev_..."}`），Windows 上是冒号分隔的十六进制地址（形如 `AA:BB:CC:DD:EE:FF`）。两端只把它当作关联键，格式不保证稳定，所以按设备过滤时用从日志里复制的完整值：
 
 ```bash
 # 用从日志复制的完整 device= 值，不要自己拼 MAC
@@ -109,7 +109,7 @@ grep -F 'device={"object_path":"/org/bluez/hci0/dev_' .debug/latest.log
 
 `len`、`index`、`count`、`mtu`、`caps`、`label`、`reason`、`step`、`device`、`active_listeners`、`expected_session`、`actual_session`
 
-`label` 只放配对标签这类公开值，`reason` 会被折叠空白并截断到 120 字符，`device` 是 btleplug 的设备标识（Linux 上是 BlueZ object path，不是 MAC；GATT 读到的地址见上文的 `mac=`）。这些值会出现在一份常常被贴进工单或对话的文件里，贴出去之前自己判断一下。
+`label` 只放配对标签这类公开值，`reason` 会被折叠空白并截断到 120 字符，`device` 是 btleplug 的设备标识（Linux 上是 BlueZ object path，Windows 上是冒号分隔的十六进制地址，不保证等于 GATT 读到的 MAC，GATT 读到的地址见上文的 `mac=`）。这些值会出现在一份常常被贴进工单或对话的文件里，贴出去之前自己判断一下。
 
 ## 复制诊断
 
