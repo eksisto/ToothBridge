@@ -4095,6 +4095,7 @@ name = "toothbrush"
 version = "0.3.0"
 dependencies = [
  "btleplug",
+ "embed-resource",
  "futures",
  "keyring",
  "libc",
