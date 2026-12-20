@@ -40,6 +40,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Open-source board default: 16 MB N16R8 + ATECC608B + microSD.
+          - config: 16MB_ATECC_SD
+            flash_size: 16MB
+            sdkconfig_file: sdkconfig.defaults.16mb_atecc_sd
+            sdkconfig_defaults: sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_atecc_sd
           - config: 8MB_MBEDTLS
             flash_size: 8MB
             sdkconfig_file: sdkconfig.defaults.8mb_mbedtls
@@ -277,11 +282,17 @@ jobs:
               `16mb_mbedtls_sd_flashenc` keep the device master key in eFuse or
               hardware-encrypt the internal volume. They need provisioning before
               first boot.
+            - `16MB_ATECC_SD` is the open-source board image (16 MB flash,
+              ATECC608B, microSD). It wraps the suite-2 ML-DSA-65 identity with
+              a KEK in a locked ATECC data slot; provision the chip with
+              `tools/atecc_provision` before deployment (see
+              `docs/ATECC_TEST.md`).
 
-            The microSD variant is not in this release. Its card-detection pins
-            follow one reference board wiring. Build `16mb_mbedtls_sd`, or its
-            hardened combination, for your own board. Steps are in
-            `docs/FIRMWARE_BUILD.md`.
+            The software-crypto microSD variant `16mb_mbedtls_sd` is not in
+            this release: its card-detection pins follow one reference board
+            wiring. The published microSD image is `16MB_ATECC_SD`. Build
+            `16mb_mbedtls_sd`, or its hardened combination, for your own board.
+            Steps are in `docs/FIRMWARE_BUILD.md`.
 
             Each image is one merged flash image: bootloader at `0x0`, partition
             table at `0x8000`, application at `0x10000`.

@@ -27,6 +27,7 @@ ASSET_RE = re.compile(r"^ToothBridgeFirmware_(?P<flash>\d+MB)_(?P<variant>[A-Z0-
 # IDF default layout from sdkconfig.defaults (no storage partition).
 VARIANT_PARTITIONS = {
     "4MB_MBEDTLS_LED48_MSC": "partitions_4mb_storage.csv",
+    "16MB_ATECC_SD": "partitions_16mb_storage.csv",
 }
 
 FLASH_BYTES = {"2MB": 2 << 20, "4MB": 4 << 20, "8MB": 8 << 20, "16MB": 16 << 20}

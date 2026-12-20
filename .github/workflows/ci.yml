@@ -289,9 +289,10 @@ jobs:
       fail-fast: false
       matrix:
         # One variant per build family. The matrix in firmware-release.yml
-        # builds all five on a tag; compiling the ones that differ in crypto
-        # path, partition layout and storage backend catches a broken component
-        # or defaults file in PR review instead of at release time (B12-O2).
+        # builds all release variants on a tag; compiling the ones that differ
+        # in crypto path, partition layout and storage backend catches a broken
+        # component or defaults file in PR review instead of at release time
+        # (B12-O2).
         include:
           - config: 4MB_MBEDTLS_LED48
             defaults: sdkconfig.defaults;sdkconfig.defaults.4mb_mbedtls_led48
@@ -299,6 +300,8 @@ jobs:
             defaults: sdkconfig.defaults;sdkconfig.defaults.4mb_mbedtls_led48;sdkconfig.defaults.4mb_mbedtls_led48_msc
           - config: 8MB_ATECC
             defaults: sdkconfig.defaults;sdkconfig.defaults.8mb_atecc
+          - config: 16MB_ATECC_SD
+            defaults: sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_atecc_sd
           - config: 16MB_MBEDTLS_SD
             defaults: sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd
           # Hardening variants. They are not release assets: one needs an eFuse
