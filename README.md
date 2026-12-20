@@ -35,7 +35,7 @@ Typical use cases are BIOS/UEFI setup, air-gapped machines, recovery consoles, b
 
 - **Encrypted link** — AES-256-GCM with HKDF-SHA256 session keys and a fresh salt on every connection. Pairing is out-of-band: the device types its identity material over USB HID.
 - **Post-quantum path** — the suite-2 handshake uses ML-KEM-1024 key establishment and an ML-DSA-65 identity (firmware ≥ 0.15.0); new pairings use suite 2 only. Hybrid ML-KEM-768 + P-256 and legacy P-256 suites remain available for devices paired before the migration.
-- **Hardware key storage** — ATECC608B builds keep long-term keys inside the secure element; software builds use mbedTLS PSA and NVS.
+- **Hardware key storage** — ATECC608B builds wrap the suite-2 ML-DSA-65 identity with AES-256-GCM under a per-chip KEK in a protected data slot (the chip must be provisioned as described in [docs/ATECC_TEST.md](docs/ATECC_TEST.md)), and keep legacy ECDH private keys inside the secure element. If the KEK is unavailable the firmware logs a warning and keeps the v1 plaintext identity. Software builds use mbedTLS PSA and NVS.
 - **USB HID output** — boot keyboard, mouse, and consumer control. Optional read-only MSC volume.
 - **File transfer** — send files from ToothBrush over the encrypted BLE link; they land in `UPLOADS/` on the device's read-only FAT volume, visible to the target as a normal USB drive.
 - **ToothBrush desktop client** — Tauri 2 shell in Rust (BLE via btleplug), OS keyring storage, optional global input capture (X11 on Linux, Win32 low-level hooks on Windows), in-app firmware update, English and 中文 UI.
@@ -99,23 +99,23 @@ Web Bluetooth is Chromium-only (Brave may need the flag enabled). The desktop cl
 
 ### Firmware
 
-Requirements: ESP-IDF 5.5.x. Example for the 4 MB software-crypto build with the LED on GPIO 48 (ESP32-S3 SuperMini):
+Requirements: ESP-IDF 5.5.x. Default open-source board build (16 MB flash, ATECC608B, microSD):
 
 ```bash
 cd firmware
-idf.py -B build \
-  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.4mb_mbedtls_led48" \
+idf.py -B build_16mb_atecc_sd \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_atecc_sd" \
   build
-idf.py -B build flash
+idf.py -B build_16mb_atecc_sd flash
 ```
 
-Release variants cover 4 MB and 8 MB flash, software crypto or ATECC608B, different LED pins, and optional MSC support. The repository also carries microSD, eFuse-HMAC master key, and flash-encryption variants; the last two are for deployment and are not release assets. Build variants, Kconfig options, and flashing details are in [docs/FIRMWARE.md](docs/FIRMWARE.md) and [docs/FIRMWARE_BUILD.md](docs/FIRMWARE_BUILD.md).
+Provision the ATECC608B once before deployment with `tools/atecc_provision` (see [docs/ATECC_TEST.md](docs/ATECC_TEST.md)). Release variants also cover 4 MB and 8 MB boards, software crypto, different LED pins, and optional MSC support. The repository also carries eFuse-HMAC master key and flash-encryption deployment variants; those are not release assets. Build variants, Kconfig options, and flashing details are in [docs/FIRMWARE.md](docs/FIRMWARE.md) and [docs/FIRMWARE_BUILD.md](docs/FIRMWARE_BUILD.md).
 
 ## Security notes
 
 - Session keys are derived per connection and never reused. AES-256-GCM provides confidentiality and integrity for every packet.
 - Pairing is out-of-band, so a passive BLE sniffer never sees the long-term identity material. Suite 2 removes static ECDH from new pairings entirely.
-- On ATECC608B hardware, long-term private keys are generated and kept inside the secure element. On software-crypto builds, physical access to the board can expose NVS-stored keys.
+- On ATECC608B hardware, legacy ECDH private keys are generated and kept inside the secure element. ATECC608B builds wrap the suite-2 ML-DSA-65 identity with AES-256-GCM under a per-chip KEK stored in a locked ATECC data slot; this protects the NVS blob against a flash dump, but does not protect against attacks that can run code on the board or drive its I2C bus. Chips that have not been provisioned log a warning and keep the v1 plaintext identity. On software-crypto builds, physical access to the board can expose NVS-stored keys.
 - Storage volumes are encrypted per 512-byte sector with AES-256-XTS. A stolen card holds ciphertext only, and the volume key is wrapped by the device master key. The development default keeps that master key in plaintext NVS. The `16mb_mbedtls_sd_efuse` build derives it from an eFuse HMAC key the CPU cannot read. An optional flash-encryption build is documented in [docs/STORAGE_PROVISIONING.md](docs/STORAGE_PROVISIONING.md).
 - ToothBrush keeps secrets in the OS keyring. The local script library is optionally encrypted with Argon2id; passwordless mode deliberately does not encrypt local data.
 - Release manifests are signed with ML-DSA-65, and both the web app and the CLI tools verify them against a built-in public key. A manifest or binary that fails verification is never flashed through the in-app updater. This covers the download path only: the ESP32-S3 ROM verifies RSA-3072. Release builds leave secure boot and flash encryption disabled. The repository also carries a flash-encryption hardening variant that is not published. Firmware you build yourself is flashed with `idf.py flash` or esptool and never passes through this check.

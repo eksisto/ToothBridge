@@ -19,10 +19,11 @@
 | `sdkconfig.defaults.4mb_mbedtls_led48` | 4 MB | 软件 | GPIO 48 |
 | `sdkconfig.defaults.4mb_mbedtls_led48_msc` | 4 MB | 软件 | GPIO 48 |
 | `sdkconfig.defaults.16mb_mbedtls_sd` | 16 MB | 软件 | GPIO 2 |
+| `sdkconfig.defaults.16mb_atecc_sd` | 16 MB | 硬件（ATECC608B）+ 身份包装 | GPIO 2 |
 | `sdkconfig.defaults.16mb_mbedtls_sd_efuse` | 16 MB | 软件 | GPIO 2 |
 | `sdkconfig.defaults.16mb_mbedtls_sd_flashenc` | 16 MB | 软件 + 硬件 flash encryption | GPIO 2 |
 
-`4mb_mbedtls_led48_msc` 不单独使用。SuperMini 依次叠加三个 defaults 文件：`sdkconfig.defaults`、`4mb_mbedtls_led48`、`4mb_mbedtls_led48_msc`。编译命令见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)。
+`4mb_mbedtls_led48_msc` 和 `16mb_atecc_sd` 不单独使用。SuperMini 依次叠加三个 defaults 文件：`sdkconfig.defaults`、`4mb_mbedtls_led48`、`4mb_mbedtls_led48_msc`。开源板（N16R8 + ATECC608B + microSD）的默认变体 `16MB_ATECC_SD` 叠加 `sdkconfig.defaults`、`sdkconfig.defaults.16mb_mbedtls_sd`、`sdkconfig.defaults.16mb_atecc_sd`；最后一个文件关闭软件加密、启用 ATECC608B 路径和 suite 2 身份包装。编译命令见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)。
 
 `16mb_mbedtls_sd` 叠加在 `sdkconfig.defaults` 上，给带 microSD 的 16 MB 板用。它同时启用 MSC、SD 后端、`partitions_16mb_storage.csv`，并填入 TF-123 参考接线的引脚与状态 LED 的 GPIO 2。换板时只改这个文件里的引脚。板级接线与评审见 [HARDWARE_SD.md](HARDWARE_SD.md)。
 
@@ -34,6 +35,7 @@ Release 产物（`ToothBridgeFirmware_*.bin`）与变体文件的对应关系：
 
 | 产物 | 依次叠加的 defaults 文件 |
 |---|---|
+| `16MB_ATECC_SD` | `sdkconfig.defaults` + `sdkconfig.defaults.16mb_mbedtls_sd` + `sdkconfig.defaults.16mb_atecc_sd`（开源板默认） |
 | `8MB_MBEDTLS` | `sdkconfig.defaults` + `sdkconfig.defaults.8mb_mbedtls` |
 | `8MB_ATECC` | `sdkconfig.defaults` + `sdkconfig.defaults.8mb_atecc` |
 | `4MB_MBEDTLS_LED10` | `sdkconfig.defaults` + `sdkconfig.defaults.4mb_mbedtls_led10` |
@@ -66,6 +68,9 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 | `TOOTHPASTE_SOFTWARE_CRYPTO` | y：ECDH 全部在软件（mbedTLS PSA）完成。n：私钥操作走 ATECC608B，需链接 esp-cryptoauthlib |
 | `TOOTHPASTE_RGB_LED_PIN` | WS2812 数据线 GPIO，默认 12 |
 | `TOOTHPASTE_MSC_SPIKE` | 暴露只读 USB MSC 卷。同时 `select MBEDTLS_HKDF_C`，因为 `storage` 组件用 HKDF-SHA256 派生卷密钥的包装密钥 |
+| `TOOTHPASTE_ATECC_DIAG` | 只在 ATECC 构建可见，默认 n。启动时只读打印配置区、序列号、计数器初值和两次 `atcab_random()` 结果，用于来料与配置区诊断 |
+| `TOOTHPASTE_ATECC_IDENTITY_WRAP` | 只在 ATECC 构建可见，Kconfig 默认 n；`sdkconfig.defaults.8mb_atecc` 和 `sdkconfig.defaults.16mb_atecc_sd` 置 y。把 suite 2 的 ML-DSA-65 身份私钥用 ATECC 数据槽里的 KEK 包装后存 NVS。芯片需按 [ATECC_TEST.md](ATECC_TEST.md) 配置并锁定配置区、数据区和 KEK 槽 |
+| `TOOTHPASTE_ATECC_KEK_SLOT` | 身份包装使用的数据槽，范围 8–15，默认 15。槽位须由配置模板配成可读数据槽，KEK 在数据区锁定前写入并单独锁槽；不匹配或未写入时固件保持 v1 明文并打 `WARN` |
 | `TOOTHBRIDGE_SD_ENABLE` | 启用 microSD 后端。只在 `TOOTHPASTE_MSC_SPIKE=y` 时出现。引脚、总线宽度、频率和卡检测见其下子选项 |
 | `TOOTHBRIDGE_SD_FORMAT_ON_BOOT` | 台架专用，每次启动格式化 SD 卡，会清卡。发布构建保持 n |
 | `TOOTHBRIDGE_SD_STAGING_MB` | 卷尾暂存区大小，默认 256 MiB。文件传输先写这里再拷进卷，单文件上限由它决定。0 关闭暂存区，回到 PSRAM 整文件路径。它是卡上布局的一部分，改值后旧卡要重新格式化 |
@@ -74,6 +79,30 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 | `TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC_KEY_ID` | eFuse key block 编号，0–5。必须与烧录的 `BLOCK_KEYn` 一致 |
 
 选项启用时，构建系统给 `SecureSession` 组件定义 `USE_SOFTWARE_CRYPTO` 宏。`rgbRMT` 组件从选项读取引脚号。两条路径的代码差异见 [ARCHITECTURE.md](ARCHITECTURE.md)「双加密路径」。
+
+### ATECC 身份包装
+
+`TOOTHPASTE_ATECC_IDENTITY_WRAP=y` 时，`ble` 组件编译 `identity_wrap` 与 `atecc_kek`，把 suite 2 的 ML-DSA-65 私钥用 AES-256-GCM 包装后写入 NVS：包装密钥由 ATECC608B 数据槽中的每芯片 KEK 经 HKDF-SHA256 派生，salt 与 AAD 绑定芯片序列号。软件构建和非包装 ATECC 构建不链接这些源文件。`8mb_atecc` 与 `16mb_atecc_sd` 发布变体默认启用；`8mb_mbedtls`、4 MB 和 16 MB 软件 SD 变体不启用。启用前按 [ATECC_TEST.md](ATECC_TEST.md) 的配置边界写入模板、锁定配置区、写入 KEK、锁定数据区和 KEK 槽；`tools/atecc_provision` 提供完成这套流程的烧录固件，用法见该目录的 `README.md`。
+
+KEK 在配置区锁定后用 `atcab_random()` 生成并写入 `TOOTHPASTE_ATECC_KEK_SLOT`，然后锁定数据区并单独锁定 KEK 槽（`atcab_lock_data_slot`）。数据区锁定不会锁住未锁的槽，必须单独锁 KEK 槽才能阻止后续 Write 覆盖。固件运行期只读取已写入的 KEK，要求配置区和数据区都已锁定：数据区未锁时 `atcab_read_zone()` 返回 `-12`，`atecc_kek` 会记录错误，`pqc_identity` 打 `WARN` 并保留 v1 明文，不阻塞启动；KEK 槽未单独锁定时 `atecc_kek` 会打警告。数据区锁定后 `GenKey` 只返回已有私钥对应的公钥，不生成新私钥；当前固件的新配对走 suite 2，不调用 `GenKey`。
+
+NVS `pqcident` 格式：
+
+| 版本 | 键 | 内容 |
+|---|---|---|
+| 1 | `ver=1`、`sk`、`pk` | 明文私钥 |
+| 2 | `ver=2`、`skw`、`pk` | 包装后的 blob（`ver(1) \|\| nonce(12) \|\| ciphertext \|\| tag(16)`） |
+
+加载行为：
+
+- `ver=2` 且有 `skw`：读 KEK 解包并校验公钥。解包失败、公钥不匹配或 KEK 不可用时不生成新身份、不覆盖 NVS，`pqcIdentityReady()` 为 false，运行期 `deviceCaps()` 去掉 `PQC_IDENTITY`，suite 2 被拒，旧 v1 重连不受影响。
+- `ver=1` 且有 `sk`：有可用 KEK 时先写 `skw`、改 `ver=2`、再删 `sk`；任何一步失败保留 v1 下次启动重试。没有可用 KEK 时保留 v1 明文并打 `WARN`，不阻断启动。
+- 两者都没有：生成新身份。有 KEK 先包装再写；没有可用 KEK 时只写 v1 明文并打 `WARN`。
+- 软件变体读到 `ver=2` 时不生成新身份，也不写 `pk`、`sk`、`ver`，日志说明需要 ATECC 固件，suite 2 不可用。
+
+恢复流程是显式操作，固件不会自动执行：擦除 NVS 的 `pqcident` 命名空间和配对表（`slotmgr`），重启后重新生成身份并重新配对。升级到包装版本后降级到不认识 `ver=2` 的旧固件会重建身份，所有发射端需要重新配对。
+
+2026-12-20 在 16 MB 加密板 + ATECC608B 上实测：配置区、数据区和 KEK 槽都锁定后，`ver=1` 身份首启迁移到 `ver=2`，重启后日志为 `Loaded wrapped ML-DSA-65 identity (ver=2) from NVS`，身份标签不变。数据区未锁时，包装固件记录 `ATECC data zone is unlocked` 错误和 `keeping ML-DSA-65 identity plaintext (ver=1)` 警告后正常启动，不写 `ver=2`。软件变体读到 `ver=2` 时不修改 NVS，suite 2 不可用，刷回包装固件后仍加载同一身份。
 
 ## BLE 设备名
 

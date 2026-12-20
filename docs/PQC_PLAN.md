@@ -57,11 +57,11 @@ NSA 公告要求 NSS 的运营方立即加速向量子抗性算法迁移，并�
 | 芯片 | ESP32-S3，8 MB flash，八线 PSRAM | RAM 和 flash 足够跑 ML-KEM-768 |
 | ROM 安全启动 | ESP32-S3 只验 RSA-3072（IDF 5.5.4 的 S3 无 ECDSA SBv2 方案） | 这代芯片做不出抗量子的启动根 |
 | 默认构建 | `CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO=y` | 私钥已存在 NVS，PQC 继续走软件 |
-| ATECC608B（可选构建） | 只支持 ECC P-256、AES-128-GCM、SHA-256 | 无法承载 ML-KEM/ML-DSA；suite 2 的板子 ML-DSA 私钥存 NVS（软件保护），ATECC 只继续承载旧 ECDH 槽位 |
+| ATECC608B（可选构建） | 只支持 ECC P-256、AES-128-GCM、SHA-256 | 无法承载 ML-KEM/ML-DSA；ATECC 发布变体默认启用身份包装（`TOOTHPASTE_ATECC_IDENTITY_WRAP=y`）：KEK 存芯片数据槽，AES-256-GCM 包装 NVS 中的 ML-DSA 私钥。芯片须按模板配置并锁定配置区、数据区和 KEK 槽；未配置时保留 v1 明文并打 `WARN`。ATECC 继续承载旧 ECDH 槽位 |
 | ATT MTU | 固件请求 517，单包载荷 514 字节 | ML-KEM-768 公钥 1184 字节，必须分片 |
 | 现有包上限 | `encryptedData` 460 字节，响应 `challengeData` 150 字节 | 握手消息需要新包类型，不能复用数据包 |
 
-ATECC 这一条要写明：采用硬件模式并不等于 PQC 私钥受保护。suite 2 的临时 ML-KEM-1024 私钥会落在 RAM 里（用完擦除），长期 ML-DSA-65 身份私钥在 NVS，ATECC 都不保护；这是在本代硬件上做 PQC 的固有代价。
+ATECC 这一条要写明：采用硬件模式并不等于 PQC 私钥受芯片内算法保护。suite 2 的临时 ML-KEM-1024 私钥会落在 RAM 里（用完擦除）；长期 ML-DSA-65 身份私钥用芯片数据槽 KEK 包装后存 NVS，防的是只拿到 flash 的人，不防能在这块板上运行代码或操作 I2C 的人。未按模板配置并锁定芯片时保留 v1 明文并打 `WARN`。
 
 ## 目标架构
 
@@ -469,7 +469,7 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 | 握手分片引入 DoS 面 | 内存耗尽 | 单连接状态、总字节上限、分片数上限、超时释放 |
 | 协议破坏导致旧设备变砖 | 用户设备不可用 | 双栈保留一个版本周期。`caps` 位域协商。不满足时回退并提示 |
 | 公告细节未知，选型反复 | 返工 | 只跟 NIST 已发布标准。传闻不改变路线 |
-| ATECC 模式无法保护 PQC 私钥 | 硬件模式安全性下降 | 文档标注。评估外挂支持 PQC 的安全芯片 |
+| ATECC 模式无法在芯片内执行 PQC 算法 | 硬件模式安全性依赖 KEK 包装的边界 | ATECC 发布变体默认启用身份包装（KEK 存锁定数据槽并用 AES-256-GCM 包装身份私钥），防 flash 提取，不防板上代码或 I2C 访问 |
 | 启动链仍无签名 | 拿到设备的人改写 flash 后仍能启动 | 批次 4 只覆盖发布资产。设备侧强制需要 SBv2 加 LMS 验证签名（可选锁定变体），PQ 启动根需新硬件。触发条件：开始做 OTA、或需要物理攻击防护 |
 
 ## 非目标
@@ -480,7 +480,7 @@ v2 会话中发送 `cryptoSuite=2`：固件回 `UNSUPPORTED_SUITE` 并打印 `Un
 - 不自研算法，不自研组合器。组合方式对齐 hybrid TLS 的既有做法。
 - 不把 BLE 链路层当安全边界。`SM_LVL=0` 保持不变，安全仍在应用层。
 - 不声称 CNSA 2.0 合规。纯 PQC 身份路径（suite 2）已实现，但旧套件的兼容窗口尚未关闭。
-- 不在本代硬件上做抗量子的启动链。批次 4 签的是发布资产，安全启动与 flash encryption 不启用。
+- 不在本代硬件上做抗量子的启动链。批次 4 签的是发布资产，默认发布固件不启用安全启动与 flash encryption。仓库另有 16 MB 软件 SD 的部署用 flashenc 变体；它不加密 NVS（`CONFIG_NVS_ENCRYPTION=n`），不能替代身份包装。
 - 不为旧配对保留无限期的弱模式。给一个版本周期的弃用窗口，之后强制重配。
 
 ## 与 CNSA 2.0 的差距

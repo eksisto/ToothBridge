@@ -151,15 +151,43 @@ ATECC608 数据手册的 Random Command 一节写明：配置区锁定前，RNG 
 
 ## 配置写入与锁定边界
 
-只读测试通过后，芯片可以认为硬件正常。要用于 `8MB_ATECC` 固件，还需要写入并锁定配置区：
+只读测试通过后，芯片可以认为硬件正常。要用于 `8MB_ATECC` / `16MB_ATECC_SD` 固件，还需要写入并锁定配置区：
 
 1. 按目标策略生成完整 128 字节配置。固件需要 slot 0–7 为 ECC 私钥槽，`KeyConfig` 包含 `Private=1`、`KeyType=4`（P-256），`SlotConfig` 至少启用 `GEN_KEY`、`ECDH` 和 `IS_SECRET`。
-2. 写入配置区，读回逐字节确认。
-3. 单独锁定配置区。锁定不可逆，锁定前确认模板，并决定数据区是否也要锁定。
-4. 锁定配置区后重新执行 `atcab_random()`，确认两次输出不同且非全零。
-5. 再测 `atcab_genkey()` 和 `atcab_ecdh_base()`，确认固件需要的槽位路径可用。
+2. ATECC 发布变体默认启用 `TOOTHPASTE_ATECC_IDENTITY_WRAP`，配置模板必须把 `TOOTHPASTE_ATECC_KEK_SLOT`（默认 15，范围 8–15）配成可读的数据槽：`KeyConfig.Private=0`，`SlotConfig.IsSecret=0`、`EncryptRead=0`、`WriteConfig.Encrypt=0`，`KeyConfig.Lockable=1`。2026-12-20 的新芯片是出厂默认配置：slot 8–14 是 `SlotConfig=0x0000`、`KeyConfig=0x003c` 的普通数据槽，slot 15 是 `SlotConfig=0x8faf`（`IsSecret=1`、`LimitedUse=1`、`WriteConfig=0x8`），不能直接当 KEK 槽，必须在锁定配置区前按模板改写。默认槽位不可用或配置不匹配时，固件会拒绝 KEK 并在启动日志打 `WARN`，保留 v1 明文身份。
+3. 写入配置区，读回逐字节确认。
+4. 单独锁定配置区。锁定不可逆，锁定前确认模板。
+5. 锁定配置区后重新执行 `atcab_random()`，确认两次输出不同且不是固定测试序列（`FF FF 00 00` 重复）。配置区未锁时不能生成 KEK，否则每块板得到同一把 KEK。
+6. 配置区锁定后、数据区锁定前，用 `atcab_random()` 生成每芯片 KEK 并写入 `TOOTHPASTE_ATECC_KEK_SLOT`。
+7. 锁定数据区。锁定不可逆。数据槽 `Read` 和 `ECDH` 都要求数据区已锁；未锁时二者返回 `-12`。**数据区锁定不会单独锁住槽位**，未锁的槽在 `WriteConfig=0` 时仍可被 Write 覆盖。数据区锁定后 `GenKey` 不再生成新私钥，只返回已有私钥对应的公钥，slot 0–7 的私钥固定；当前固件的新配对走 suite 2，不调用 `GenKey`，旧 v1/v2 重连只对已有槽位做 ECDH。
+8. 单独锁定 KEK 槽：`atcab_lock_data_slot(TOOTHPASTE_ATECC_KEK_SLOT)`。锁定后写该槽返回 `-12`，`SlotLocked` 对应位清零。
+9. 数据区与 KEK 槽锁定后读回 KEK 逐字节比对，再测 `atcab_ecdh_base()` 和 `atcab_genkey()`，确认槽位路径可用。
+10. 打开 `TOOTHPASTE_ATECC_DIAG` 的构建会在启动时只读打印上述配置区字段、序列号、计数器初值和两次 `atcab_random()` 结果，可用于确认模板和锁定状态。诊断代码不写配置区、不锁槽、不碰数据区。
 
-不要在只读来料测试里顺手锁定配置区。锁定后槽位策略和现有密钥都不可修改。
+自动化工具 `tools/atecc_provision` 固化了第 1–9 步：写入并校验模板、锁定配置区、生成并写入 KEK、锁定数据区和 KEK 槽、读回校验；对已配置芯片只做校验不覆盖。构建、烧录和板型差异处理见该目录的 `README.md`。
+
+2026-12-20 在 ATECC608B 上验证过的 128 字节配置模板如下，其余字段保持出厂值：
+
+| 槽位 | SlotConfig | KeyConfig | 说明 |
+|---|---|---|---|
+| 0–7 | `0x2187` | `0x0033` | `ExtSig + IntSig + ECDH + IsSecret + GenKey`，`WriteConfig=2`；`Private=1`、`PubInfo=1`、`KeyType=4`（P-256）、`Lockable=1` |
+| 8–14 | `0x0000` | `0x003c` | 保持默认普通数据槽 |
+| 15 | `0x0000` | `0x003c` | KEK 数据槽：可读，`Private=0`、`IsSecret=0`、`EncryptRead=0`、`WriteConfig.Encrypt=0`、`Lockable=1` |
+
+锁定阶段对命令的影响（同一颗 ATECC608B 实测，返回码单位为 CryptoAuthLib `ATCA_STATUS`）：
+
+| 状态 | 数据槽 `Read`/`Write` | `GenKey` | `ECDH` | `atcab_random()` |
+|---|---|---|---|---|
+| 配置区、数据区均未锁 | `Read -12`，`Write -12` | `-12` | `-12` | 固定 `FF FF 00 00` 序列 |
+| 配置区已锁、数据区未锁 | `Read -12`，`Write 0`（对未单锁槽） | slot 0–7 成功 | `-12` | 真实随机数 |
+| 配置区、数据区已锁、槽未单锁 | `Read 0`，`Write 0`（仍可覆盖） | 成功，但只返回已有私钥的公钥，不生成新私钥 | `0` | 真实随机数 |
+| 配置区、数据区已锁、该槽已单锁 | `Read 0`，`Write -12` | 不变 | `0` | 真实随机数 |
+
+- `atcab_is_locked(LOCK_ZONE_CONFIG/LOCK_ZONE_DATA)` 为 true 时，`LockConfig`/`LockValue` 读数为 `0x00`；未锁为 `0x55`。
+- `SlotLocked` 字段每个槽一位，**位为 1 表示未锁，位为 0 表示已锁**（`atcab_is_slot_locked()` 取反）。`atcab_lock_data_zone()` 不会自动把各槽的 `SlotLocked` 位清零。
+- 锁定单个槽用 `atcab_lock_data_slot(slot)`，要求 `KeyConfig.Lockable=1`。该操作不可逆；锁定后 `Write` 返回 `-12`，只读命令仍可用。不要为了验证写保护拿还要保留数据的槽做试验。
+
+不要在只读来料测试里顺手锁定配置区或槽位。锁定后槽位策略和现有密钥都不可修改。
 
 ## 参考资料
 

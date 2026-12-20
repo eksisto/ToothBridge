@@ -67,6 +67,20 @@ SuperMini 依次叠加三个 defaults 文件：
 
 首次构建需要联网。组件管理器按 `firmware/dependencies.lock` 下载 32 个依赖（含 arduino-esp32 3.3.6、esp_tinyusb），存到 `firmware/managed_components/`。该目录不入库。
 
+## 编译开源板固件（16 MB ATECC SD）
+
+开源板是 `ESP32-S3-WROOM-1-N16R8`（16 MB flash + 8 MB PSRAM）+ ATECC608B + TF-123 microSD。默认变体为 `16MB_ATECC_SD`，在 `16mb_mbedtls_sd` 的布局和 SD 引脚之上关闭软件加密、启用 ATECC608B 路径和 suite 2 身份包装：
+
+```bash
+cd firmware
+idf.py -B build_16mb_atecc_sd \
+  -D SDKCONFIG=sdkconfig_16mb_atecc_sd \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_atecc_sd" \
+  build
+```
+
+烧录前先按 [ATECC_TEST.md](ATECC_TEST.md) 用 `tools/atecc_provision` 配置并锁定 ATECC608B；未配置的芯片仍能启动，但会打 `WARN` 并保留 v1 明文身份。该变体使用 `partitions_16mb_storage.csv`，应用偏移 `0x10000`，16 MB flash。
+
 ## 编译 SuperMini 固件
 
 在 `firmware/` 目录执行：

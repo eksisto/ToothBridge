@@ -184,7 +184,7 @@ Web 侧生成物是 `src/services/packetService/toothpacket/toothpacket_pb.js`�
 - v2 流程：派生 K0 → 收 `HANDSHAKE_FRAGMENT` 里的 KEM_PUB → noble ML-KEM-768 封装 → 用 K0 发 KEM_CT → 派生 K_sess → 发带 transcript hash 的 VERIFY。之后所有数据包 `cryptoSuite=1`。
 - 设备能力按 MAC 存在 `localStorage`（`toothpaste.caps.<mac>`）。见过 v2 后再收到 v1 caps 会置 `ConnectionStatus.downgrade` 并提示重新配对；重新配对会清除该记录。
 - 算法向量与 k0/K_sess/transcript 的单测在 `v2.test.ts`；ML-KEM 与固件的字节级互通由 `tools/test_mlkem_interop.sh` 覆盖。
-- ATECC 构建不声明 v2，网页端会按首次接触回退 v1。
+- ATECC 构建不声明 v2；ATECC 构建的新配对仍走 suite 2，旧 v1 配对按兼容窗口重连。
 
 ## Suite 2 纯 PQC 身份（固件 ≥ 0.15.0）
 

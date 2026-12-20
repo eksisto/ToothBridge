@@ -107,11 +107,11 @@ storage       → mbedtls, esp_partition, arduino-esp32（NVS）, esp_hw_support
 `CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO` 决定 ECDH 私钥放在哪，`SecureSession.cpp` 用 `USE_SOFTWARE_CRYPTO` 宏区分：
 
 - **软件路径**（选项为 y）：mbedTLS PSA 在 ESP32 上生成与保存私钥，私钥导出后按**物理槽位**存入 NVS（命名空间 `swpkeys`，键 `pk0`…`pk7`）。不能按 32 字符的配对标签存：ESP-IDF 的 NVS 键名上限是 15 字符。开发板默认走这条路径。
-- **硬件路径**（选项为 n，V2.0 PCB）：ATECC608B 在芯片内生成并保存私钥，ESP32 拿不到私钥本体。I2C 引脚等芯片配置在 `sdkconfig.defaults.*` 的 `CONFIG_ATCA_*` 项。
+- **硬件路径**（选项为 n，V2.0 PCB）：ATECC608B 在芯片内生成并保存旧 ECDH 私钥，ESP32 拿不到私钥本体。I2C 引脚等芯片配置在 `sdkconfig.defaults.*` 的 `CONFIG_ATCA_*` 项。
 
 `SlotManager` 在两条路径下都工作：把配对标签（SHA-256 截断 128 位，固件 ≥ 0.14.0；suite 2 起标签来自 ML-DSA 身份包，格式相同）映射到 ATECC key slot 或 NVS 条目，容量满时按 LRU 淘汰。标签表带 `labelver` 版本，升级后旧表整张丢弃，旧配对必须重配。容量与常量见 `SlotManager.h`。
 
-Suite 2 不依赖 ATECC 的 ECDH：板子 ML-DSA-65 私钥存 NVS `pqcident`，会话密钥用 ML-KEM-1024 临时密钥派生，两种构建都能运行。ATECC 构建仍不支持 v2（v2 的组合器需要 ECDH 共享秘密在 RAM）。
+Suite 2 不依赖 ATECC 的 ECDH：板子 ML-DSA-65 私钥存 NVS `pqcident`，会话密钥用 ML-KEM-1024 临时密钥派生，两种构建都能运行。ATECC 构建仍不支持 v2（v2 的组合器需要 ECDH 共享秘密在 RAM）。ATECC 发布变体默认启用身份包装（`TOOTHPASTE_ATECC_IDENTITY_WRAP=y`），用数据槽 KEK 经 AES-256-GCM 包装身份私钥；芯片需要按 [ATECC_TEST.md](ATECC_TEST.md) 配置并锁定，否则启动时保留 v1 明文并打 `WARN`。
 
 改 `SecureSession` 时两条路径都要验证，没有硬件 ATECC 时至少要保证软件路径可编译可运行。
 
@@ -134,7 +134,8 @@ Suite 2 不依赖 ATECC 的 ECDH：板子 ML-DSA-65 私钥存 NVS `pqcident`，�
 | 固件 NVS | 对端身份登记，软件路径下还有对端绑定的私钥。默认还包括设备主密钥 | 未加密，依赖物理安全。eFuse HMAC 变体不把主密钥写进 NVS |
 | 内部 `storage` 分区 | MSC 卷 `UPLOADS/` 与兼容性测试文件 | AES-256-XTS 软件加密，或 flash encryption 硬件加密 |
 | microSD 卡 | MSC 卷 `UPLOADS/` 与暂存区 | AES-256-XTS 软件加密，卷密钥由设备主密钥包装 |
-| ATECC608B（仅 V2.0） | ECDH 私钥 | 芯片内生成与保存，总线只出会话密钥 |
+| ATECC608B（仅 V2.0） | v1/v2 ECDH 私钥（仅兼容窗口） | 芯片内生成与保存，总线只出会话密钥 |
+| 固件 NVS（`pqcident`） | suite 2 的 ML-DSA-65 身份私钥（`sk` 或包装后的 `skw`） | ATECC 发布变体启用身份包装：KEK 在 ATECC608B 数据槽，配置区、数据区和 KEK 槽锁定后读取，`skw` 用 AES-256-GCM 保护；未配置芯片时回退 v1 明文并打 `WARN`。软件变体仍为明文，读到 `ver=2` 不覆盖 |
 
 Web BLE 上报的 MAC 是混淆过的，固件提供 MAC 读取特征返回真实 MAC，存储键用真实 MAC（`BLEContext.tsx`）。
 
