@@ -137,6 +137,7 @@ The full threat model and the post-quantum migration plan are in [docs/PQC_PLAN.
 | [docs/STORAGE_PROVISIONING.md](docs/STORAGE_PROVISIONING.md) | eFuse master key, flash encryption, recovery |
 | [docs/HARDWARE_SD.md](docs/HARDWARE_SD.md) | microSD board wiring and review |
 | [docs/SERIAL_DEBUG.md](docs/SERIAL_DEBUG.md) | UART logging and USB identity |
+| [docs/ATECC_TEST.md](docs/ATECC_TEST.md) | ATECC608B incoming checks and troubleshooting (Chinese) |
 | [docs/PQC_PLAN.md](docs/PQC_PLAN.md) | Post-quantum migration plan and threat model |
 
 ## License

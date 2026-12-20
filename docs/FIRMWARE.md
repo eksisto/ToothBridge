@@ -174,7 +174,7 @@ ESP32-S3 只在至少一个主熵源开启时保证真随机。主熵源有两�
 
 启动日志里的 `MAIN: SAR ADC entropy source: rst=0 timer=1` 是主熵源自检。`rst` 非 0 或 `timer` 为 0 时，固件会再打一行错误，说明引导阶段的密钥生成没有 SAR ADC 源。
 
-ATECC608B 变体里，suite 1 的会话盐和 ECDH 私钥来自芯片自身的硬件随机数发生器（`atcab_random()`、`atcab_genkey()`），与 ESP32 RNG 无关；suite 2 的 CHALLENGE 盐仍走 `esp_fill_random()`。`KeyStore` 遇到全零主密钥返回 `kNoEntropy`，不会落盘。这个检查只挡最坏情况，不能替代熵源。
+ATECC608B 变体里，suite 1 的会话盐和 ECDH 私钥来自芯片自身的硬件随机数发生器（`atcab_random()`、`atcab_genkey()`），与 ESP32 RNG 无关；suite 2 的 CHALLENGE 盐仍走 `esp_fill_random()`。`KeyStore` 遇到全零主密钥返回 `kNoEntropy`，不会落盘。这个检查只挡最坏情况，不能替代熵源。芯片配置区锁定前 `atcab_random()` 固定返回测试序列，见 [ATECC_TEST.md](ATECC_TEST.md)。
 
 ## 主机侧回归测试
 

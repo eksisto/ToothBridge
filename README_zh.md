@@ -137,6 +137,7 @@ idf.py -B build flash
 | [docs/STORAGE_PROVISIONING.md](docs/STORAGE_PROVISIONING.md) | eFuse 主密钥、flash encryption、恢复步骤 |
 | [docs/HARDWARE_SD.md](docs/HARDWARE_SD.md) | microSD 板级接线与评审 |
 | [docs/SERIAL_DEBUG.md](docs/SERIAL_DEBUG.md) | UART 日志与 USB 身份 |
+| [docs/ATECC_TEST.md](docs/ATECC_TEST.md) | ATECC608B 来料核验与故障排查 |
 | [docs/PQC_PLAN.md](docs/PQC_PLAN.md) | 后量子迁移计划与威胁模型 |
 
 ## 许可证
