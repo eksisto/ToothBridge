@@ -127,6 +127,16 @@ jobs:
         run: tools/test_mlkem1024_kat.sh
       - name: Suite-2 ML-KEM-1024 / ML-DSA-65 interop
         run: tools/test_pq_interop.sh
+      # ATECC identity wrapping and the NVS ver=1 -> ver=2 state machine run
+      # the real firmware sources natively with a host crypto backend and the
+      # in-memory NVS stub. Both need OpenSSL headers.
+      - name: ATECC identity wrap and NVS migration
+        run: |
+          if ! echo '#include <openssl/evp.h>' | gcc -E -x c - >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y libssl-dev
+          fi
+          tools/test_identity_wrap.sh
+          tools/test_pqc_identity.sh
 
       # Storage crypto: XTS sector vectors, header A/B store, power-cut
       # recovery. The same vectors run on the device (boot self-test), so this
