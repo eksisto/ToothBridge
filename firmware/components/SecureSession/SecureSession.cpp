@@ -4,11 +4,14 @@
 #include <esp_timer.h>
 
 #include "esp_log.h"
+#include "AteccDiag.h"
 #include "SecureSession.h"
 #include "StateManager.h"
 #include "NeoPixelRMT.h"
 #include "espHID.h"
 #include "pairing_label.h"
+
+#include <cstdio>
 
 // USE_SOFTWARE_CRYPTO is injected by CMakeLists.txt based on CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO
 // LOG_UNSAFE_CRYPTO_SECRETS likewise, from CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS.
@@ -111,6 +114,7 @@ int SecureSession::init()
     ESP_LOGI(TAG, "Crypto mode: HARDWARE (ATECC608B)");
 #endif
     ESP_LOGI(TAG, "PSA Crypto initialized");
+    ateccRunBootDiagnostics();
     return 0;
 }
 

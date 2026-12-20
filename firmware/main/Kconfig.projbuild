@@ -41,6 +41,18 @@ menu "ToothBridge"
             the HID interfaces. Used to validate host compatibility before
             the file-transfer protocol is implemented. Not for production.
 
+    config TOOTHPASTE_ATECC_DIAG
+        bool "Print ATECC608B configuration zone diagnostics at boot"
+        depends on !TOOTHPASTE_SOFTWARE_CRYPTO
+        default n
+        help
+            Read and log the ATECC608B configuration zone at the end of
+            SecureSession::init(): chip identity, lock bytes, slot locks,
+            decoded SlotConfig/KeyConfig, serial number, counter 0 and two
+            Random outputs. Read-only: no configuration or data zone writes
+            and no locks. Used for incoming-chip checks and configuration-zone
+            diagnostics.
+
 endmenu
 
 menu "ToothBridge storage"
