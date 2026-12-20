@@ -15,3 +15,9 @@ CONFIG_ATCA_I2C_SCL_PIN=40
 CONFIG_ATCA_I2C_ADDRESS=0xC0
 CONFIG_ATCA_I2C_BAUD_RATE=100000
 CONFIG_ATCA_MBEDTLS_ECDSA=y
+
+# Bind the suite-2 ML-DSA-65 identity to the ATECC608B KEK data slot.
+# Provision the chip by docs/ATECC_TEST.md before enabling this in production;
+# on an unprovisioned chip the firmware warns and keeps the v1 plaintext identity.
+CONFIG_TOOTHPASTE_ATECC_IDENTITY_WRAP=y
+CONFIG_TOOTHPASTE_ATECC_KEK_SLOT=15

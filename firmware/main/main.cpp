@@ -103,8 +103,18 @@ extern "C" void app_main() {
 
     // Initialize devices
     hidSetup();          // HID device
+    // SecureSession::init() initializes the ATECC608B on hardware builds.
+    // Identity loading runs inside bleSetup() and needs the chip already up,
+    // so initialize the session first. A failed session init (for example an
+    // ATECC build on a board without a chip) must not advertise or serve BLE.
+    if (sec.init() != 0) {
+        ESP_LOGE(TAG, "Secure session init failed; BLE not started");
+        bootloader_random_disable();
+        led.blinkEnd();
+        led.set(Colors::Red);
+        return;
+    }
     bleSetup(&sec);      // BLE device with secure session
-    sec.init();          // Secure session
 
     // Register button callbacks — any component can call registerButtonCallback() to hook in
 

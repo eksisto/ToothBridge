@@ -18,6 +18,9 @@
 #ifndef SECURESESSION_H
 #define SECURESESSION_H
 
+// True after SecureSession::init() successfully initialized the ATECC608B.
+// Always false on software-crypto builds.
+bool ateccInitialized();
 
 class SecureSession {
 public:

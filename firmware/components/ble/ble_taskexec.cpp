@@ -219,8 +219,9 @@ static bool sendResponse(toothpaste_ResponsePacket_ResponseType responseType,
   responsePacket.firmwareVersion[sizeof(responsePacket.firmwareVersion) - 1] = '\0';
   responsePacket.responseType = responseType;
   // Capability bitfield: 0 would mean v1 firmware. Old transmitters ignore
-  // unknown fields; new ones read this from CHALLENGE.
-  responsePacket.caps = TOOTHPASTE_CAPS;
+  // unknown fields; new ones read this from CHALLENGE. Read at runtime so a
+  // failed identity load clears PQC_IDENTITY.
+  responsePacket.caps = deviceCaps();
   if (responseType == toothpaste_ResponsePacket_ResponseType_CHALLENGE) {
     const uint16_t mtu = bleLinkConnected ? ble_att_mtu(bleConnId) : 0;
     const size_t fragmentBytes = handshakeFragmentPayloadForMtu(mtu);

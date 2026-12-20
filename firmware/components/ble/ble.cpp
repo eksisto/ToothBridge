@@ -79,6 +79,18 @@ void bleSetLogSession(uint64_t id)
   mscSpikeSetLogSession(id);
 }
 
+uint32_t deviceCaps()
+{
+  uint32_t caps = TOOTHPASTE_CAPS;
+  if (!toothpaste::pqcIdentityReady()) {
+    // Both the identity bit and the suite-2 support bit depend on the board
+    // identity: without it the firmware cannot complete suite 2.
+    caps &= ~(TOOTHPASTE_CAP_PQC_IDENTITY |
+              TOOTHPASTE_CAP_SUITE_PQC_MLKEM1024);
+  }
+  return caps;
+}
+
 static const char* TAG = "BLE";
 
 // The BLEServer callback has no disconnect reason. A GAP listener is the only

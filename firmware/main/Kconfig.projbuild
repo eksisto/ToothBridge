@@ -53,6 +53,38 @@ menu "ToothBridge"
             and no locks. Used for incoming-chip checks and configuration-zone
             diagnostics.
 
+    config TOOTHPASTE_ATECC_IDENTITY_WRAP
+        bool "Bind the ML-DSA identity to the ATECC608B"
+        depends on !TOOTHPASTE_SOFTWARE_CRYPTO
+        default n
+        help
+            Wrap the ML-DSA-65 identity secret key with AES-256-GCM under a
+            per-chip KEK stored in an ATECC608B data slot, and migrate the NVS
+            pqcident entry from ver=1 to ver=2. Requires a chip whose
+            configuration template provisions the KEK slot, whose KEK was
+            written before locking the data zone, and whose configuration and
+            data zones are both locked. The KEK slot should also be locked
+            individually; an unlocked KEK slot logs a warning and is still
+            used. The 8mb_atecc and 16mb_atecc_sd variants enable this by
+            default; chips that have not been provisioned log a warning and
+            keep the v1 plaintext identity.
+
+    config TOOTHPASTE_ATECC_KEK_SLOT
+        int "ATECC608B data slot holding the identity KEK"
+        depends on TOOTHPASTE_ATECC_IDENTITY_WRAP
+        range 8 15
+        default 15
+        help
+            Data-zone slot configured by the provisioning template as a
+            readable data slot (not an ECC private-key slot, IsSecret=0,
+            EncryptRead=0, WriteConfig.Encrypt=0, Lockable=1). The KEK must
+            be written before the data zone is locked, and the slot must then
+            be locked separately (LockData does not lock unlocked slots). The
+            firmware only reads it after the data zone is locked. If the slot
+            is missing, empty, or the data zone is unlocked, the firmware
+            keeps the identity plaintext (ver=1) with a warning or refuses a
+            ver=2 identity.
+
 endmenu
 
 menu "ToothBridge storage"

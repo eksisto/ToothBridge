@@ -7,7 +7,10 @@
 
 #include "pqc.h"
 
+#include <cstring>
+
 extern "C" {
+#include "fips202.h"
 #include "mldsa65/sign.h"
 }
 
@@ -39,4 +42,16 @@ extern "C" int pqc_mldsa65_verify(const uint8_t* sig, size_t sig_len,
     if (sig == nullptr || pk == nullptr) return -1;
     if (msg == nullptr && msg_len != 0) return -1;
     return PQCLEAN_MLDSA65_CLEAN_crypto_sign_verify(sig, sig_len, msg, msg_len, pk);
+}
+
+extern "C" int pqc_mldsa65_public_key_matches(const uint8_t* pk, const uint8_t* sk)
+{
+    if (pk == nullptr || sk == nullptr) return -1;
+    // ML-DSA secret key layout: rho (32) || key (32) || tr (64) || ...
+    // tr = SHAKE256(pk, 64) is written by keypair() and checked by sign().
+    uint8_t tr[64];
+    shake256(tr, sizeof(tr), pk, PQC_MLDSA65_PUBLICKEYBYTES);
+    const int match = memcmp(tr, sk + 32 + 32, sizeof(tr)) == 0 ? 1 : 0;
+    memset(tr, 0, sizeof(tr));
+    return match;
 }

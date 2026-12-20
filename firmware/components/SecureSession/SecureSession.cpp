@@ -20,6 +20,19 @@ static const char* TAG = "SESSION";
 psa_key_id_t private_key_id = 0;  // Stores the ECDH private key ID
 Preferences preferences; // Preferences for storing data
 
+#ifndef USE_SOFTWARE_CRYPTO
+static bool s_ateccInitialized = false;
+#endif  // !USE_SOFTWARE_CRYPTO
+
+bool ateccInitialized()
+{
+#ifndef USE_SOFTWARE_CRYPTO
+    return s_ateccInitialized;
+#else
+    return false;
+#endif
+}
+
 #ifdef USE_SOFTWARE_CRYPTO
 // Software-mode private keys are addressed by physical slot, not by the
 // 32-char pairing label: ESP-IDF caps NVS key names at 15 characters.
@@ -89,6 +102,7 @@ int SecureSession::init()
         return -1;
     }
     ESP_LOGI(TAG, " ok: %02x %02x", buf[2], buf[3]);
+    s_ateccInitialized = true;
 #endif
 
     // Initialize the LRU slot manager (used by both hardware and software paths)

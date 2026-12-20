@@ -60,6 +60,12 @@
                          TOOTHPASTE_CAP_SUITE_PQC_MLKEM1024)
 #endif
 
+// Runtime capability bitfield: same as TOOTHPASTE_CAPS but drops PQC_IDENTITY
+// and the suite-2 support bit when the board identity failed to load (corrupt,
+// wrapped by another firmware variant, or keygen failure). A compile-time
+// macro cannot express that runtime state.
+uint32_t deviceCaps();
+
 // Max serialized DataPacket at ATT MTU 517: ~503 bytes. Keep headroom.
 #define BLE_MAX_RAW_PACKET 600
 

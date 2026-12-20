@@ -51,6 +51,10 @@ int pqc_mldsa65_verify(const uint8_t* sig, size_t sig_len,
                        const uint8_t* msg, size_t msg_len,
                        const uint8_t* pk);
 
+// Returns 1 when `pk` corresponds to `sk` (compares the public-key digest
+// stored in the secret key), 0 when it does not, negative on invalid args.
+int pqc_mldsa65_public_key_matches(const uint8_t* pk, const uint8_t* sk);
+
 #ifdef __cplusplus
 }
 #endif
