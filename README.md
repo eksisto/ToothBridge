@@ -68,7 +68,7 @@ Target host (BIOS, PC, iPad, Linux, …)
 
 The first connection requires pairing. The device enters pairing mode after a 10-second BOOT-button hold, types its public key or identity commitment through USB HID, and the client pastes it back. Every later connection derives a new session key from a device-generated salt and is validated with an encrypted VERIFY/PONG exchange before the link becomes usable. See [docs/PROTOCOL.md](docs/PROTOCOL.md) for the GATT layout, packet formats, and handshake suites.
 
-The client requires firmware **0.17.0 or newer**. File transfer depends on the resume offset, the END-carried digest and the staging-area caps request, all introduced in that version; older firmware is refused at the handshake and the Files view names the upgrade instead of failing mid-transfer. Firmware 0.17.0 also changes the SD card's volume-header layout, so an existing card must be formatted once after the upgrade. See [docs/WEBAPP.md](docs/WEBAPP.md) ("固件版本兼容").
+The client requires firmware **0.18.0 or newer**. Firmware 0.18.0 negotiates the handshake fragment size (`ResponsePacket.maxHandshakeFragmentBytes`) and builds on the 0.17.0 file-transfer path, which introduced the resume offset, the END-carried digest and the staging-area caps request; older firmware is refused at the handshake and the Files view names the upgrade instead of failing mid-transfer. Upgrading from firmware older than 0.17.0 also changes the SD card's volume-header layout, so an existing card must be formatted once after the upgrade. See [docs/WEBAPP.md](docs/WEBAPP.md) ("固件版本兼容").
 
 ## Quick start
 

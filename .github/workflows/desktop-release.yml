@@ -171,7 +171,7 @@ jobs:
             every image SHA-256 before it flashes anything, so a board can be
             updated without GitHub access.
 
-            This build talks to firmware 0.17.0 and newer. Older firmware is
+            This build talks to firmware 0.18.0 and newer. Older firmware is
             refused at the handshake and the Files view names the upgrade.
 
             **Changes since app-v0.2.0**

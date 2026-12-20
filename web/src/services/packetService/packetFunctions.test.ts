@@ -18,7 +18,7 @@ import {
 import * as ToothPacketPB from "./toothpacket/toothpacket_pb.js";
 
 // The range the App's BLE provider passes to isVersionCompatible. Kept in sync
-// by reading the same constant instead of restating "0.17.0" here.
+// by reading the same constant instead of restating "0.18.0" here.
 const supportedFirmwareVersions = [`${MIN_FIRMWARE_VERSION}^`];
 
 // Hand-encoded ResponsePacket wire bytes: field 1 (responseType) as varint,
@@ -163,19 +163,20 @@ describe("isVersionCompatible (moved from BLEContext)", () => {
         expect(isVersionCompatible("0.9.0", ["0.9.0"])).toBe(true);
     });
 
-    it("refuses firmware below the 0.17.0 floor the App now requires", () => {
-        // The App's file-transfer path depends on the resume offset, the END
-        // digest and the staging caps request, all introduced in 0.17.0. The
-        // floor is what makes an older device fail at the connection instead of
-        // at the first FILE_BEGIN.
+    it("refuses firmware below the 0.18.0 floor the App now requires", () => {
+        // The file-transfer path depends on the resume offset, the END digest
+        // and the staging caps request (0.17.0); 0.18.0 adds negotiated
+        // handshake fragment sizes. The floor makes an older device fail at
+        // the connection instead of mid-handshake or at the first FILE_BEGIN.
+        expect(isVersionCompatible("0.17.0", supportedFirmwareVersions)).toBe(false);
         expect(isVersionCompatible("0.16.0", supportedFirmwareVersions)).toBe(false);
         expect(isVersionCompatible("0.11.0", supportedFirmwareVersions)).toBe(false);
         expect(isVersionCompatible("0.9.0", supportedFirmwareVersions)).toBe(false);
     });
 
-    it("accepts 0.17.0 and anything newer", () => {
+    it("accepts 0.18.0 and anything newer", () => {
         expect(isVersionCompatible(MIN_FIRMWARE_VERSION, supportedFirmwareVersions)).toBe(true);
-        expect(isVersionCompatible("0.17.1", supportedFirmwareVersions)).toBe(true);
+        expect(isVersionCompatible("0.18.1", supportedFirmwareVersions)).toBe(true);
         expect(isVersionCompatible("1.0.0", supportedFirmwareVersions)).toBe(true);
     });
 });

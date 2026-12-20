@@ -433,7 +433,7 @@
         "note": "每次传输完成或存储卷切换后，USB 磁盘都会重新挂载，期间键盘可能会短暂断连。",
         "hashing": "正在计算文件摘要…",
         "firmwareTooOld": "固件 {{version}} 无法与本 App 配合，需要 {{min}} 或更高版本。",
-        "firmwareTooOldHint": "先升级设备固件再重新连接。断点续传与暂存区支持从 0.17.0 开始。",
+        "firmwareTooOldHint": "先升级设备固件再重新连接。本构建要求 0.18.0 或更新；断点续传与暂存区支持从 0.17.0 开始。",
         "firmwareVersionUnknown": "未知"
     },
     "failure": {

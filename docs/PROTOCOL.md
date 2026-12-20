@@ -143,7 +143,7 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 | consumerControlPacket (6) | `ConsumerControlPacket{code[], length}` | 消费控制（标准 HID Usage，如音量+ `0x00E9`、音量− `0x00EA`、电源 `0x0030`） |
 | mouseJigglePacket (7) | `MouseJigglePacket{enable}` | 鼠标抖动开关 |
 | verifyPacket (8) | `VerifyPacket{nonce, transcriptHash}`，nonce 16 B，transcriptHash 32 B（仅 v2） | 连接验证，固件 ≥ 0.10.0，回 PONG |
-| fileBeginPacket (9) | `FileBeginPacket{transferId, name, size, sha256, mime, offset}`，name ≤ 120 B、mime ≤ 40 B（均为 UTF-8 字节数），sha256 32 B 或空，offset 为已暂存字节数 | 开始文件传输，固件 ≥ 0.11.0。0.17.0 起 sha256 可省，offset 用于续传。本 App 要求固件 ≥ 0.17.0 |
+| fileBeginPacket (9) | `FileBeginPacket{transferId, name, size, sha256, mime, offset}`，name ≤ 120 B、mime ≤ 40 B（均为 UTF-8 字节数），sha256 32 B 或空，offset 为已暂存字节数 | 开始文件传输，固件 ≥ 0.11.0。0.17.0 起 sha256 可省，offset 用于续传。本 App 要求固件 ≥ 0.18.0 |
 | fileChunkPacket (10) | `FileChunkPacket{transferId, offset, data}`，data ≤ 420 B | 文件分片 |
 | fileEndPacket (11) | `FileEndPacket{transferId, sha256}`，sha256 32 B 或空 | 校验 SHA、写盘、USB 重新枚举 |
 | fileAbortPacket (12) | `FileAbortPacket{transferId}` | 放弃当前传输 |
@@ -258,7 +258,7 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 
 ### 文件传输流程（固件 ≥ 0.11.0，暂存路径 ≥ 0.17.0）
 
-**版本门槛。** ToothBrush App 只接受固件 ≥ 0.17.0（`MIN_FIRMWARE_VERSION`）。旧固件仍按下面第 2 步的旧形状工作，但 App 不会连它。兼容范围与升级步骤见 [WEBAPP.md](WEBAPP.md)「固件版本兼容」。
+**版本门槛。** ToothBrush App 只接受固件 ≥ 0.18.0（`MIN_FIRMWARE_VERSION`）。旧固件仍按下面第 2 步的旧形状工作，但 App 不会连它。兼容范围与升级步骤见 [WEBAPP.md](WEBAPP.md)「固件版本兼容」。
 
 1. App 加密发送 `fileCapsRequest{streaming=true}`，固件回 `FILE_CAPS`。`maxFile` 是本次
    传输的实际上限。

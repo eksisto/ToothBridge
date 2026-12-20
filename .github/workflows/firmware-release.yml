@@ -243,47 +243,32 @@ jobs:
             release-artifacts/manifest.json.sig
           body: |
             Firmware images for ${{ github.ref_name }}. These images report
-            firmware version 0.17.0, the floor the current app requires.
+            firmware version 0.18.0, the floor the current app requires.
 
-            **Changes since fw-v1.0.0 (firmware 0.15.0)**
+            **Changes since fw-v1.1.0 (firmware 0.17.0)**
 
-            - Encrypted storage. Files received over BLE land in `UPLOADS/` on an
-              AES-256-XTS volume. The target host sees that volume as a read-only
-              USB drive. `4MB_MBEDTLS_LED48_MSC` carries a 2.4 MB storage
-              partition. The other images keep their previous layout.
-            - Large files. The SHA-256 digest moved to `FILE_END`, and chunks are
-              acknowledged every eight. On a microSD build a resend after a
-              reconnect continues from the last acknowledged offset. The staging
-              area sits at the tail of the card (256 MiB by default). The
-              internal volume keeps the whole file in PSRAM.
-            - microSD. Hot-plug switches between the card and the internal
-              volume. The volume header records the layout, and the App can
-              format a card the firmware cannot mount. A card is never formatted
-              automatically.
-            - Boot keys. Before this fix, boot-time key generation had only the
-              RC_FAST clock. The bootloader left the ADC block in reset, and the
-              RF source starts only with the Bluetooth controller. Key
-              generation now also uses the SAR ADC entropy source.
-            - Link handling. Connection handle 0 is a valid link. A too-small MTU
-              is reported as `HANDSHAKE_MTU_TOO_SMALL`, and duplicate handshake
-              fragments are ignored. A rejected fragment drops the half message
-              instead of poisoning the next one.
-            - Input. A stuck key or button is released, unsent text is replayed,
-              and the text path stays on US ASCII.
-            - Logging. Client session ids appear on firmware lines, and handshake
-              fragments are logged at one in eight. Session secrets and user
-              input stay out of the UART log.
-            - New build variants `8mb_mbedtls_sd_efuse` /
-              `16mb_mbedtls_sd_efuse` and `8mb_mbedtls_sd_flashenc` /
-              `16mb_mbedtls_sd_flashenc` keep the device master key in eFuse or
-              hardware-encrypt the internal volume. They need provisioning before
-              first boot.
-            - `16MB_ATECC_SD` and `8MB_ATECC_SD` are the ToothBridge custom
-              board images (`hardware/ToothBridge/`, 16 MB / 8 MB flash,
-              ATECC608B, microSD). They wrap the
-              suite-2 ML-DSA-65 identity with a KEK in a locked ATECC data slot;
-              provision the chip with `tools/atecc_provision` before deployment
-              (see `docs/ATECC_TEST.md`).
+            - Handshake fragments. CHALLENGE now carries the largest
+              transmitter-to-board handshake fragment the current ATT MTU
+              allows (`ResponsePacket.maxHandshakeFragmentBytes`,
+              `min(420, mtu - 96)`). New clients use it; older clients ignore
+              the field and keep their own sizing.
+            - ATECC608B identity wrap. On ATECC builds the suite-2 ML-DSA-65
+              identity private key is wrapped with AES-256-GCM under a
+              per-chip KEK in a locked ATECC data slot, and existing v1
+              plaintext entries migrate on load. Provision the chip with
+              `tools/atecc_provision` before deployment (see
+              `docs/ATECC_TEST.md`); an unprovisioned chip logs a warning and
+              keeps the v1 identity. `TOOTHPASTE_ATECC_DIAG` adds read-only
+              boot diagnostics.
+            - Board images. `16MB_ATECC_SD` and `8MB_ATECC_SD` are the
+              ToothBridge custom board images (`hardware/ToothBridge/`,
+              16 MB / 8 MB flash, ATECC608B, microSD). The 8 MB non-SD images
+              and the 4 MB GPIO10 LED image are no longer published.
+            - Deployment variants. The source tree pairs each 16 MB hardening
+              variant (`*_mbedtls_sd_efuse`, `*_mbedtls_sd_flashenc`) with an
+              8 MB counterpart. They keep the device master key in eFuse or
+              hardware-encrypt the internal volume; they need provisioning
+              before first boot and are not release assets.
 
             The software-crypto microSD variants `16mb_mbedtls_sd` and
             `8mb_mbedtls_sd` are not in this release: their card-detection pins

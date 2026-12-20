@@ -425,17 +425,16 @@ function isVersionGreaterOrEqual(version1: string, version2: string): boolean {
 
 // First firmware version this build can talk to at all.
 //
-// 0.17.0 is the floor because the file-transfer path depends on it: the App
-// sends resume offsets and an END-carried digest, and it requests the staging
-// ceiling through FileCapsRequest.streaming. None of that exists in earlier
-// firmware, so a device below the floor would fail at the first FILE_BEGIN -
-// or, worse, report the PSRAM-sized maxFile the App's staging code does not
-// expect. Rather than probe features per connection, the App states one range
-// and refuses the link below it; the Files view then names the upgrade.
+// 0.18.0 is the floor. The file-transfer path already depends on 0.17.0 (the
+// App sends resume offsets and an END-carried digest, and it requests the
+// staging ceiling through FileCapsRequest.streaming); 0.18.0 adds negotiated
+// handshake fragment sizes through ResponsePacket.maxHandshakeFragmentBytes.
+// Rather than probe features per connection, the App states one range and
+// refuses the link below it; the Files view then names the upgrade.
 //
 // It is a floor, not a pin: `supportedFirmwareVersions` appends `^`, which
 // accepts anything newer.
-export const MIN_FIRMWARE_VERSION = "0.17.0";
+export const MIN_FIRMWARE_VERSION = "0.18.0";
 
 // First firmware version that answers a VERIFY packet with PONG.
 // Older firmware silently drops VERIFY, so sending it there would only

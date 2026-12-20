@@ -434,7 +434,7 @@
         "note": "The USB disk re-enumerates after each transfer and after a card switch; the keyboard may briefly disconnect.",
         "hashing": "Hashing the file…",
         "firmwareTooOld": "Firmware {{version}} cannot work with this App; {{min}} or newer is required.",
-        "firmwareTooOldHint": "Update the device firmware, then reconnect. File transfer needs the resume and staging support that arrived in 0.17.0.",
+        "firmwareTooOldHint": "Update the device firmware, then reconnect. This build requires 0.18.0 or newer; file transfer needs the resume and staging support that arrived in 0.17.0.",
         "firmwareVersionUnknown": "unknown"
     },
     "failure": {

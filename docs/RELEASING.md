@@ -4,7 +4,7 @@
 
 | 要发布的东西 | tag 前缀 | 工作流 | Release 里的资产 |
 |---|---|---|---|
-| 固件 | `fw-v` | `.github/workflows/firmware-release.yml` | 六个 `ToothBridgeFirmware_*.bin`、`manifest.json`、`manifest.json.sig` |
+| 固件 | `fw-v` | `.github/workflows/firmware-release.yml` | 四个 `ToothBridgeFirmware_*.bin`、`manifest.json`、`manifest.json.sig` |
 | 桌面端 | `app-v` | `.github/workflows/desktop-release.yml` | Linux 安装包（deb / rpm）、Windows 安装包（NSIS `.exe`） |
 
 共用一个 `v*` 前缀时，两个工作流会被同一个 tag 触发，并都去创建那个 tag 的 Release，后写入的一方拿到 422 already_exists 失败。现在每个工作流只认自己的前缀，各建各的 Release。
@@ -57,7 +57,7 @@ python3 tools/firmware_signing_key.py show \
 
    | job | 做什么 | 失败时 |
    |---|---|---|
-   | build | 按矩阵编译六个变体，每个变体合并成一个镜像 | 该变体失败，其它变体继续（`fail-fast: false`）。整个 job 判失败，sign 和 release 跳过 |
+   | build | 按矩阵编译四个变体，每个变体合并成一个镜像 | 该变体失败，其它变体继续（`fail-fast: false`）。整个 job 判失败，sign 和 release 跳过 |
    | sign | 检查合并镜像的布局，写 `manifest.json` 并签名，用内置公钥复验 | 中止，不产生 Release |
    | release | 再验一次签名与哈希，创建 tag 对应的 Release，上传资产 | 中止，Release 里没有资产 |
 
@@ -83,7 +83,7 @@ python3 tools/firmware_signing_key.py show \
 
 ### 只构建，不发布
 
-`firmware-release.yml` 也支持手动运行。Actions → Build and Release Firmware → Run workflow，选一个分支。手动运行没有 tag，sign 和 release 会跳过，只留下六个 build artifact，用来检查编译是否通过。
+`firmware-release.yml` 也支持手动运行。Actions → Build and Release Firmware → Run workflow，选一个分支。手动运行没有 tag，sign 和 release 会跳过，只留下四个 build artifact，用来检查编译是否通过。
 
 ## 发布桌面端
 
