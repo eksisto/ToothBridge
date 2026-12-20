@@ -10,6 +10,7 @@
 #include "mbedtls/sha256.h"
 #include "pb_encode.h"
 #include "pqc.h"
+#include "secure_zero.h"
 #include "v2_transcript.h"
 
 namespace toothpaste {
@@ -48,12 +49,6 @@ uint8_t s_kemPk[kKemPkLen];
 uint8_t s_kemSk[kKemSkLen];
 uint8_t s_k0[kSsLen];
 uint8_t s_transcript[32];
-
-void secureZero(void* p, size_t n)
-{
-    volatile uint8_t* v = static_cast<volatile uint8_t*>(p);
-    while (n--) *v++ = 0;
-}
 
 // A failed v2 handshake is terminal for the connection. If this connection
 // was also enrolling a new pairing, its deferred registration is discarded:
