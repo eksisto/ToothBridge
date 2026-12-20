@@ -67,9 +67,11 @@ SuperMini 依次叠加三个 defaults 文件：
 
 首次构建需要联网。组件管理器按 `firmware/dependencies.lock` 下载 32 个依赖（含 arduino-esp32 3.3.6、esp_tinyusb），存到 `firmware/managed_components/`。该目录不入库。
 
-## 编译开源板固件（16 MB ATECC SD）
+## 编译 ToothBridge 定制板固件（ATECC SD）
 
-开源板是 `ESP32-S3-WROOM-1-N16R8`（16 MB flash + 8 MB PSRAM）+ ATECC608B + TF-123 microSD。默认变体为 `16MB_ATECC_SD`，在 `16mb_mbedtls_sd` 的布局和 SD 引脚之上关闭软件加密、启用 ATECC608B 路径和 suite 2 身份包装：
+[ToothBridge 定制板](../hardware/ToothBridge/)有 16 MB 和 8 MB 两个 flash 版本：`ESP32-S3-WROOM-1-N16R8`（16 MB flash）和 `N8R8`（8 MB flash），两者都是 8 MB octal PSRAM + ATECC608B + TF-123 microSD。默认变体分别为 `16MB_ATECC_SD` 和 `8MB_ATECC_SD`，在对应的 `*_mbedtls_sd` 布局和 SD 引脚之上关闭软件加密、启用 ATECC608B 路径和 suite 2 身份包装。每个 16 MB 构建都有对应的 8 MB 构建，文件名只把 `16mb` 换成 `8mb`。
+
+16 MB 版：
 
 ```bash
 cd firmware
@@ -79,7 +81,16 @@ idf.py -B build_16mb_atecc_sd \
   build
 ```
 
-烧录前先按 [ATECC_TEST.md](ATECC_TEST.md) 用 `tools/atecc_provision` 配置并锁定 ATECC608B；未配置的芯片仍能启动，但会打 `WARN` 并保留 v1 明文身份。该变体使用 `partitions_16mb_storage.csv`，应用偏移 `0x10000`，16 MB flash。
+8 MB 版：
+
+```bash
+idf.py -B build_8mb_atecc_sd \
+  -D SDKCONFIG=sdkconfig_8mb_atecc_sd \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.8mb_mbedtls_sd;sdkconfig.defaults.8mb_atecc_sd" \
+  build
+```
+
+烧录前先按 [ATECC_TEST.md](ATECC_TEST.md) 用 `tools/atecc_provision` 配置并锁定 ATECC608B；未配置的芯片仍能启动，但会打 `WARN` 并保留 v1 明文身份。16 MB 版使用 `partitions_16mb_storage.csv`，8 MB 版使用 `partitions_8mb_storage.csv`；应用偏移都是 `0x10000`。
 
 ## 编译 SuperMini 固件
 
@@ -195,18 +206,9 @@ grep TOOTHBRIDGE /proc/mounts   # U 盘应挂载，选项含 ro（固件以只�
 
 ## 编其他变体
 
-把命令里的 defaults 文件和两个文件名换成对应变体即可，`-B` 目录名也换新。可选变体表见 [FIRMWARE.md](FIRMWARE.md)。例如 8 MB flash + octal PSRAM 的板卡（DevKitC 等开发板）：
+把命令里的 defaults 文件和两个文件名换成对应变体即可，`-B` 目录名也换新。可选变体表见 [FIRMWARE.md](FIRMWARE.md)。
 
-```bash
-idf.py -B build_8mb \
-  -D SDKCONFIG=sdkconfig_8mb \
-  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.8mb_mbedtls" \
-  build
-```
-
-这组文件针对 octal PSRAM。SuperMini 不要用，PSRAM 模式不匹配（上文「编译方式是怎么回事」一节）。
-
-带 microSD 的 16 MB 板用 `16mb_mbedtls_sd`，分区表是 `partitions_16mb_storage.csv`：
+ToothBridge 定制板的软件加密 SD 变体用 `16mb_mbedtls_sd`（8 MB 版把 `16mb` 换成 `8mb`），分区表是 `partitions_16mb_storage.csv`（8 MB 版 `partitions_8mb_storage.csv`）：
 
 ```bash
 idf.py -B build_16mb_sd \
@@ -215,13 +217,13 @@ idf.py -B build_16mb_sd \
   build
 ```
 
-SD 引脚写在 `sdkconfig.defaults.16mb_mbedtls_sd` 里。换板时改那个文件，不要改代码。接线和 strapping 评审见 [HARDWARE_SD.md](HARDWARE_SD.md)。第一次使用前卡上没有本设备的卷，固件不会自动格式化：插卡后打开 App 的文件页，确认后点「格式化 SD 卡」。台架也可以临时加 `CONFIG_TOOTHBRIDGE_SD_FORMAT_ON_BOOT=y` 建卷（会清卡），但发布固件不要带这个选项。
+SD 引脚写在对应的 `sdkconfig.defaults.*_mbedtls_sd` 里。换板时改那个文件，不要改代码。接线和 strapping 评审见 [HARDWARE_SD.md](HARDWARE_SD.md)。第一次使用前卡上没有本设备的卷，固件不会自动格式化：插卡后打开 App 的文件页，确认后点「格式化 SD 卡」。台架也可以临时加 `CONFIG_TOOTHBRIDGE_SD_FORMAT_ON_BOOT=y` 建卷（会清卡），但发布固件不要带这个选项。
 
 这个变体把 `CONFIG_LOG_MAXIMUM_LEVEL` 固定成 INFO，覆盖基线的 VERBOSE。原因有两个：SDMMC 驱动在 VERBOSE 下每 4 KB 打约 30 行，32 GB 卡的格式化会从 24 秒拖到几十秒；更严重的是套件 2 握手期间 UART 被日志占满，NimBLE 通知缓冲区分配失败（`BLE_INIT: Malloc failed`、GATT rc=6），BOARD_SIG 分片丢失，握手直接失败。不要为了调试把这个变体改回 VERBOSE 再做连接测试。
 
 ### 加固变体
 
-两个变体只在部署时使用，不进入 Release。完整步骤和恢复办法见 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。
+两个变体只在部署时使用，不进入 Release。下面的命令以 16 MB 板为例；8 MB 板把 `16mb` 换成 `8mb`，分区表是 `partitions_8mb_storage.csv` / `partitions_8mb_storage_flashenc.csv`。完整步骤和恢复办法见 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。
 
 用 eFuse HMAC 保护主密钥：
 
@@ -252,7 +254,7 @@ idf.py -B build_16mb_sd_flashenc_efuse \
   build
 ```
 
-这个变体的 bootloader 超过 0x8000，分区表偏移是 0x9000，nvs 从 0x10000 开始，app 从 0x20000 开始。用 `idf.py -p <端口> flash` 烧录，不要套用其他变体的合并命令。第一次启动时 bootloader 生成 flash encryption 密钥并加密标记过的分区，期间不要断电。development 模式可以反复调试，release 模式不可逆，切换前先读完 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。
+这个变体的 bootloader 超过 0x8000，分区表偏移是 0x9000，nvs 从 0x10000 开始，app 从 0x20000 开始（8 MB 和 16 MB 相同）。用 `idf.py -p <端口> flash` 烧录，不要套用其他变体的合并命令。第一次启动时 bootloader 生成 flash encryption 密钥并加密标记过的分区，期间不要断电。development 模式可以反复调试，release 模式不可逆，切换前先读完 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。
 
 这个变体显式设置 `CONFIG_NVS_ENCRYPTION=n`。IDF 在 flash encryption 开启时默认打开 NVS 加密，但分区表没有 `nvs_keys` 分区，`nvs_flash_init()` 会返回 `ESP_ERR_INVALID_ARG`，配对和设备名都写不进去。要加密 NVS，按 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)「NVS 与配对」加 `nvs_keys` 或用 HMAC NVS 方案。
 
@@ -294,7 +296,7 @@ python3 tools/check_firmware_layout.py --assets <目录>
 
 两个子命令默认使用 `web/src/services/firmware/firmwarePublicKey.json` 里的公钥。漏掉这个参数不会跳过验证，仍然按仓库里的公钥验。要检查别处的产物时，显式传 `--public-key`。
 
-布局检查核对三件事：0x0 处必须是 ESP 镜像头；0x8000 处必须是分区表，否则说明这是没合并的应用镜像；文件大小必须装得进目标 flash。MSC 变体还会核对其分区表不重叠、不越界。
+布局检查核对三件事：0x0 处必须是 ESP 镜像头；0x8000 处必须是分区表，否则说明这是没合并的应用镜像；文件大小必须装得进目标 flash。带存储分区的变体（8 MB / 16 MB ATECC SD、4 MB MSC）还会核对其分区表不重叠、不越界。
 
 签名需要 `cryptography >= 50`（ML-DSA-65）。发行版自带的 `python3` 通常低于这个版本，导入 `mldsa` 时会报 `ImportError`。先建 venv：`python3 -m venv .venv && .venv/bin/pip install -r tools/firmware-signing-requirements.txt`，上面的签名与校验命令都用 `.venv/bin/python`。首次使用先生成密钥对：
 

@@ -13,34 +13,35 @@
 
 | 变体文件 | flash | 加密路径 | RGB LED 引脚 |
 |---|---|---|---|
-| `sdkconfig.defaults.8mb_mbedtls` | 8 MB | 软件（mbedTLS PSA） | Kconfig 默认值 |
-| `sdkconfig.defaults.8mb_atecc` | 8 MB | 硬件（ATECC608B） | Kconfig 默认值 |
-| `sdkconfig.defaults.4mb_mbedtls_led10` | 4 MB | 软件 | GPIO 10 |
-| `sdkconfig.defaults.4mb_mbedtls_led48` | 4 MB | 软件 | GPIO 48 |
-| `sdkconfig.defaults.4mb_mbedtls_led48_msc` | 4 MB | 软件 | GPIO 48 |
+| `sdkconfig.defaults.8mb_mbedtls_sd` | 8 MB | 软件（mbedTLS PSA） | GPIO 2 |
+| `sdkconfig.defaults.8mb_atecc_sd` | 8 MB | 硬件（ATECC608B）+ 身份包装 | GPIO 2 |
+| `sdkconfig.defaults.8mb_mbedtls_sd_efuse` | 8 MB | 软件 + eFuse HMAC 主密钥 | GPIO 2 |
+| `sdkconfig.defaults.8mb_mbedtls_sd_flashenc` | 8 MB | 软件 + 硬件 flash encryption | GPIO 2 |
 | `sdkconfig.defaults.16mb_mbedtls_sd` | 16 MB | 软件 | GPIO 2 |
 | `sdkconfig.defaults.16mb_atecc_sd` | 16 MB | 硬件（ATECC608B）+ 身份包装 | GPIO 2 |
-| `sdkconfig.defaults.16mb_mbedtls_sd_efuse` | 16 MB | 软件 | GPIO 2 |
+| `sdkconfig.defaults.16mb_mbedtls_sd_efuse` | 16 MB | 软件 + eFuse HMAC 主密钥 | GPIO 2 |
 | `sdkconfig.defaults.16mb_mbedtls_sd_flashenc` | 16 MB | 软件 + 硬件 flash encryption | GPIO 2 |
+| `sdkconfig.defaults.4mb_mbedtls_led48` | 4 MB | 软件 | GPIO 48 |
+| `sdkconfig.defaults.4mb_mbedtls_led48_msc` | 4 MB | 软件 | GPIO 48 |
 
-`4mb_mbedtls_led48_msc` 和 `16mb_atecc_sd` 不单独使用。SuperMini 依次叠加三个 defaults 文件：`sdkconfig.defaults`、`4mb_mbedtls_led48`、`4mb_mbedtls_led48_msc`。开源板（N16R8 + ATECC608B + microSD）的默认变体 `16MB_ATECC_SD` 叠加 `sdkconfig.defaults`、`sdkconfig.defaults.16mb_mbedtls_sd`、`sdkconfig.defaults.16mb_atecc_sd`；最后一个文件关闭软件加密、启用 ATECC608B 路径和 suite 2 身份包装。编译命令见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)。
+SuperMini 开发板没有 ATECC608B 和 microSD 卡槽，它的变体只走软件加密，不带 ATECC 与 SD 配置。`4mb_mbedtls_led48_msc` 和 `8mb_atecc_sd`、`16mb_atecc_sd` 不单独使用。SuperMini 依次叠加三个 defaults 文件：`sdkconfig.defaults`、`4mb_mbedtls_led48`、`4mb_mbedtls_led48_msc`。
 
-`16mb_mbedtls_sd` 叠加在 `sdkconfig.defaults` 上，给带 microSD 的 16 MB 板用。它同时启用 MSC、SD 后端、`partitions_16mb_storage.csv`，并填入 TF-123 参考接线的引脚与状态 LED 的 GPIO 2。换板时只改这个文件里的引脚。板级接线与评审见 [HARDWARE_SD.md](HARDWARE_SD.md)。
+[ToothBridge 定制板](../hardware/ToothBridge/)有 8 MB 和 16 MB flash 两个版本（`ESP32-S3-WROOM-1-N8R8` / `N16R8`），都带 ATECC608B 和 TF-123 microSD。每个 16 MB 变体都有对应的 8 MB 变体，文件名只把 `16mb` 换成 `8mb`，加密路径和存储配置相同。默认变体分别为 `8MB_ATECC_SD` 和 `16MB_ATECC_SD`，叠加 `sdkconfig.defaults`、对应的 `*_mbedtls_sd`、对应的 `*_atecc_sd`；最后一个文件关闭软件加密、启用 ATECC608B 路径和 suite 2 身份包装。编译命令见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)。
 
-`16mb_mbedtls_sd_efuse` 叠加在 SD 变体上，把主密钥来源换成 eFuse HMAC。它需要先烧录 eFuse 密钥，步骤见 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。`16mb_mbedtls_sd_flashenc` 也叠加在 SD 变体上，改用 ESP32-S3 flash encryption 加密 `storage` 分区。内部卷跳过软件 XTS，SD 卡保留软件 XTS。它把 NVS 移到 0x10000，配对身份会丢，第一次启动后要重新配对。换掉主密钥来源（NVS 与 eFuse 互换）会让设备改用另一把主密钥，NVS 密钥源下 NVS 分区移到 0x10000 也一样，旧 SD 卡需要格式化。从 eFuse 变体切到 flashenc + eFuse 时主密钥不变，卡可以继续用。
+`8mb_mbedtls_sd` 和 `16mb_mbedtls_sd` 叠加在 `sdkconfig.defaults` 上，给 ToothBridge 定制板用。它们同时启用 MSC、SD 后端，并填入 TF-123 参考接线的引脚与状态 LED 的 GPIO 2，区别只在 flash 容量和分区表（`partitions_8mb_storage.csv` / `partitions_16mb_storage.csv`）。换板时只改 SD 配置文件里的引脚。板级接线与评审见 [HARDWARE_SD.md](HARDWARE_SD.md)。
 
-部署时把 `16mb_mbedtls_sd_efuse` 接在 flashenc 文件后面，就是推荐的组合：硬件加密内部 flash + eFuse 主密钥。两个加固变体都只给部署使用，不作为 Release 资产发布。
+`8mb_mbedtls_sd_efuse` / `16mb_mbedtls_sd_efuse` 叠加在对应 SD 变体上，把主密钥来源换成 eFuse HMAC。它需要先烧录 eFuse 密钥，步骤见 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。`8mb_mbedtls_sd_flashenc` / `16mb_mbedtls_sd_flashenc` 也叠加在对应 SD 变体上，改用 ESP32-S3 flash encryption 加密 `storage` 分区。内部卷跳过软件 XTS，SD 卡保留软件 XTS。它把 NVS 移到 0x10000，配对身份会丢，第一次启动后要重新配对。换掉主密钥来源（NVS 与 eFuse 互换）会让设备改用另一把主密钥，NVS 密钥源下 NVS 分区移到 0x10000 也一样，旧 SD 卡需要格式化。从 eFuse 变体切到 flashenc + eFuse 时主密钥不变，卡可以继续用。
+
+部署时把对应 flash 容量的 `*_mbedtls_sd_efuse` 接在 flashenc 文件后面，就是推荐的组合：硬件加密内部 flash + eFuse 主密钥。两个加固变体都只给部署使用，不作为 Release 资产发布。
 
 Release 产物（`ToothBridgeFirmware_*.bin`）与变体文件的对应关系：
 
 | 产物 | 依次叠加的 defaults 文件 |
 |---|---|
-| `16MB_ATECC_SD` | `sdkconfig.defaults` + `sdkconfig.defaults.16mb_mbedtls_sd` + `sdkconfig.defaults.16mb_atecc_sd`（开源板默认） |
-| `8MB_MBEDTLS` | `sdkconfig.defaults` + `sdkconfig.defaults.8mb_mbedtls` |
-| `8MB_ATECC` | `sdkconfig.defaults` + `sdkconfig.defaults.8mb_atecc` |
-| `4MB_MBEDTLS_LED10` | `sdkconfig.defaults` + `sdkconfig.defaults.4mb_mbedtls_led10` |
-| `4MB_MBEDTLS_LED48` | `sdkconfig.defaults` + `sdkconfig.defaults.4mb_mbedtls_led48` |
-| `4MB_MBEDTLS_LED48_MSC` | `sdkconfig.defaults` + `sdkconfig.defaults.4mb_mbedtls_led48` + `sdkconfig.defaults.4mb_mbedtls_led48_msc` |
+| `16MB_ATECC_SD` | `sdkconfig.defaults` + `sdkconfig.defaults.16mb_mbedtls_sd` + `sdkconfig.defaults.16mb_atecc_sd`（ToothBridge 定制板默认） |
+| `8MB_ATECC_SD` | `sdkconfig.defaults` + `sdkconfig.defaults.8mb_mbedtls_sd` + `sdkconfig.defaults.8mb_atecc_sd`（ToothBridge 定制板默认） |
+| `4MB_MBEDTLS_LED48` | `sdkconfig.defaults` + `sdkconfig.defaults.4mb_mbedtls_led48`（SuperMini） |
+| `4MB_MBEDTLS_LED48_MSC` | `sdkconfig.defaults` + `sdkconfig.defaults.4mb_mbedtls_led48` + `sdkconfig.defaults.4mb_mbedtls_led48_msc`（SuperMini，带内部存储卷） |
 
 发布由 `.github/workflows/firmware-release.yml` 完成，由 `fw-v*` tag 触发。工作流先把每个变体的三部分合并成一个镜像，用 `tools/check_firmware_layout.py` 检查布局，再用 ML-DSA-65 对 `manifest.json` 签名（`tools/sign_firmware.py`）。网页端和桌面端的更新界面只列出签名验证通过的镜像，见 [PROTOCOL.md](PROTOCOL.md)「发布清单」。自己编译的固件不经过这些检查，用 `idf.py flash`、esptool 或更新界面的「本地固件文件」入口写入，见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)「自己编译的固件不需要签名」。
 
@@ -69,7 +70,7 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 | `TOOTHPASTE_RGB_LED_PIN` | WS2812 数据线 GPIO，默认 12 |
 | `TOOTHPASTE_MSC_SPIKE` | 暴露只读 USB MSC 卷。同时 `select MBEDTLS_HKDF_C`，因为 `storage` 组件用 HKDF-SHA256 派生卷密钥的包装密钥 |
 | `TOOTHPASTE_ATECC_DIAG` | 只在 ATECC 构建可见，默认 n。启动时只读打印配置区、序列号、计数器初值和两次 `atcab_random()` 结果，用于来料与配置区诊断 |
-| `TOOTHPASTE_ATECC_IDENTITY_WRAP` | 只在 ATECC 构建可见，Kconfig 默认 n；`sdkconfig.defaults.8mb_atecc` 和 `sdkconfig.defaults.16mb_atecc_sd` 置 y。把 suite 2 的 ML-DSA-65 身份私钥用 ATECC 数据槽里的 KEK 包装后存 NVS。芯片需按 [ATECC_TEST.md](ATECC_TEST.md) 配置并锁定配置区、数据区和 KEK 槽 |
+| `TOOTHPASTE_ATECC_IDENTITY_WRAP` | 只在 ATECC 构建可见，Kconfig 默认 n；`sdkconfig.defaults.8mb_atecc_sd` 和 `sdkconfig.defaults.16mb_atecc_sd` 置 y。把 suite 2 的 ML-DSA-65 身份私钥用 ATECC 数据槽里的 KEK 包装后存 NVS。芯片需按 [ATECC_TEST.md](ATECC_TEST.md) 配置并锁定配置区、数据区和 KEK 槽 |
 | `TOOTHPASTE_ATECC_KEK_SLOT` | 身份包装使用的数据槽，范围 8–15，默认 15。槽位须由配置模板配成可读数据槽，KEK 在数据区锁定前写入并单独锁槽；不匹配或未写入时固件保持 v1 明文并打 `WARN` |
 | `TOOTHBRIDGE_SD_ENABLE` | 启用 microSD 后端。只在 `TOOTHPASTE_MSC_SPIKE=y` 时出现。引脚、总线宽度、频率和卡检测见其下子选项 |
 | `TOOTHBRIDGE_SD_FORMAT_ON_BOOT` | 台架专用，每次启动格式化 SD 卡，会清卡。发布构建保持 n |
@@ -82,7 +83,7 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 
 ### ATECC 身份包装
 
-`TOOTHPASTE_ATECC_IDENTITY_WRAP=y` 时，`ble` 组件编译 `identity_wrap` 与 `atecc_kek`，把 suite 2 的 ML-DSA-65 私钥用 AES-256-GCM 包装后写入 NVS：包装密钥由 ATECC608B 数据槽中的每芯片 KEK 经 HKDF-SHA256 派生，salt 与 AAD 绑定芯片序列号。软件构建和非包装 ATECC 构建不链接这些源文件。`8mb_atecc` 与 `16mb_atecc_sd` 发布变体默认启用；`8mb_mbedtls`、4 MB 和 16 MB 软件 SD 变体不启用。启用前按 [ATECC_TEST.md](ATECC_TEST.md) 的配置边界写入模板、锁定配置区、写入 KEK、锁定数据区和 KEK 槽；`tools/atecc_provision` 提供完成这套流程的烧录固件，用法见该目录的 `README.md`。
+`TOOTHPASTE_ATECC_IDENTITY_WRAP=y` 时，`ble` 组件编译 `identity_wrap` 与 `atecc_kek`，把 suite 2 的 ML-DSA-65 私钥用 AES-256-GCM 包装后写入 NVS：包装密钥由 ATECC608B 数据槽中的每芯片 KEK 经 HKDF-SHA256 派生，salt 与 AAD 绑定芯片序列号。软件构建和非包装 ATECC 构建不链接这些源文件。`8mb_atecc_sd` 与 `16mb_atecc_sd` 发布变体默认启用；`8mb_mbedtls_sd`、`16mb_mbedtls_sd`、4 MB 和加固变体不启用。启用前按 [ATECC_TEST.md](ATECC_TEST.md) 的配置边界写入模板、锁定配置区、写入 KEK、锁定数据区和 KEK 槽；`tools/atecc_provision` 提供完成这套流程的烧录固件，用法见该目录的 `README.md`。
 
 KEK 在配置区锁定后用 `atcab_random()` 生成并写入 `TOOTHPASTE_ATECC_KEK_SLOT`，然后锁定数据区并单独锁定 KEK 槽（`atcab_lock_data_slot`）。数据区锁定不会锁住未锁的槽，必须单独锁 KEK 槽才能阻止后续 Write 覆盖。固件运行期只读取已写入的 KEK，要求配置区和数据区都已锁定：数据区未锁时 `atcab_read_zone()` 返回 `-12`，`atecc_kek` 会记录错误，`pqc_identity` 打 `WARN` 并保留 v1 明文，不阻塞启动；KEK 槽未单独锁定时 `atecc_kek` 会打警告。数据区锁定后 `GenKey` 只返回已有私钥对应的公钥，不生成新私钥；当前固件的新配对走 suite 2，不调用 `GenKey`。
 

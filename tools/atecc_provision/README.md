@@ -8,9 +8,9 @@
 - 配置区锁定、数据区锁定和 KEK 槽锁定都**不可逆**。运行前确认目标芯片和板型。
 - 工具不打印 KEK 明文。
 - 需要先初始化仓库子模块 `firmware/components/esp-cryptoauthlib`。
-- 默认按项目开源板 ToothBridge `ESP32-S3-WROOM-1(N16R8)` 配置：16 MB flash、ATECC608B 在
-  `SDA=GPIO41`、`SCL=GPIO40`、I2C 地址 `0xC0`。其他板型改 `sdkconfig.defaults` 里的
-  `CONFIG_ESPTOOLPY_FLASHSIZE_*` 和 `CONFIG_ATCA_I2C_*`，再构建。
+- 默认按 [ToothBridge 定制板](../../hardware/ToothBridge/) `ESP32-S3-WROOM-1(N16R8)` 配置：16 MB flash、ATECC608B 在
+  `SDA=GPIO41`、`SCL=GPIO40`、I2C 地址 `0xC0`。8 MB ToothBridge 定制板把 `CONFIG_ESPTOOLPY_FLASHSIZE_*`
+  改成 8 MB；其他板型同时改 `CONFIG_ATCA_I2C_*`，再构建。
 - 如果主固件改了 `TOOTHPASTE_ATECC_KEK_SLOT`，同步修改 `main/main.cpp` 的 `kKekSlot`。
 
 ## 构建与烧录
@@ -24,15 +24,15 @@ idf.py -B build build
 
 烧录时只把应用二进制写到板子现有固件的 app 分区，保留原 bootloader、分区表和 NVS：
 
-- 标准 16 MB 板（`partitions_16mb_storage.csv`）和 8 MB/4 MB 变体，app 偏移为 `0x10000`：
+- 标准 16 MB / 8 MB 板（`partitions_16mb_storage.csv` / `partitions_8mb_storage.csv`）和 4 MB 变体，app 偏移为 `0x10000`：
 
   ```bash
   python -m esptool --chip esp32s3 --port <端口> -b 460800 \
     write_flash 0x10000 build/atecc_provision.bin
   ```
 
-- 16 MB flash encryption 变体 app 偏移为 `0x20000`，必须按 [docs/FIRMWARE_BUILD.md](../../docs/FIRMWARE_BUILD.md)
-  带 `--encrypt` 烧录，不要按明文方式覆盖加密镜像：
+- 16 MB / 8 MB flash encryption 变体 app 偏移为 `0x20000`，必须按 [docs/FIRMWARE_BUILD.md](../../docs/FIRMWARE_BUILD.md)
+  带 `--encrypt` 烧录，不要按明文方式覆盖加密镜像（`--flash_size` 按板子改为 16MB 或 8MB）：
 
   ```bash
   python -m esptool --chip esp32s3 --port <端口> -b 460800 \

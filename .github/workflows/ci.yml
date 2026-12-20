@@ -36,6 +36,8 @@ jobs:
         run: pip install --quiet pyyaml
       - name: Check workflows
         run: tools/test_workflows.sh
+      - name: Check firmware layout gate
+        run: tools/test_firmware_layout.sh
 
   firmware-manifest:
     name: Firmware manifest signing
@@ -298,8 +300,11 @@ jobs:
             defaults: sdkconfig.defaults;sdkconfig.defaults.4mb_mbedtls_led48
           - config: 4MB_MBEDTLS_LED48_MSC
             defaults: sdkconfig.defaults;sdkconfig.defaults.4mb_mbedtls_led48;sdkconfig.defaults.4mb_mbedtls_led48_msc
-          - config: 8MB_ATECC
-            defaults: sdkconfig.defaults;sdkconfig.defaults.8mb_atecc
+          # ToothBridge custom board. Every 16 MB build has an 8 MB counterpart.
+          - config: 8MB_ATECC_SD
+            defaults: sdkconfig.defaults;sdkconfig.defaults.8mb_mbedtls_sd;sdkconfig.defaults.8mb_atecc_sd
+          - config: 8MB_MBEDTLS_SD
+            defaults: sdkconfig.defaults;sdkconfig.defaults.8mb_mbedtls_sd
           - config: 16MB_ATECC_SD
             defaults: sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_atecc_sd
           - config: 16MB_MBEDTLS_SD
@@ -307,14 +312,19 @@ jobs:
           # Hardening variants. They are not release assets: one needs an eFuse
           # key burned before first boot, the other cannot be re-flashed in
           # plaintext once flash encryption is active. Compiling them here keeps
-          # a Kconfig or CMake break from reaching the bench, and keeps the
-          # existing no-SD variants in the matrix.
+          # a Kconfig or CMake break from reaching the bench.
+          - config: 8MB_MBEDTLS_SD_EFUSE
+            defaults: sdkconfig.defaults;sdkconfig.defaults.8mb_mbedtls_sd;sdkconfig.defaults.8mb_mbedtls_sd_efuse
+          - config: 8MB_MBEDTLS_SD_FLASHENC
+            defaults: sdkconfig.defaults;sdkconfig.defaults.8mb_mbedtls_sd;sdkconfig.defaults.8mb_mbedtls_sd_flashenc
+          # Recommended production combination: hardware-encrypted internal
+          # flash and an eFuse-bound master key for both media.
+          - config: 8MB_MBEDTLS_SD_FLASHENC_EFUSE
+            defaults: sdkconfig.defaults;sdkconfig.defaults.8mb_mbedtls_sd;sdkconfig.defaults.8mb_mbedtls_sd_flashenc;sdkconfig.defaults.8mb_mbedtls_sd_efuse
           - config: 16MB_MBEDTLS_SD_EFUSE
             defaults: sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_efuse
           - config: 16MB_MBEDTLS_SD_FLASHENC
             defaults: sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_flashenc
-          # Recommended production combination: hardware-encrypted internal
-          # flash and an eFuse-bound master key for both media.
           - config: 16MB_MBEDTLS_SD_FLASHENC_EFUSE
             defaults: sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_flashenc;sdkconfig.defaults.16mb_mbedtls_sd_efuse
     steps:

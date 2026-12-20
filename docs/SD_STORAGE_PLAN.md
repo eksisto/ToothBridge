@@ -80,7 +80,7 @@
 |---|---|---|
 | 目标芯片 | ESP32-S3 | 支持 SDMMC、AES 硬件加速、XTS-AES flash encryption |
 | SuperMini | 4 MB flash + 2 MB quad PSRAM | 台架验证用，内部存储分区 2.4 MB |
-| 自定义板 | 16 MB flash，4-bit SDMMC 接线 | 引脚全部可配，见第 12 节。分区表用 16 MB 版 |
+| [ToothBridge 定制板](../hardware/ToothBridge/) | 16 MB flash，4-bit SDMMC 接线 | 引脚全部可配，见第 12 节。分区表用 16 MB 版 |
 | ESP-IDF | 5.5.4 | SDMMC 支持 GPIO matrix，mbedTLS 有 XTS |
 | FatFS | `CONFIG_FATFS_SECTOR_4096=y`，`FF_MIN_SS=512` | 512 B 扇区可以工作 |
 | FatFS 卷数 | `CONFIG_FATFS_VOLUME_COUNT=2` | 内部 + SD 两个卷够用 |
@@ -109,8 +109,8 @@
 2. **FAT32 文件上限 4 GB。** 协议里的 `uint32 size` 也是 4 GB 上限。即使做流式，单文件也不能超过 4 GB - 1。
 3. **MSC 是只读的。** 主机不能写卷。所有写入只来自 BLE。这简化了并发，但也意味着格式化、清空只能由 App 触发。
 4. **卡拔出时 FatFS 可能正在写。** 必须能检测、放弃、切换，并防止半写状态被当作正常卷挂载。
-5. **内部存储分区只有 2.4 MB（SuperMini）。** 回退卷只能放小文件。自定义板可以给更大的分区。
-6. **GPIO3 和 GPIO46 是 strapping 引脚。** 自定义板把 CLK 放在 GPIO46，把卡检测放在 GPIO3。上电瞬间的电平会影响启动模式或 JTAG 源选择，需要硬件确认。见 12.3。
+5. **内部存储分区只有 2.4 MB（SuperMini）。** 回退卷只能放小文件。ToothBridge 定制板可以给更大的分区。
+6. **GPIO3 和 GPIO46 是 strapping 引脚。** ToothBridge 定制板把 CLK 放在 GPIO46，把卡检测放在 GPIO3。上电瞬间的电平会影响启动模式或 JTAG 源选择，需要硬件确认。见 12.3。
 
 ## 3. Agent 规划评审
 
@@ -887,7 +887,7 @@ CONFIG_TOOTHBRIDGE_SD_CD_PULL=0
 ### 8.3 分区表
 
 - SuperMini 继续用 `partitions_4mb_storage.csv`：1.5 MB app + 2.4 MB storage。
-- 自定义板是 16 MB flash，用 `partitions_16mb_storage.csv`：
+- ToothBridge 定制板是 16 MB flash，用 `partitions_16mb_storage.csv`：
 
 ```
 # 16 MB flash, app 3 MB, internal storage ~12.94 MB
@@ -902,14 +902,14 @@ storage,  data, fat,     0x310000, 0xCF0000,
 
 - 如果模块是 16 MB flash + 8 MB octal PSRAM（常见 N16R8），沿用基线 `sdkconfig.defaults` 的 octal PSRAM 配置，只覆盖 flash size 和分区表。
 - 如果模块是 N16R2/R4（quad PSRAM），按 4 MB 变体的 `CONFIG_SPIRAM_MODE_QUAD` 配置改。PSRAM 模式选错会导致启动时找不到 PSRAM，文件缓冲分配失败。
-- 8 MB 板仍可用 `partitions_8mb_storage.csv`，例如：
+- 8 MB ToothBridge 定制板用 `partitions_8mb_storage.csv`（app 3 MB + storage 约 4.94 MB）：
 
 ```
 # Name,   Type, SubType, Offset,   Size,     Flags
 nvs,      data, nvs,     0x9000,   0x6000,
 phy_init, data, phy,     0xf000,   0x1000,
-factory,  app,  factory, 0x10000,  0x200000,
-storage,  data, fat,     0x210000, 0x3F0000,
+factory,  app,  factory, 0x10000,  0x300000,
+storage,  data, fat,     0x310000, 0x4F0000,
 ```
 
 `storage` 分区必须存在，否则卡拔出后没有回退卷。如果选择硬件 flash encryption 变体，`storage` 行加 `encrypted` 标记，并确认 bootloader 配置匹配。
@@ -917,8 +917,8 @@ storage,  data, fat,     0x210000, 0x3F0000,
 ### 8.4 构建与发布
 
 - SuperMini 台架沿用三个 defaults 文件：`sdkconfig.defaults` + `sdkconfig.defaults.4mb_mbedtls_led48` + `sdkconfig.defaults.4mb_mbedtls_led48_msc`。
-- 自定义板变体：`sdkconfig.defaults.16mb_mbedtls_sd`。设置 `CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y`、`CONFIG_ESPTOOLPY_FLASHSIZE="16MB"`、`CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16mb_storage.csv"`，并填入板级 SD 引脚。
-- 生产加固变体叠加在 SD 变体上：`sdkconfig.defaults.16mb_mbedtls_sd_efuse`（eFuse HMAC 主密钥）与 `sdkconfig.defaults.16mb_mbedtls_sd_flashenc`（flash encryption，`partitions_16mb_storage_flashenc.csv`）。flash encryption 变体保持软件加密开启，内部卷因分区标记 `encrypted` 自动跳过 XTS，SD 卡继续用软件 XTS。两个变体不进入 Release 资产，只由 CI 编译并在部署时手工刷入。
+- ToothBridge 定制板变体：`sdkconfig.defaults.8mb_mbedtls_sd` / `sdkconfig.defaults.16mb_mbedtls_sd` 分别用于 8 MB 和 16 MB flash 版本，设置 flash size 和 `partitions_8mb_storage.csv` / `partitions_16mb_storage.csv`，并填入板级 SD 引脚。
+- 生产加固变体叠加在 SD 变体上：`sdkconfig.defaults.8mb_mbedtls_sd_efuse` / `16mb_mbedtls_sd_efuse`（eFuse HMAC 主密钥）与 `sdkconfig.defaults.8mb_mbedtls_sd_flashenc` / `16mb_mbedtls_sd_flashenc`（flash encryption，`partitions_8mb_storage_flashenc.csv` / `partitions_16mb_storage_flashenc.csv`）。flash encryption 变体保持软件加密开启，内部卷因分区标记 `encrypted` 自动跳过 XTS，SD 卡继续用软件 XTS。两个加固变体不进入 Release 资产，只由 CI 编译并在部署时手工刷入。
 - flash encryption 的 bootloader 约 0x8160 字节，超过默认 0x8000 间隔，所以该变体的分区表偏移是 0x9000，nvs 从 0x10000、app 从 0x20000 开始。合并镜像的命令与其他变体不同。
 - `storage` 组件只在 `CONFIG_TOOTHPASTE_MSC_SPIKE=y` 时参与编译。HID-only 构建继续用 `mscSpike` 的桩，不把 SD/FatFS/XTS 代码带进来。
 - `FIRMWARE_VERSION` 从 0.15.0 升到 0.16.0。`FILE_CAPS.protocol` 在阶段 3 升到 2，阶段 4 用 flags bit4 表示流式，不另升协议。
@@ -976,7 +976,7 @@ storage,  data, fat,     0x210000, 0x3F0000,
 | 启动选卷：卡可用则用卡，否则回退内部 | `StorageManager::open(kActive)` | 同上 |
 | SD 卷无效时只报告，不自动格式化 | `StorageManager::open/format` | 同上 |
 | 台架选项：启动时格式化 SD | `TOOTHBRIDGE_SD_FORMAT_ON_BOOT` | 固件编译（`=y` 与 `=n` 各编一次） |
-| 16 MB 板的分区表与 defaults | `partitions_16mb_storage.csv`、`sdkconfig.defaults.16mb_mbedtls_sd` | 16 MB 变体编译 |
+| 8 MB / 16 MB 板的分区表与 defaults | `partitions_8mb_storage.csv` / `partitions_16mb_storage.csv`、`sdkconfig.defaults.8mb_mbedtls_sd` / `16mb_mbedtls_sd` | 8 MB / 16 MB 变体编译 |
 
 **设备侧已验证（2026-12-13，16 MB 板 + 32 GB microSD）。** 接线是 TF-123 参考接法：CLK IO46、CMD IO13、D0/D1/D2/D3 IO11/IO9/IO21/IO14、CD IO3 高有效、外部 10 kΩ 下拉。
 
@@ -1140,7 +1140,7 @@ storage,  data, fat,     0x210000, 0x3F0000,
 | NVS 明文来源保持默认 | `TOOTHBRIDGE_KEYSTORE_NVS` | 现有 `storage_keystore_test.cpp` |
 | 主密钥来源选择与 key block 编号 | `TOOTHBRIDGE_KEYSTORE`、`TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC_KEY_ID` | 变体编译，真机 eFuse summary |
 | 软件 XTS 可跳过由硬件加密的内部卷 | `internal_data_encrypted_by_platform`、`PassthroughXtsCipher` | `storage_manager_test.cpp` + 真机内部卷格式化 |
-| 可选 flash encryption 变体 | `partitions_16mb_storage_flashenc.csv`、`sdkconfig.defaults.16mb_mbedtls_sd_flashenc` | 真机首次加密、`--encrypt` 重刷、SD/内部卷 |
+| 可选 flash encryption 变体 | `partitions_8mb_storage_flashenc.csv` / `partitions_16mb_storage_flashenc.csv`、`sdkconfig.defaults.8mb_mbedtls_sd_flashenc` / `16mb_mbedtls_sd_flashenc` | 真机首次加密、`--encrypt` 重刷、SD/内部卷 |
 | NVS 迁移恢复 | `main/main.cpp`、`CONFIG_NVS_ENCRYPTION=n` | 真机 NVS 页头重建，配对身份可写入 |
 | 硬件加密分区检查 | `tools/check_ciphertext_dump.py --flash-encrypted` | 真机 dump PASS |
 | provisioning、烧录、迁移和恢复步骤 | `docs/STORAGE_PROVISIONING.md` | 文档步骤与真机操作一致 |
@@ -1269,7 +1269,7 @@ storage,  data, fat,     0x210000, 0x3F0000,
 
 **阶段 3 实测摘要（2026-12-13）：** 拔卡后固件 0.65–0.80 s 切到内部卷，主机约 3 s 内看到 12.9 MiB；插回 200 ms 初始化、801 ms 切回 SD；普通格式化 24.2 s、安全擦除 25.7 s；传输中拔卡回 `FILE_ERROR` / `storage medium removed`，重插后可继续；普通格式化与安全擦除各断一次电，启动都报 `needs format`，不挂载半成品；格式化期间 `lsusb` 未消失，HID 只在结束时短暂重连。完整表格见阶段 3「设备侧已验证」。
 
-### 10.3 自定义板
+### 10.3 ToothBridge 定制板
 
 - 按原理图接 4-bit SD，20 MHz 和 40 MHz 各测一轮。
 - 用不同品牌/容量卡：8 GB、32 GB、64 GB、128 GB。确认 FAT32 格式化和挂载。
@@ -1329,7 +1329,7 @@ storage,  data, fat,     0x210000, 0x3F0000,
 | 大文件方案 B 触发 USB 复位 | HID 短暂消失 | 先做方案 A。方案 B 只在主机测试通过后采用 |
 | BLE 吞吐低 | 256 MB 要数小时 | 阶段 4 做窗口/ACK 优化，目标 ≥ 50 KiB/s。不够则考虑换传输方式 |
 | 断点续传复杂 | 重连后重复传输 | 暂存元数据 + offset，SHA 重算。先做最简单的 resume |
-| NVS 明文主密钥 | dump flash 可解内部卷 | 开发默认。生产刷 `16mb_mbedtls_sd_efuse`，主密钥从 eFuse HMAC 派生 |
+| NVS 明文主密钥 | dump flash 可解内部卷 | 开发默认。生产刷对应容量的 `*_mbedtls_sd_efuse`，主密钥从 eFuse HMAC 派生 |
 | eFuse 烧写不可逆 | 配错即报废密钥 | provisioning 文档 + 备份 + 只读校验 |
 | FAT32 无日志 | 掉电后 FAT 可能损坏 | dirty 标记 + 临时文件 + 要求格式化 |
 | XTS 无数据认证 | 卡被篡改会损坏文件 | 文档说明。需要时再加分组 MAC |
@@ -1341,7 +1341,7 @@ storage,  data, fat,     0x210000, 0x3F0000,
 
 | 项目 | 结论 | 对计划的影响 |
 |---|---|---|
-| 自定义板 flash | 16 MB | 用 `partitions_16mb_storage.csv`，app 3 MB + storage 约 12.94 MB |
+| ToothBridge 定制板 flash | 16 MB | 用 `partitions_16mb_storage.csv`，app 3 MB + storage 约 12.94 MB |
 | 大文件 | 第二阶段必须做 | 阶段 4 从"可选"改为"必须"，64 MB 实测、256 MB 设计上限，含吞吐优化和断点续传。协议上限 4 GB - 1 |
 | 跨设备用卡 | 不需要 | 保持设备主密钥绑定，换设备要求格式化 |
 | 卡座开关 | 已选 TF-123-ARP9H17，9P，G1 与 PIN4 VDD 组成常开开关 | G1 接 IO3，10 kΩ 下拉到 GND。无卡低，插卡高，`CD_ACTIVE_LEVEL=1` |

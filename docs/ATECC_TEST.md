@@ -6,8 +6,8 @@
 
 ## 基本事实
 
-- 目标芯片：ATECC608B，I2C 地址默认 7-bit `0x60`（8-bit `0xC0`），见 `firmware/sdkconfig.defaults.8mb_atecc` 的 `CONFIG_ATCA_I2C_ADDRESS`。
-- I2C 引脚：默认 SDA=GPIO41、SCL=GPIO40、100 kHz，见 `firmware/sdkconfig.defaults` 与 `firmware/sdkconfig.defaults.8mb_atecc` 的 `CONFIG_ATCA_I2C_*`。换板时以对应变体的配置为准。
+- 目标芯片：ATECC608B，I2C 地址默认 7-bit `0x60`（8-bit `0xC0`），见 `firmware/sdkconfig.defaults` 的 `CONFIG_ATCA_I2C_ADDRESS`。
+- I2C 引脚：默认 SDA=GPIO41、SCL=GPIO40、100 kHz，见 `firmware/sdkconfig.defaults` 的 `CONFIG_ATCA_I2C_*`。换板时以对应变体的配置为准。
 - 固件用法：`SecureSession` 使用 `atcab_genkey()`、`atcab_ecdh_base()`、`atcab_random()`、`atcab_kdf()`。`SlotManager` 的 `ATECC_SLOTS` 是 slot 0–7，见 `firmware/components/SecureSession/SlotManager.h`。
 - 新芯片默认状态：配置区和数据区通常都未锁定（`LockConfig=0x55`、`LockValue=0x55`），槽位是出厂默认配置。固件需要的 8 个 ECC 槽必须先按模板写入配置并锁定，才能使用。
 - CryptoAuthLib 组件位于 `firmware/components/esp-cryptoauthlib`，版本由子模块锁定。
@@ -53,7 +53,7 @@ static ATCA_STATUS init_device(uint8_t address, uint8_t info[4])
 
 探针会覆盖板子的 app 分区。烧录前先读取并保存原 app 分区内容：
 
-1. 从当前板型的 `partitions_*.csv` 查 app 偏移和大小。例如 16 MB flashenc 布局的 `factory` app 在 `0x20000`，见 `firmware/partitions_16mb_storage_flashenc.csv`。
+1. 从当前板型的 `partitions_*.csv` 查 app 偏移和大小。例如 16 MB flashenc 布局的 `factory` app 在 `0x20000`，见 `firmware/partitions_16mb_storage_flashenc.csv`；8 MB 版见 `firmware/partitions_8mb_storage_flashenc.csv`。
 2. 进入下载模式后，用 esptool `read_flash` 备份 app 分区到本地文件。加密板上读回的是 flash 原始字节。
 3. 烧入明文探针时，加密板必须带 `--encrypt`。偏移使用对应 `flash_args` 里的 app 偏移。
 4. 测试结束后把备份写回 app 分区。备份已是原始字节，写回时**不要**再加 `--encrypt`。也可以改用同配置变体编译出的 `ToothBridge.bin` 加 `--encrypt` 重刷。
@@ -151,7 +151,7 @@ ATECC608 数据手册的 Random Command 一节写明：配置区锁定前，RNG 
 
 ## 配置写入与锁定边界
 
-只读测试通过后，芯片可以认为硬件正常。要用于 `8MB_ATECC` / `16MB_ATECC_SD` 固件，还需要写入并锁定配置区：
+只读测试通过后，芯片可以认为硬件正常。要用于 `8MB_ATECC_SD` / `16MB_ATECC_SD` 固件，还需要写入并锁定配置区：
 
 1. 按目标策略生成完整 128 字节配置。固件需要 slot 0–7 为 ECC 私钥槽，`KeyConfig` 包含 `Private=1`、`KeyType=4`（P-256），`SlotConfig` 至少启用 `GEN_KEY`、`ECDH` 和 `IS_SECRET`。
 2. ATECC 发布变体默认启用 `TOOTHPASTE_ATECC_IDENTITY_WRAP`，配置模板必须把 `TOOTHPASTE_ATECC_KEK_SLOT`（默认 15，范围 8–15）配成可读的数据槽：`KeyConfig.Private=0`，`SlotConfig.IsSecret=0`、`EncryptRead=0`、`WriteConfig.Encrypt=0`，`KeyConfig.Lockable=1`。2026-12-20 的新芯片是出厂默认配置：slot 8–14 是 `SlotConfig=0x0000`、`KeyConfig=0x003c` 的普通数据槽，slot 15 是 `SlotConfig=0x8faf`（`IsSecret=1`、`LimitedUse=1`、`WriteConfig=0x8`），不能直接当 KEK 槽，必须在锁定配置区前按模板改写。默认槽位不可用或配置不匹配时，固件会拒绝 KEK 并在启动日志打 `WARN`，保留 v1 明文身份。

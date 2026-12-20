@@ -3,8 +3,9 @@
 # Stack this on top of the SD variant:
 #   idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_atecc_sd" build
 #
-# This is the open-source board configuration: ESP32-S3-WROOM-1-N16R8,
-# ATECC608B on the base defaults' I2C pins, TF-123 microSD socket.
+# This is the ToothBridge custom board configuration (hardware/ToothBridge/):
+# ESP32-S3-WROOM-1-N16R8, ATECC608B on the base defaults' I2C pins, TF-123
+# microSD socket.
 # It replaces the SD variant's software crypto with the ATECC608B path and
 # enables the suite-2 identity wrap. The ATECC keystore needs the chip to be
 # provisioned and locked first; see docs/ATECC_TEST.md and tools/atecc_provision.

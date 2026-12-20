@@ -23,10 +23,12 @@ from pathlib import Path
 
 ASSET_RE = re.compile(r"^ToothBridgeFirmware_(?P<flash>\d+MB)_(?P<variant>[A-Z0-9_]+)\.bin$")
 
-# Partition table chosen by each release variant. Variants not listed use the
-# IDF default layout from sdkconfig.defaults (no storage partition).
+# Partition table chosen by each release variant, keyed by the full asset suffix
+# "<flash>_<variant>". Variants not listed use the IDF default layout from
+# sdkconfig.defaults (no storage partition).
 VARIANT_PARTITIONS = {
     "4MB_MBEDTLS_LED48_MSC": "partitions_4mb_storage.csv",
+    "8MB_ATECC_SD": "partitions_8mb_storage.csv",
     "16MB_ATECC_SD": "partitions_16mb_storage.csv",
 }
 
@@ -128,7 +130,8 @@ def check_asset(path: Path, partitions_dir: Path) -> None:
     if data[PARTITION_TABLE_OFFSET:PARTITION_TABLE_OFFSET + 2] != b"\xaa\x50":
         raise CheckError(f"{path.name}: no partition table magic at 0x8000 (app image, not merged)")
 
-    table = VARIANT_PARTITIONS.get(match.group("variant"))
+    variant = f'{flash}_{match.group("variant")}'
+    table = VARIANT_PARTITIONS.get(variant)
     if not table:
         return
     partitions = check_partition_table(partitions_dir / table, flash_bytes)

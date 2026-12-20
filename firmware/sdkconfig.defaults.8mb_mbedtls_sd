@@ -1,0 +1,78 @@
+# Build variant: 8 MB flash, software mbedTLS, microSD backend.
+#
+# 8 MB counterpart of sdkconfig.defaults.16mb_mbedtls_sd for the ToothBridge
+# custom board (hardware/ToothBridge/): ESP32-S3-WROOM-1-N8R8 + ATECC608B +
+# TF-123 microSD. Stack on top of the base defaults:
+#   idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.8mb_mbedtls_sd" build
+#
+# The pin values below are the TF-123 reference wiring from
+# docs/SD_STORAGE_PLAN.md 12.1. They are board data: replace them with the
+# values from the actual schematic, do not add a code path for a second board.
+#
+# PSRAM: the base defaults select 8 MB octal (N16R8), which matches the N8R8
+# module's octal PSRAM.
+
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="8MB"
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHMODE="dio"
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHFREQ="80m"
+
+CONFIG_TOOTHPASTE_MSC_SPIKE=y
+CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO=y
+
+# Status RGB LED (WS2812) data line on this board.
+CONFIG_TOOTHPASTE_RGB_LED_PIN=2
+
+# Same BLE file-transfer settings as the 16 MB SD variant.
+CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=517
+CONFIG_BT_NIMBLE_LL_CFG_FEAT_LE_2M_PHY=y
+
+# 3 MB app + ~4.94 MB storage, partitions_8mb_storage.csv.
+CONFIG_PARTITION_TABLE_SINGLE_APP=n
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_8mb_storage.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions_8mb_storage.csv"
+
+# FatFS: same options as the 16 MB SD variant.
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_MAX_LFN=255
+CONFIG_FATFS_USE_LABEL=y
+CONFIG_FATFS_API_ENCODING_UTF_8=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
+
+# TF-123 socket: CLK IO46, CMD IO13, D0..D3 IO11/9/21/14, card detect IO3.
+# The socket's switch reads high when a card is inserted, with an external
+# 10 kOhm pull-down on the board.
+CONFIG_TOOTHBRIDGE_SD_ENABLE=y
+CONFIG_TOOTHBRIDGE_SD_PIN_CLK=46
+CONFIG_TOOTHBRIDGE_SD_PIN_CMD=13
+CONFIG_TOOTHBRIDGE_SD_PIN_D0=11
+CONFIG_TOOTHBRIDGE_SD_PIN_D1=9
+CONFIG_TOOTHBRIDGE_SD_PIN_D2=21
+CONFIG_TOOTHBRIDGE_SD_PIN_D3=14
+CONFIG_TOOTHBRIDGE_SD_BUS_WIDTH=4
+CONFIG_TOOTHBRIDGE_SD_FREQ_KHZ=20000
+CONFIG_TOOTHBRIDGE_SD_CD_PIN=3
+CONFIG_TOOTHBRIDGE_SD_CD_ACTIVE_LEVEL=1
+CONFIG_TOOTHBRIDGE_SD_CD_PULL=0
+CONFIG_TOOTHBRIDGE_SD_FORMAT_ON_BOOT=n
+CONFIG_TOOTHBRIDGE_STORAGE_ALLOW_FORMAT_SD=y
+
+# INFO, not the base defaults' VERBOSE. At VERBOSE the SDMMC driver logs about
+# thirty lines per 4 KB transfer and every BLE packet logs several lines. At
+# 115200 baud that saturates the UART during a suite-2 handshake: NimBLE could
+# not allocate notify buffers (BLE_INIT: Malloc failed, GATT rc=6) and
+# BOARD_SIG fragments were dropped, so pairing/authentication failed. The
+# bench-format variant already used INFO for the same reason.
+CONFIG_LOG_MAXIMUM_LEVEL_INFO=y
+# CONFIG_LOG_MAXIMUM_LEVEL_VERBOSE is not set
+
+# Transfer staging area (docs/SD_STORAGE_PLAN.md phase 4). A file received over
+# BLE is written here first and copied into UPLOADS/ on FILE_END, so the host
+# keeps seeing a consistent volume and the file size is no longer bounded by
+# PSRAM. The value is part of the on-medium layout: a build with a different
+# one cannot mount a card another build formatted and reports it as needing a
+# format. 0 keeps the pre-0.17.0 layout and the PSRAM-limited path.
+CONFIG_TOOTHBRIDGE_SD_STAGING_MB=256

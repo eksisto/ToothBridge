@@ -116,14 +116,14 @@ gh release view "app-v$APP_VERSION" --repo "$REPO"
 
 ## 提前发现构建失败
 
-发布矩阵构建 5 个变体，CI 矩阵少两个（`8MB_MBEDTLS`、`4MB_MBEDTLS_LED10`）。打 tag 前先在目标分支手动跑一次发布工作流：
+发布矩阵构建 4 个变体（`16MB_ATECC_SD`、`8MB_ATECC_SD`、`4MB_MBEDTLS_LED48`、`4MB_MBEDTLS_LED48_MSC`），CI 矩阵全部覆盖，另加 8 MB / 16 MB 的 `*_mbedtls_sd` 和三个加固变体各一对。打 tag 前先在目标分支手动跑一次发布工作流：
 
 ```bash
 gh workflow run firmware-release.yml --repo "$REPO" --ref dev
 gh run list --workflow=firmware-release.yml --repo "$REPO" --limit 1
 ```
 
-手动运行没有 tag，sign 和 release 跳过，只编译 5 个变体。全绿后再打 tag。改过 workflow 时另外跑 `tools/test_workflows.sh`。
+手动运行没有 tag，sign 和 release 跳过，只编译 4 个变体。全绿后再打 tag。改过 workflow 时另外跑 `tools/test_workflows.sh`。
 
 ## 失败处理
 
@@ -146,7 +146,7 @@ gh run list --workflow=firmware-release.yml --repo "$REPO" --limit 1
 - 不手建或手改 Release，不手传资产，不手写 `web/public/firmware/`。
 - 不把私钥、seed、secret 内容写进仓库、日志或发布说明。
 - 不改 `firmwarePublicKey.json`，除非按轮换流程走完。
-- 不擅自把 `16mb_mbedtls_sd*` 加进发布矩阵。卡检测引脚绑定一块参考板接线，要加先改文档并确认用户要发。
+- 不擅自把 `*_mbedtls_sd*` 软件 SD 变体加进发布矩阵。卡检测引脚绑定一块参考板接线，要加先改文档并确认用户要发。
 - 不发布需要预置 eFuse 的加固变体。
 - 用户要求先审查时，停在未推送状态，给出 `git diff` 和 tag 计划。
 

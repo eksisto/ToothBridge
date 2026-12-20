@@ -2,7 +2,7 @@
 
 本文说明怎么为 ToothBridge 配置设备主密钥和可选的 flash encryption，以及换密钥、丢密钥和格式化后怎么恢复。设计与威胁模型见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md) 第 5 节。
 
-> 2026-12-14 在 16 MB 板 + 32 GB microSD 上验证了 eFuse 烧录、eFuse 主密钥启动、AES-256 flash encryption 首次加密、development 模式重新加密刷写、NVS 迁移恢复、SD/内部卷格式化和热插拔。release 模式、丢失 eFuse 或 flash encryption 密钥、Windows/macOS 未验证。
+> 2026-12-14 在 16 MB 板 + 32 GB microSD 上验证了 eFuse 烧录、eFuse 主密钥启动、AES-256 flash encryption 首次加密、development 模式重新加密刷写、NVS 迁移恢复、SD/内部卷格式化和热插拔。8 MB 板尚未在真机验证。release 模式、丢失 eFuse 或 flash encryption 密钥、Windows/macOS 未验证。
 
 ## 选择密钥来源
 
@@ -78,6 +78,8 @@ idf.py -B build_16mb_sd_efuse \
 idf.py -B build_16mb_sd_efuse -p <端口> flash
 ```
 
+8 MB [ToothBridge 定制板](../hardware/ToothBridge/)使用同名的 `8mb_*` 文件：`8mb_mbedtls_sd` + `8mb_mbedtls_sd_efuse`，其余步骤相同。
+
 烧录前把板子切到下载模式，步骤见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)「烧录」。
 
 首次启动的串口日志应出现：
@@ -147,7 +149,7 @@ idf.py -B build_16mb_sd_flashenc_efuse \
   build
 ```
 
-变体默认使用 development 模式，分区表在 `partitions_16mb_storage_flashenc.csv`，`storage` 行带 `encrypted`。bootloader 约 0x8160 字节，放不进默认的 0x8000，所以分区表偏移改成 0x9000，nvs 和 app 一起后移。烧录命令由 `idf.py` 自动生成，不要手动套用其他变体的 0x8000 布局。
+变体默认使用 development 模式，分区表在 `partitions_16mb_storage_flashenc.csv`（8 MB 板是 `partitions_8mb_storage_flashenc.csv`），`storage` 行带 `encrypted`。bootloader 约 0x8160 字节，放不进默认的 0x8000，所以分区表偏移改成 0x9000，nvs 和 app 一起后移。烧录命令由 `idf.py` 自动生成，不要手动套用其他变体的 0x8000 布局。8 MB 板把命令里的 `16mb` 换成 `8mb`。
 
 ### 首次烧录
 
@@ -180,7 +182,7 @@ python -m esptool --chip esp32s3 --port <端口> -b 460800 \
 
 ### 生产 release 模式
 
-确认 development 模式在目标板上完整跑通后，把 `sdkconfig.defaults.16mb_mbedtls_sd_flashenc` 改成：
+确认 development 模式在目标板上完整跑通后，把对应 flash 容量的 `sdkconfig.defaults.*_mbedtls_sd_flashenc`（`16mb` 或 `8mb`）改成：
 
 ```text
 CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y
@@ -204,11 +206,13 @@ release 模式会烧写 `DIS_DOWNLOAD_MANUAL_ENCRYPT` 等 eFuse。之后：
 esptool.py --chip esp32s3 --port <端口> erase_region 0x320000 0xCE0000
 ```
 
-偏移和长度来自 `partitions_16mb_storage_flashenc.csv`。换分区表时按新表计算。也可以整片擦除：
+偏移和长度来自 `partitions_16mb_storage_flashenc.csv`；8 MB 板是 `erase_region 0x320000 0x4E0000`，来自 `partitions_8mb_storage_flashenc.csv`。换分区表时按新表计算。也可以整片擦除：
 
 ```bash
 idf.py -B build_16mb_sd_flashenc -p <端口> erase-flash
 ```
+
+8 MB 板把 `build_16mb_sd_flashenc` 换成 `build_8mb_sd_flashenc`。
 
 整片擦除会一起删除 NVS、配对身份和 app。擦除后重新烧录并重新配对。
 
@@ -226,6 +230,8 @@ flashenc 分区表把 NVS 从 0x9000 移到 0x10000，旧配对身份不在新�
    python3 tools/check_ciphertext_dump.py storage_dump.bin --flash-encrypted \
      --partition-offset 0x320000 --partition-size 0xCE0000
    ```
+
+   上面是 16 MB 板的参数。8 MB 板把 `--partition-size` 换成 `0x4E0000`，来自 `partitions_8mb_storage_flashenc.csv`。
 
    硬件加密会把卷头也加密，所以检查方式是“明文 magic 必须不存在”，不是软件 XTS 那种“卷头 magic 必须存在”。
 4. 断电重启后卷仍可打开。

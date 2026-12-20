@@ -65,7 +65,7 @@ menu "ToothBridge"
             written before locking the data zone, and whose configuration and
             data zones are both locked. The KEK slot should also be locked
             individually; an unlocked KEK slot logs a warning and is still
-            used. The 8mb_atecc and 16mb_atecc_sd variants enable this by
+            used. The 8mb_atecc_sd and 16mb_atecc_sd variants enable this by
             default; chips that have not been provisioned log a warning and
             keep the v1 plaintext identity.
 

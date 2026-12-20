@@ -1,0 +1,23 @@
+# 8 MB flash, 3 MB app, ~4.875 MB internal storage, microSD backend, and the
+# storage partition encrypted by ESP32-S3 flash encryption.
+#
+# The storage row is marked encrypted, so the hardware decrypts it on read and
+# encrypts it on write. The matching defaults keep the software XTS layer on:
+# StorageManager applies it to the SD card and skips it for the internal
+# volume, which the flash layer already encrypts.
+#
+# NVS is not marked encrypted, and the matching defaults set
+# CONFIG_NVS_ENCRYPTION=n: IDF would otherwise default NVS encryption on and
+# fail at boot because there is no nvs_keys partition. Use the eFuse-HMAC
+# master key for storage, or add nvs_keys / the HMAC NVS scheme separately.
+#
+# The partition table sits at 0x9000 instead of 0x8000: a flash-encryption
+# bootloader is about 0x8160 bytes and does not fit the default 32 KiB gap. The
+# table offset is in sdkconfig.defaults.8mb_mbedtls_sd_flashenc and the app and
+# storage rows move up with it.
+#
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x10000,  0x6000,
+phy_init, data, phy,     0x16000,  0x1000,
+factory,  app,  factory, 0x20000,  0x300000,
+storage,  data, fat,     0x320000, 0x4E0000, encrypted

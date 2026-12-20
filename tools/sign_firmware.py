@@ -179,7 +179,7 @@ def sha256_file(path: Path) -> str:
 
 
 def label_for(name: str) -> str:
-    """"ToothBridgeFirmware_4MB_MBEDTLS_LED10.bin" -> "4MB MBEDTLS LED10"."""
+    """"ToothBridgeFirmware_4MB_MBEDTLS_LED48.bin" -> "4MB MBEDTLS LED48"."""
     stem = name[len(BOARD_PREFIX):]
     if stem.endswith(".bin"):
         stem = stem[: -len(".bin")]
