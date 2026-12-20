@@ -113,6 +113,11 @@ message ResponsePacket{
     // One encrypted HandshakePacket fragment, layout iv(12) || ciphertext || tag(16).
     // Only meaningful when responseType = HANDSHAKE_FRAGMENT.
     bytes handshakeData = 6; // 480 bytes max
+    // Payload data bytes per transmitter -> board handshake fragment on this
+    // link, computed as min(420, mtu - 96), or 0 below MTU 146. Sent in
+    // CHALLENGE. 0 or absent means the firmware did not announce it:
+    // transmitters fall back to the host MTU formula, or 104 B without one.
+    uint32 maxHandshakeFragmentBytes = 7; // 1 - 5 bytes; absent means 0
 }
 
 // One fragment of a handshake message. The fragment is serialized, encrypted

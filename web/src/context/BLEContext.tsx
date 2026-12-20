@@ -50,6 +50,7 @@ import {
     IDENTITY_CHUNK_UUIDS,
     identityCommitment,
     BoardIdentityChangedError,
+    chooseV3HandshakeFragmentBytes,
     parseIdentityPackage,
     readFirstIdentityChunk,
     supportsPqcIdentity,
@@ -57,7 +58,6 @@ import {
     V3_HANDSHAKE_TYPE,
     V3_MIN_FRAGMENT_BYTES,
     V3_PROTOCOL,
-    v3HandshakeFragmentBytes,
 } from "../services/packetService/v3";
 import {
     createTransport,
@@ -390,8 +390,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     const v3BoardPackageRef = useRef<Uint8Array | null>(null);
     const v3KemPubFragmentSizeRef = useRef(0);
     // Fragment size we use for our own messages. Fixed at the first send from
-    // the host's MTU (or the conservative 104 B fallback) so all three client
-    // messages use the same size.
+    // the board's announcement, the host's MTU, or the conservative 104 B
+    // fallback so all three client messages use the same size.
     const v3ClientFragmentSizeRef = useRef(0);
     const v3TimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -1321,7 +1321,8 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // with its ephemeral KEM key and a signature over the whole exchange.
     const startV3Handshake = async (
         deviceObj: ClipboardDevice,
-        salt: Uint8Array<ArrayBuffer>
+        salt: Uint8Array<ArrayBuffer>,
+        announcedFragmentBytes: number
     ): Promise<void> => {
         const tp = transportRef.current;
         if (!tp) {
@@ -1331,9 +1332,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         clearVerifyTimer();
         resetV3Runtime();
         // A suite-2 board emits KEM_PUB and BOARD_SIG back to back (3309 B of
-        // signature is 32 fragments at the 104 B minimum) and pauses 20 ms per
-        // fragment while notifying. The transport deadline (5 s per message,
-        // not renewed) plus this 20 s overall guard leaves room on slow links.
+        // signature is 32 fragments at the 104 B minimum), retrying transient
+        // notify-queue exhaustion in sendResponse(). The transport deadline
+        // (5 s per message, not renewed) plus this 20 s overall guard leaves
+        // room on slow links.
         const boardMessageTimeoutMs = 20000;
         v3StateRef.current = "waiting-board";
         v3SaltRef.current = salt;
@@ -1341,7 +1343,15 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         const generation = connectionGenerationRef.current;
 
         const mtu = tp.mtu();
-        const fragmentBytes = v3HandshakeFragmentBytes(mtu);
+        const fragmentChoice = chooseV3HandshakeFragmentBytes(
+            announcedFragmentBytes,
+            mtu,
+        );
+        const fragmentBytes = fragmentChoice.bytes;
+        diag("info", "v3", "v3.handshake.fragment_size", {
+            bytes: fragmentBytes,
+            source: fragmentChoice.source,
+        });
         if (fragmentBytes < V3_MIN_FRAGMENT_BYTES) {
             failMtuTooSmall("v3.start.mtu_too_small", {
                 ...(mtu ? { mtu } : {}),
@@ -1547,7 +1557,11 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
                     switch (action.kind) {
                         case "v3":
-                            await startV3Handshake(deviceObj, salt);
+                            await startV3Handshake(
+                                deviceObj,
+                                salt,
+                                responsePacket.maxHandshakeFragmentBytes ?? 0,
+                            );
                             break;
                         case "v2":
                             if (action.reason === "no-local-identity") {

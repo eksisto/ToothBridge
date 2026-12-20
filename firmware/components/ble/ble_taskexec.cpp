@@ -45,6 +45,17 @@ static uint32_t handshakeNowMs()
   return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
+size_t handshakeFragmentPayloadForMtu(uint16_t mtu)
+{
+  constexpr size_t kFragmentOverhead = 96;
+  constexpr size_t kMinFragmentPayload = 50;
+  constexpr size_t kPreferredFragmentPayload = 420;
+  if (mtu < kFragmentOverhead + kMinFragmentPayload) return 0;
+  size_t payload = static_cast<size_t>(mtu) - kFragmentOverhead;
+  if (payload > kPreferredFragmentPayload) payload = kPreferredFragmentPayload;
+  return payload;
+}
+
 // One DEBUG line per accepted handshake fragment was the only log volume that
 // grew with the message: one suite-2 handshake (1964 B identity + 1568 B
 // KEM_PUB + 3309 B signature at 104 B per fragment) wrote 64 progress lines,
@@ -210,6 +221,13 @@ static bool sendResponse(toothpaste_ResponsePacket_ResponseType responseType,
   // Capability bitfield: 0 would mean v1 firmware. Old transmitters ignore
   // unknown fields; new ones read this from CHALLENGE.
   responsePacket.caps = TOOTHPASTE_CAPS;
+  if (responseType == toothpaste_ResponsePacket_ResponseType_CHALLENGE) {
+    const uint16_t mtu = bleLinkConnected ? ble_att_mtu(bleConnId) : 0;
+    const size_t fragmentBytes = handshakeFragmentPayloadForMtu(mtu);
+    responsePacket.maxHandshakeFragmentBytes = static_cast<uint32_t>(fragmentBytes);
+    BLE_LOGI(TAG, "CHALLENGE mtu=%u handshakeFragment=%u",
+             (unsigned)mtu, (unsigned)fragmentBytes);
+  }
 
   if (challengeData != nullptr && challengeDataLen > 0) {
     size_t copyLen = (challengeDataLen < sizeof(responsePacket.challengeData.bytes))
@@ -246,14 +264,32 @@ static bool sendResponse(toothpaste_ResponsePacket_ResponseType responseType,
   }
 
   responseNotifyFailed = false;
+  responseNotifyRetryable = false;
+  responseNotifyErrorCode = 0;
   responseCharacteristic->setValue(buffer, stream.bytes_written);
-  responseCharacteristic->notify();
-  if (responseNotifyFailed) {
+  constexpr int64_t kNotifyRetryBudgetUs = 40 * 1000;
+  const int64_t notifyDeadline = esp_timer_get_time() + kNotifyRetryBudgetUs;
+  while (true) {
+    responseCharacteristic->notify();
+    if (!responseNotifyFailed) return true;
+    if (!responseNotifyRetryable || esp_timer_get_time() >= notifyDeadline) break;
+    // The controller has not drained the previous notifications yet. Wait
+    // briefly and retry the same value; bounded so a permanently broken link
+    // still fails explicitly.
+    vTaskDelay(pdMS_TO_TICKS(2));
+    responseNotifyFailed = false;
+    responseNotifyRetryable = false;
+    responseNotifyErrorCode = 0;
+  }
+  if (responseNotifyErrorCode != 0) {
+    BLE_LOGE(TAG, "Response notify failed: type=%d len=%u gatt_rc=%lu",
+             (int)responseType, (unsigned)stream.bytes_written,
+             (unsigned long)responseNotifyErrorCode);
+  } else {
     BLE_LOGE(TAG, "Response notify failed: type=%d len=%u", (int)responseType,
              (unsigned)stream.bytes_written);
-    return false;
   }
-  return true;
+  return false;
 }
 
 void notifyResponsePacket(toothpaste_ResponsePacket_ResponseType responseType,

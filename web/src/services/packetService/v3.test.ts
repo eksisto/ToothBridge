@@ -4,6 +4,7 @@ import { ml_kem1024 } from "@noble/post-quantum/ml-kem.js";
 import { CAPS, capsSuiteBit } from "./handshake";
 import { chooseHandshake } from "./v2";
 import {
+    chooseV3HandshakeFragmentBytes,
     deriveSessionKey,
     encapsulate1024,
     encodeBoardSigData,
@@ -254,6 +255,22 @@ describe("suite-2 fragment sizing", () => {
         // fits a 157 B ATT MTU without giving up the 32-fragment cap.
         expect(v3HandshakeFragmentBytes(null)).toBe(V3_CONSERVATIVE_FRAGMENT_BYTES);
         expect(v3HandshakeFragmentBytes(undefined)).toBe(V3_CONSERVATIVE_FRAGMENT_BYTES);
+    });
+
+    it("clamps a board-announced size to 104..430", () => {
+        expect(chooseV3HandshakeFragmentBytes(420, null)).toEqual({ bytes: 420, source: "announced" });
+        expect(chooseV3HandshakeFragmentBytes(104, 517)).toEqual({ bytes: 104, source: "announced" });
+        expect(chooseV3HandshakeFragmentBytes(450, null)).toEqual({ bytes: 430, source: "announced" });
+        expect(chooseV3HandshakeFragmentBytes(80, null)).toEqual({ bytes: 104, source: "announced" });
+    });
+
+    it("falls back to the MTU or 104 B when the field is 0 or missing", () => {
+        expect(chooseV3HandshakeFragmentBytes(0, 517)).toEqual({ bytes: 420, source: "mtu" });
+        expect(chooseV3HandshakeFragmentBytes(undefined, 256)).toEqual({ bytes: 160, source: "mtu" });
+        expect(chooseV3HandshakeFragmentBytes(0, null)).toEqual({ bytes: 104, source: "fallback" });
+        expect(chooseV3HandshakeFragmentBytes(undefined, undefined)).toEqual({ bytes: 104, source: "fallback" });
+        expect(chooseV3HandshakeFragmentBytes(0, 0)).toEqual({ bytes: 104, source: "fallback" });
+        expect(chooseV3HandshakeFragmentBytes(undefined, 0)).toEqual({ bytes: 104, source: "fallback" });
     });
 });
 

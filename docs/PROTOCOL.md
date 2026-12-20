@@ -184,6 +184,8 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 
 新增 `responseType` 前先定边界。帧结构、状态机与资源类错误可以走这条明文通知，解密、MAC 与签名校验失败不行。后者的具体原因只进 UART，不进 BLE，否则攻击者能把错误码当预言机，逐字节试探密钥与签名。旧客户端遇到未知 `responseType` 必须忽略而不是报错，改协议前先补上这条兼容性用例。
 
+`ResponsePacket.maxHandshakeFragmentBytes`（字段 7）只在 CHALLENGE 中填写。它是发射端 → 板子握手分片（CLIENT_IDENTITY / KEM_CT / CLIENT_SIG）允许的明文 `data` 字节数，由板子按当前 MTU 算成 `min(420, mtu - 96)`。MTU 交换未完成或 MTU 小于 146 时填 0。0 或字段缺失表示固件没有下发，发射端回退到本机 MTU 公式或 104 B。
+
 `fileData` 上限 64 B；`challengeData` 仍只用于认证。文件响应的二进制布局：
 
 - FILE_ACK：`id u32` + `received u32` + `status u8`（1 = BEGIN ready，0 = 分片进度）。
@@ -341,6 +343,8 @@ SD 卡。
 
 分片必须按 `fragIndex` 从 0 连续到达。跳号、中途改变 type/fragCount、越界、超过总字节或分片数上限、超过超时，都会丢弃整条消息并把已收字节清零；被丢弃的消息不能续传。已收片的重发（`fragIndex < nextFragIndex_` 且 type/fragCount 未变）按重复片忽略并返回 need-more，不丢弃消息。新消息只能从 `fragIndex = 0` 开始。
 
+发射端 → 板子的分片大小以 CHALLENGE 的 `ResponsePacket.maxHandshakeFragmentBytes` 为准，夹在 104–430 之间：低于 104 无法在 32 片内传完 suite 2 的签名，高于 430 超过 `HandshakePacket.data` 上限。字段为 0 或缺失（旧固件、MTU 交换未完成）时，发射端按本机 MTU 用 `min(420, mtu - 96)` 计算，拿不到 MTU 时回退 104 B。板子 → 发射端的分片由板子按当前 MTU 现算，发射端仍取自己分片与板子首个 KEM_PUB 分片中的较小值用于后续消息。
+
 这些上限在固件（`handshake_reassembly.h`）、网页端（`handshake.ts`）和 Python 探针（`ble_probe.py`）各实现一份，三处必须同步。跨实现一致性向量在 `shared/handshake_vectors.txt`：固件主机测试、`handshake.vectors.test.ts` 和 `ble_probe.py --selftest` 都直接回放同一个文件，任何一侧单独改边界都会让 CI 失败。主机侧测试见 `tools/test_handshake_reassembly.sh`（ASan + UBSan + fuzz）。
 
 旧固件（< 0.12.0）没有 `HANDSHAKE_PACKET` 分支：nanopb 把 `packetID=2` 解成未知枚举值后不匹配 DATA/AUTH，整包被忽略，不影响后续 v1 数据。这条结论来自代码路径，真机仍应按 [PQC_PLAN.md](PQC_PLAN.md) 的验收项确认一次。
@@ -497,13 +501,15 @@ Suite 2 的端到端下限是 **ATT MTU 200**。ML-DSA-65 签名 3309 B，在 32
 
 `handshakeData` 是 `mtu u16 LE + maxFragments u8`（当前恒 32，与接收端重组上限同源）。
 
-客户端在拿不到 MTU 时使用保守的 **104 B** 分片：104 B 明文分片序列化后约 154 B，ATT MTU 157 即可写入。旧实现固定 160 B（约 213 B 线长），要求 MTU ≥ 216，0.15.x 起不再使用。拿得到 MTU 时（未来的 Tauri 后端）按同一 `mtu - 96` 公式计算，结果低于 104 B 就报“本机 MTU 过小”，不进入握手。
+客户端优先使用 CHALLENGE 下发的 `maxHandshakeFragmentBytes`（字段 7，夹在 104–430）。字段为 0 或缺失时按本机 MTU 计算，拿不到 MTU 时使用保守的 **104 B** 分片：104 B 明文分片序列化后约 154 B，ATT MTU 157 即可写入。旧实现固定 160 B（约 213 B 线长），要求 MTU ≥ 216，0.15.x 起不再使用。拿得到 MTU 时按同一 `mtu - 96` 公式计算，结果低于 104 B 就报“本机 MTU 过小”，不进入握手。
+
+兼容性：旧客户端忽略字段 7，仍按自己的规则分片；新客户端对旧固件读到 0，回退到 MTU 公式或 104 B。字段未经签名：中间人可以把它改小，代价只是握手变慢；改大则客户端写入超过链路或协议上限会被拒绝，握手失败。两种结果都不比中间人直接丢包更糟，不改变安全属性。字段由固件按当前 MTU 现算，不能写死 420，MTU 185 的链路仍按 `HANDSHAKE_MTU_TOO_SMALL (13)` 拒绝 suite 2。
 
 | 数字 | 含义 | 推导 |
 |---|---|---|
 | 200 | 固件端到端下限 | `104 + 96`；104 B 是 3309 B 签名放进 32 片的最小值 |
 | 216 | 旧网页端下限（已废弃） | 固定 160 B 分片 → 213 B 线长 → `160 + 53`，仅用于解释历史行为 |
-| 104 | 客户端保守分片 | 浏览器的 MTU 不可见；104 B 是 32 片上限允许的最小值 |
+| 104 | 客户端保守分片 | 拿不到下发值与 MTU 时的回退值；104 B 是 32 片上限允许的最小值 |
 
 ### 签名与 transcript
 
@@ -611,5 +617,7 @@ Suite 2 的握手不依赖任何经典公钥：被动录制的流量在 ML-KEM-1
 ## 验证工具
 
 `tools/ble_probe.py` 是独立于浏览器的发射端实现（Python，bleak + cryptography），用于验证板子的整条数据路径：BLE 写入 → protobuf 解析 → 身份认证 → 密钥派生 → 解密 → USB HID 输出。首次使用需配对（`--pubkey-file` 配合长按 BOOT），之后一条命令自检，音量变化作为自动判据。固件 ≥ 0.15.0 默认走 suite 2：探针读取身份分片、校验 44 字符承诺值、生成 ML-DSA-65 身份；`--v2` / `--v1` 强制旧路径，`--re-pair` 清除整套身份重来。
+
+`tools/ble_latency.py` 只读测量链路往返：按服务 UUID 连接，打印协商后的 ATT MTU，在连接后立即和等待 2 秒后各连续读 10 次 MAC 特征，输出每次耗时与中位数。它不发 AUTH、不改固件状态，用于对比连接参数更新前后的读时延。
 
 不敲键盘的验证模式：`--verify-only` 只做 AUTH → CHALLENGE → VERIFY/PONG 并打印固件版本与 `caps`；`--handshake-dummy N` 发送 N 字节假握手消息验证分片重组；`--handshake-partial` 只发第一片、保持连接 6.5 秒验证超时释放；`--handshake-fault` 发 `合法frag0 → 431 B frag1 → 合法frag1`，验证被拒绝的分片会丢弃整条消息（上面「分片规则与上限」的“不能续传”）；`--test-unsupported-suite` 验证未知 `cryptoSuite` 被明确拒绝；`--test-data-gate` 发 `num_frames` 与 `frames_count` 不一致的鼠标包和弱套件数据包，验证数据门禁拒绝且无 HID 输出。均可和 `--verify-only` 组合，判据在固件 UART 日志（见 [SERIAL_DEBUG.md](SERIAL_DEBUG.md)）。`--handshake-dummy` 与 `--handshake-partial` 只在 v1 模式有效（v2/suite 2 下重组器已用于握手，脚本会跳过并说明）；`--handshake-fault` 相反只在 v2/suite 2 下有效，因为它需要在真实握手序列中插入被拒绝的分片。`--two-connections` 在同一进程内连续完成两次「连接 → VERIFY/PONG → 断开 → 重连」，验证固件清理了上一个连接的握手状态。

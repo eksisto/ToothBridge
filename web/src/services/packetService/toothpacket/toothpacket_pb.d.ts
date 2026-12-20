@@ -339,6 +339,18 @@ export declare type ResponsePacket = Message<"toothpaste.ResponsePacket"> & {
    * @generated from field: bytes handshakeData = 6;
    */
   handshakeData: Uint8Array;
+
+  /**
+   * Payload data bytes per transmitter -> board handshake fragment on this
+   * link, computed as min(420, mtu - 96), or 0 below MTU 146. Sent in
+   * CHALLENGE. 0 or absent means the firmware did not announce it:
+   * transmitters fall back to the host MTU formula, or 104 B without one.
+   *
+   * 1 - 5 bytes; absent means 0
+   *
+   * @generated from field: uint32 maxHandshakeFragmentBytes = 7;
+   */
+  maxHandshakeFragmentBytes: number;
 };
 
 /**

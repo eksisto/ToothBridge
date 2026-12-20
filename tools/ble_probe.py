@@ -209,6 +209,25 @@ def max_handshake_fragment_bytes(mtu: int) -> int:
     return max(0, min(HANDSHAKE_PREFERRED_FRAGMENT, mtu - 96))
 
 
+V3_MIN_FRAGMENT_BYTES = 104
+
+
+def choose_v3_fragment_bytes(announced: int, mtu: int) -> tuple[int, str]:
+    """选择 suite 2 客户端方向的分片大小,返回 (字节数, 来源)。
+
+    CHALLENGE 下发的字段非 0 时优先使用并夹到 104..430;字段为 0 或缺失时,
+    本机读到 MTU 就按 max_handshake_fragment_bytes 计算,否则回退 104 B。
+    规则与 web/src/services/packetService/v3.ts 的 chooseV3HandshakeFragmentBytes 一致。
+    """
+    if announced > 0:
+        clamped = max(V3_MIN_FRAGMENT_BYTES,
+                      min(HANDSHAKE_MAX_FRAGMENT_BYTES, int(announced)))
+        return clamped, "announced"
+    if mtu > 0:
+        return max_handshake_fragment_bytes(mtu), "mtu"
+    return V3_MIN_FRAGMENT_BYTES, "fallback"
+
+
 async def negotiated_mtu(client) -> int:
     """读取实际协商的 ATT MTU。
 
@@ -534,13 +553,13 @@ async def read_board_identity(client) -> bytes | None:
 
 
 def fragment_handshake_plain(type_: int, payload: bytes,
-                             max_fragment: int = HANDSHAKE_PREFERRED_FRAGMENT) -> list[bytes]:
+                             max_fragment: int) -> list[bytes]:
     """suite 2:分片本身是明文,装在 HANDSHAKE_PACKET 的 encryptedData 里。"""
     return fragment_handshake(type_, payload, max_fragment)
 
 
 async def send_plain_handshake(client, type_: int, payload: bytes,
-                               max_fragment: int = HANDSHAKE_PREFERRED_FRAGMENT) -> None:
+                               max_fragment: int) -> None:
     fragments = fragment_handshake_plain(type_, payload, max_fragment)
     log(f"==> suite-2 handshake type={type_} {len(payload)}B / {len(fragments)} 片")
     for i, fragment in enumerate(fragments):
@@ -559,7 +578,7 @@ async def collect_board_message(notifications: asyncio.Queue,
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            name, _cd, _fw, _caps, hd = await asyncio.wait_for(
+            name, _cd, _fw, _caps, hd, _frag = await asyncio.wait_for(
                 notifications.get(), timeout=max(0.05, deadline - time.time()))
         except asyncio.TimeoutError:
             break
@@ -602,7 +621,7 @@ async def wait_for_kem_pub(client, notifications: asyncio.Queue, k0: bytes,
     first_frag = 0
     while time.time() < deadline:
         try:
-            name, _cd, _fw, _caps, hd = await asyncio.wait_for(
+            name, _cd, _fw, _caps, hd, _frag = await asyncio.wait_for(
                 notifications.get(), timeout=max(0.05, deadline - time.time()))
         except asyncio.TimeoutError:
             break
@@ -728,7 +747,7 @@ async def wait_for_pong(notifications: asyncio.Queue, nonce: bytes,
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            name, cd, fw, caps, _hd = await asyncio.wait_for(
+            name, cd, fw, caps, _hd, _frag = await asyncio.wait_for(
                 notifications.get(), timeout=max(0.1, deadline - time.time()))
         except asyncio.TimeoutError:
             break
@@ -958,6 +977,24 @@ def transport_selftest() -> int:
           == "76abe19943b4c86b812c58d271f597183ce09e99cdf1b699401c78aecf864868",
           "v3 transcript vector")
 
+    # CHALLENGE 下发字段的解析/夹取与回退。
+    check(choose_v3_fragment_bytes(0, 0) == (104, "fallback"),
+          "v3 fragment falls back to 104 B without announcement or MTU")
+    check(choose_v3_fragment_bytes(420, 0) == (420, "announced"),
+          "v3 fragment prefers announced 420 B")
+    check(choose_v3_fragment_bytes(104, 517) == (104, "announced"),
+          "v3 fragment keeps announced 104 B")
+    check(choose_v3_fragment_bytes(450, 517) == (430, "announced"),
+          "v3 fragment clamps announced 450 B to 430 B")
+    check(choose_v3_fragment_bytes(0, 517) == (420, "mtu"),
+          "v3 fragment uses MTU when announcement is 0")
+    check(choose_v3_fragment_bytes(0, 256) == (160, "mtu"),
+          "v3 fragment uses MTU 256 -> 160 B when announcement is 0")
+    client_sig_frags = fragment_handshake_plain(
+        HANDSHAKE_TYPE_CLIENT_SIG, os.urandom(V3_DSA_SIG_BYTES), 420)
+    check(len(client_sig_frags) == 8,
+          "420 B fragments put CLIENT_SIG (3309 B) in 8 fragments")
+
     # ML-DSA-65 自签自验。
     dsa_seed = bytes(range(32))
     dsa_priv = mldsa.MLDSA65PrivateKey.from_seed_bytes(dsa_seed)
@@ -1157,9 +1194,10 @@ async def run(args) -> int:
                         bytes(f.get(2, [b""])[0]),
                         f.get(3, [b""])[0].decode(errors="replace"),
                         int(f.get(5, [0])[0]),
-                        bytes(f.get(6, [b""])[0])))
+                        bytes(f.get(6, [b""])[0]),
+                        int(f.get(7, [0])[0])))
                 except Exception:
-                    notifications.put_nowait(("PARSE_ERR", b"", "", 0, b""))
+                    notifications.put_nowait(("PARSE_ERR", b"", "", 0, b"", 0))
 
             async with BleakClient(dev.address) as client:
                 await client.start_notify(RESP_CHAR, on_notify)
@@ -1231,6 +1269,7 @@ async def run(args) -> int:
 
                 # 限速握手循环:每 5 秒最多写一个 AUTH(严禁提速,见脚本头部说明)
                 salt = None
+                challenge_fragment_bytes = 0
                 peer_unknown = 0
                 last_caps = 0
                 last_fw = ""
@@ -1240,7 +1279,7 @@ async def run(args) -> int:
                     cycle_end = time.time() + 5
                     while time.time() < cycle_end:
                         try:
-                            name, cd, fw, caps, _hd = await asyncio.wait_for(
+                            name, cd, fw, caps, _hd, _frag = await asyncio.wait_for(
                                 notifications.get(), timeout=max(0.1, cycle_end - time.time()))
                         except asyncio.TimeoutError:
                             break
@@ -1250,6 +1289,7 @@ async def run(args) -> int:
                             last_caps = caps
                         if name == "CHALLENGE" and len(cd) >= 32:
                             salt = cd[:32]
+                            challenge_fragment_bytes = _frag
                             caps_desc = "v1(无 caps)"
                             if caps:
                                 caps_desc = f"caps=0x{caps:08x}"
@@ -1263,7 +1303,8 @@ async def run(args) -> int:
                                     caps_desc += " [pqc-identity]"
                                 if caps & caps_suite_bit(V3_SUITE):
                                     caps_desc += " [suite-2]"
-                            log(f"<== CHALLENGE! salt={salt.hex()} (fw={fw}, {caps_desc})")
+                            log(f"<== CHALLENGE! salt={salt.hex()} (fw={fw}, {caps_desc}, "
+                                f"fragBytes={challenge_fragment_bytes})")
                             break
                         if name == "PEER_UNKNOWN":
                             peer_unknown += 1
@@ -1314,10 +1355,14 @@ async def run(args) -> int:
                             "未声明 suite 2;拒绝降级")
                         return 6
                     v3_started = time.time()
-                    # MTU 读不到时按 160 B 走:这是 MTU 256 的安全分片大小。
-                    max_frag = max_handshake_fragment_bytes(mtu) or 160
-                    if max_frag < 50:
-                        log(f"!! MTU={mtu} 太小,无法发送 suite-2 分片")
+                    max_frag, frag_source = choose_v3_fragment_bytes(
+                        challenge_fragment_bytes, mtu)
+                    log(f"suite-2 客户端分片={max_frag}B "
+                        f"(source={frag_source}, MTU={mtu or 'unknown'}, "
+                        f"announced={challenge_fragment_bytes})")
+                    if max_frag < V3_MIN_FRAGMENT_BYTES:
+                        log(f"!! MTU={mtu} 太小,无法发送 suite-2 分片"
+                            f" (需要至少 {V3_MIN_FRAGMENT_BYTES}B)")
                         return 6
 
                     if args.handshake_fault:
@@ -1500,7 +1545,7 @@ async def run(args) -> int:
                     deadline = time.time() + 2
                     while time.time() < deadline:
                         try:
-                            name, _cd, _fw, _caps, _hd = await asyncio.wait_for(
+                            name, _cd, _fw, _caps, _hd, _frag = await asyncio.wait_for(
                                 notifications.get(),
                                 timeout=max(0.1, deadline - time.time()))
                         except asyncio.TimeoutError:

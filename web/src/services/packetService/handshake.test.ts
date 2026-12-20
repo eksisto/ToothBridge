@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { fromBinary, toBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 
 import {
     CAPS,
@@ -133,6 +133,25 @@ describe("fragmentHandshakeMessage", () => {
         expect(() => fragmentHandshakeMessage(1, pattern(10), 431)).toThrow(/1\.\.430/);
         expect(() => fragmentHandshakeMessage(-1, pattern(10), 10)).toThrow(/0\.\.255/);
         expect(() => fragmentHandshakeMessage(256, pattern(10), 10)).toThrow(/0\.\.255/);
+    });
+
+    it("enforces the 32-fragment boundary at 104 B", () => {
+        // A 3309 B signature fits exactly 32 fragments at 104 B; one byte less
+        // per fragment needs 33 and is rejected.
+        expect(fragmentHandshakeMessage(5, pattern(3309), 104)).toHaveLength(32);
+        expect(() => fragmentHandshakeMessage(5, pattern(3309), 103)).toThrow(/max 32/);
+    });
+
+    it("round-trips ResponsePacket.maxHandshakeFragmentBytes", () => {
+        const packet = create(ToothPacketPB.ResponsePacketSchema, {
+            responseType: ToothPacketPB.ResponsePacket_ResponseType.CHALLENGE,
+            maxHandshakeFragmentBytes: 420,
+        });
+        const decoded = fromBinary(
+            ToothPacketPB.ResponsePacketSchema,
+            toBinary(ToothPacketPB.ResponsePacketSchema, packet),
+        );
+        expect(decoded.maxHandshakeFragmentBytes).toBe(420);
     });
 
     it("round-trips fragments through the generated protobuf schema", () => {

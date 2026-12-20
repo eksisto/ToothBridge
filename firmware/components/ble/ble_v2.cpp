@@ -36,7 +36,6 @@ constexpr size_t kSsLen = PQC_MLKEM768_SHAREDSECRETBYTES;
 // KEM_PUB travels in ResponsePacket.handshakeData (max 480 B incl. iv/tag),
 // the same budget as the client->board direction.
 constexpr size_t kMaxFragmentPayload = 430;
-constexpr size_t kPreferredFragmentPayload = 420;  // MTU 517
 constexpr size_t kMinFragmentPayload = 50;
 
 V2State s_state = V2State::kIdle;
@@ -67,14 +66,6 @@ bool failV2(SecureSession* session)
     secureZero(s_k0, sizeof(s_k0));
     s_state = V2State::kFailed;
     return false;
-}
-
-size_t fragmentPayloadForMtu(uint16_t mtu)
-{
-    if (mtu <= 96) return 0;
-    size_t payload = static_cast<size_t>(mtu) - 96;
-    if (payload > kPreferredFragmentPayload) payload = kPreferredFragmentPayload;
-    return payload;
 }
 
 // transcript_hash = SHA-256(
@@ -175,7 +166,7 @@ bool v2Offer(SecureSession* session)
     }
 
     uint16_t mtu = bleLinkConnected ? ble_att_mtu(bleConnId) : 0;
-    const size_t payload = fragmentPayloadForMtu(mtu);
+    const size_t payload = handshakeFragmentPayloadForMtu(mtu);
     if (payload < kMinFragmentPayload) {
         BLE_LOGE(TAG, "ATT MTU %u too small for KEM_PUB fragments", mtu);
         // Nothing is sent below, so the transmitter would wait for KEM_PUB
@@ -230,9 +221,7 @@ bool v2Offer(SecureSession* session)
                      static_cast<unsigned long>(fragCount));
             return failV2(session);
         }
-        // Let NimBLE drain its notify buffer; 3-19 fragments depending on MTU.
-        // 20 ms is well under the 500 ms connection-time budget.
-        vTaskDelay(pdMS_TO_TICKS(20));
+        // Queue-full retries live in sendResponse() (bounded, no fixed delay).
     }
     int64_t sendUs = esp_timer_get_time() - t0;
 

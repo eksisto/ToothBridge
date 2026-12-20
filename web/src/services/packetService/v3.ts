@@ -1,7 +1,7 @@
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { ml_kem1024 } from "@noble/post-quantum/ml-kem.js";
 
-import { CAPS, capsSuiteBit, hasCapability, maxHandshakeFragmentBytes } from "./handshake";
+import { CAPS, capsSuiteBit, HANDSHAKE_TRANSPORT, hasCapability, maxHandshakeFragmentBytes } from "./handshake";
 
 // Suite 2: pure-PQC identity and key exchange (PQC_PLAN.md batch 5).
 //
@@ -74,6 +74,41 @@ export const V3_CONSERVATIVE_FRAGMENT_BYTES = V3_MIN_FRAGMENT_BYTES;
 export function v3HandshakeFragmentBytes(mtu: number | null | undefined): number {
     if (mtu == null) return V3_CONSERVATIVE_FRAGMENT_BYTES;
     return maxHandshakeFragmentBytes(mtu);
+}
+
+/** Protocol cap for one handshake fragment's data field. */
+export const V3_MAX_ANNOUNCED_FRAGMENT_BYTES = HANDSHAKE_TRANSPORT.maxFragmentBytes;
+
+export type V3FragmentSizeSource = "announced" | "mtu" | "fallback";
+
+export interface V3FragmentSizeChoice {
+    bytes: number;
+    source: V3FragmentSizeSource;
+}
+
+/**
+ * Pick the transmitter -> board fragment size from the board's CHALLENGE
+ * announcement, the host MTU, or the conservative 104 B fallback.
+ * Announced values are clamped to 104..430: below 104 cannot carry a suite-2
+ * handshake and 430 is the protocol's per-fragment cap.
+ */
+export function chooseV3HandshakeFragmentBytes(
+    announced: number | null | undefined,
+    mtu: number | null | undefined
+): V3FragmentSizeChoice {
+    if (announced != null && Number.isFinite(announced) && announced > 0) {
+        return {
+            bytes: Math.min(
+                V3_MAX_ANNOUNCED_FRAGMENT_BYTES,
+                Math.max(V3_MIN_FRAGMENT_BYTES, Math.floor(announced))
+            ),
+            source: "announced",
+        };
+    }
+    if (mtu != null && Number.isFinite(mtu) && mtu > 0) {
+        return { bytes: v3HandshakeFragmentBytes(mtu), source: "mtu" };
+    }
+    return { bytes: V3_CONSERVATIVE_FRAGMENT_BYTES, source: "fallback" };
 }
 
 /** How often the first identity chunk read is retried before giving up. */

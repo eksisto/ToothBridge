@@ -15,6 +15,7 @@
 
 #include "host/ble_att.h"
 #include "host/ble_gap.h"
+#include "host/ble_hs.h"
 #include "services/gap/ble_svc_gap.h"
 
 // Global definitions — declared extern in ble.h for use by ble_auth.cpp and ble_dispatch.cpp
@@ -45,6 +46,11 @@ bool unsupportedSuiteNotified = false;
 // Set by ResponseCharacteristicCallbacks::onStatus() when notify() could not
 // deliver the packet. Read by sendResponse() right after notify() returns.
 bool responseNotifyFailed = false;
+// True when the failure is transient mbuf exhaustion (BLE_HS_ENOMEM) worth a
+// bounded retry. Other GATT errors are permanent and fail immediately.
+bool responseNotifyRetryable = false;
+// NimBLE GATT status code from the last failed notify, for the final log line.
+uint32_t responseNotifyErrorCode = 0;
 
 // Text form of the client's `s<n>` log id. Written only when a connection starts
 // (none), when AUTH carries one, and when the connection ends; every first-party
@@ -158,6 +164,11 @@ static int logGapEvents(struct ble_gap_event* event, void* arg)
           esp_timer_start_once(s_conn_param_timer, kConnParamDelayUs);
         }
       }
+      break;
+    case BLE_GAP_EVENT_MTU:
+      BLE_LOGI(TAG, "mtu updated conn=%u mtu=%u handshakeFragment=%u",
+               event->mtu.conn_handle, (unsigned)event->mtu.value,
+               (unsigned)handshakeFragmentPayloadForMtu(event->mtu.value));
       break;
     case BLE_GAP_EVENT_DISCONNECT:
       BLE_LOGI(TAG, "disconnect conn=%u reason=%d",
@@ -344,6 +355,8 @@ void ResponseCharacteristicCallbacks::onStatus(BLECharacteristic* characteristic
                                               Status status, uint32_t code)
 {
   (void)characteristic;
+  responseNotifyRetryable = false;
+  responseNotifyErrorCode = 0;
   switch (status) {
   case SUCCESS_INDICATE:
   case SUCCESS_NOTIFY:
@@ -362,8 +375,13 @@ void ResponseCharacteristicCallbacks::onStatus(BLECharacteristic* characteristic
     responseNotifyFailed = true;
     return;
   case ERROR_GATT:
-    BLE_LOGE(TAG, "Response notify failed: GATT rc=%lu", (unsigned long)code);
     responseNotifyFailed = true;
+    responseNotifyErrorCode = code;
+    // NimBLE returns BLE_HS_ENOMEM when the controller has not drained the
+    // previous notifications or the mbuf pool is exhausted. Only that error is
+    // transient; sendResponse() retries it with a bounded deadline. Logging
+    // happens once in sendResponse() so a burst does not flood the UART.
+    responseNotifyRetryable = (code == BLE_HS_ENOMEM);
     return;
   default:
     BLE_LOGW(TAG, "Response notify status %d code=%lu", (int)status, (unsigned long)code);
@@ -413,9 +431,12 @@ void bleSetup(SecureSession* session)
       s_conn_param_timer = nullptr;
     }
   }
-  // Ask for MTU 517 so the app can send ~420 B file chunks in one write.
-  esp_err_t mtuErr = BLEDevice::setMTU(517);
-  BLE_LOGI(TAG, "preferred ATT MTU 517 (setMTU rc=%d)", mtuErr);
+  // Preferred ATT MTU comes from Kconfig (default 517) so low-MTU test builds
+  // can override it without source changes.
+  constexpr uint16_t kPreferredAttMtu = CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU;
+  esp_err_t mtuErr = BLEDevice::setMTU(kPreferredAttMtu);
+  BLE_LOGI(TAG, "preferred ATT MTU %u (setMTU rc=%d)",
+           (unsigned)kPreferredAttMtu, mtuErr);
 
   bluServer = BLEDevice::createServer();
   // createServer() runs ble_gatts_reset() and ble_svc_gap_init(), and this IDF

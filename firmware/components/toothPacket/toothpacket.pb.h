@@ -100,6 +100,11 @@ typedef struct _toothpaste_ResponsePacket {
     /* One encrypted HandshakePacket fragment, layout iv(12) || ciphertext || tag(16).
  Only meaningful when responseType = HANDSHAKE_FRAGMENT. */
     toothpaste_ResponsePacket_handshakeData_t handshakeData; /* 480 bytes max */
+    /* Payload data bytes per transmitter -> board handshake fragment on this
+ link, computed as min(420, mtu - 96), or 0 below MTU 146. Sent in
+ CHALLENGE. 0 or absent means the firmware did not announce it:
+ transmitters fall back to the host MTU formula, or 104 B without one. */
+    uint32_t maxHandshakeFragmentBytes; /* 1 - 5 bytes; absent means 0 */
 } toothpaste_ResponsePacket;
 
 typedef PB_BYTES_ARRAY_T(430) toothpaste_HandshakePacket_data_t;
@@ -183,9 +188,13 @@ typedef struct _toothpaste_FileBeginPacket {
     uint32_t transferId;
     char name[121]; /* 120 bytes of UTF-8 content (array is 121 with the NUL) */
     uint32_t size; /* total file size */
-    /* SHA-256 of the whole file (32 bytes). Optional since 0.17.0: a client that
- streams the file computes the digest while reading and sends it in
- FileEndPacket.sha256 instead. At least one of the two must be present. */
+    /* SHA-256 of the whole file (32 bytes). Optional since 0.17.0: the digest
+ may travel with FileEndPacket.sha256 instead, after the whole file has
+ been read. At least one of the two must be present. The App has the
+ digest before BEGIN and still sends it with FILE_END only; firmware
+ 0.16.0 and older, which read this copy, therefore cannot be driven by
+ this client - see MIN_FIRMWARE_VERSION in
+ web/src/services/packetService/packetFunctions.ts. */
     toothpaste_FileBeginPacket_sha256_t sha256;
     char mime[41]; /* 40 bytes of content, optional (array is 41) */
     /* Bytes already staged for this transferId, for resuming after a dropped
@@ -305,7 +314,7 @@ extern "C" {
 /* Initializer values for message structs */
 #define toothpaste_DataPacket_init_default       {_toothpaste_DataPacket_PacketID_MIN, 0, 0, 0, {0, {0}}, 0, {0, {0}}, {0, {0}}, 0, 0}
 #define toothpaste_EncryptedData_init_default    {_toothpaste_EncryptedData_PacketType_MIN, 0, {toothpaste_KeyboardPacket_init_default}}
-#define toothpaste_ResponsePacket_init_default   {_toothpaste_ResponsePacket_ResponseType_MIN, {0, {0}}, "", {0, {0}}, 0, {0, {0}}}
+#define toothpaste_ResponsePacket_init_default   {_toothpaste_ResponsePacket_ResponseType_MIN, {0, {0}}, "", {0, {0}}, 0, {0, {0}}, 0}
 #define toothpaste_HandshakePacket_init_default  {0, 0, 0, {0, {0}}}
 #define toothpaste_KeyboardPacket_init_default   {"", 0}
 #define toothpaste_RenamePacket_init_default     {"", 0}
@@ -324,7 +333,7 @@ extern "C" {
 #define toothpaste_FileFormatRequest_init_default {0, 0}
 #define toothpaste_DataPacket_init_zero          {_toothpaste_DataPacket_PacketID_MIN, 0, 0, 0, {0, {0}}, 0, {0, {0}}, {0, {0}}, 0, 0}
 #define toothpaste_EncryptedData_init_zero       {_toothpaste_EncryptedData_PacketType_MIN, 0, {toothpaste_KeyboardPacket_init_zero}}
-#define toothpaste_ResponsePacket_init_zero      {_toothpaste_ResponsePacket_ResponseType_MIN, {0, {0}}, "", {0, {0}}, 0, {0, {0}}}
+#define toothpaste_ResponsePacket_init_zero      {_toothpaste_ResponsePacket_ResponseType_MIN, {0, {0}}, "", {0, {0}}, 0, {0, {0}}, 0}
 #define toothpaste_HandshakePacket_init_zero     {0, 0, 0, {0, {0}}}
 #define toothpaste_KeyboardPacket_init_zero      {"", 0}
 #define toothpaste_RenamePacket_init_zero        {"", 0}
@@ -359,6 +368,7 @@ extern "C" {
 #define toothpaste_ResponsePacket_fileData_tag   4
 #define toothpaste_ResponsePacket_caps_tag       5
 #define toothpaste_ResponsePacket_handshakeData_tag 6
+#define toothpaste_ResponsePacket_maxHandshakeFragmentBytes_tag 7
 #define toothpaste_HandshakePacket_type_tag      1
 #define toothpaste_HandshakePacket_fragIndex_tag 2
 #define toothpaste_HandshakePacket_fragCount_tag 3
@@ -467,7 +477,8 @@ X(a, STATIC,   SINGULAR, BYTES,    challengeData,     2) \
 X(a, STATIC,   SINGULAR, STRING,   firmwareVersion,   3) \
 X(a, STATIC,   SINGULAR, BYTES,    fileData,          4) \
 X(a, STATIC,   SINGULAR, UINT32,   caps,              5) \
-X(a, STATIC,   SINGULAR, BYTES,    handshakeData,     6)
+X(a, STATIC,   SINGULAR, BYTES,    handshakeData,     6) \
+X(a, STATIC,   SINGULAR, UINT32,   maxHandshakeFragmentBytes,   7)
 #define toothpaste_ResponsePacket_CALLBACK NULL
 #define toothpaste_ResponsePacket_DEFAULT NULL
 
@@ -635,7 +646,7 @@ extern const pb_msgdesc_t toothpaste_FileFormatRequest_msg;
 #define toothpaste_MouseJigglePacket_size        2
 #define toothpaste_MousePacket_size              530
 #define toothpaste_RenamePacket_size             198
-#define toothpaste_ResponsePacket_size           761
+#define toothpaste_ResponsePacket_size           767
 #define toothpaste_VerifyPacket_size             52
 
 #ifdef __cplusplus

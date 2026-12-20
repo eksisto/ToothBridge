@@ -204,7 +204,13 @@ ATECC608B 变体里，suite 1 的会话盐和 ECDH 私钥来自芯片自身的�
 
 新增日志放在状态迁移与消息完成点，不要放进分片收发循环。BLE 空口有时间预算，DEBUG 构建下每片一行日志会拖慢握手。
 
-握手分片行有一个例外：`ble_taskexec.cpp` 的 `shouldLogFragment()` 让 `HANDSHAKE fragment` 与 `Suite-2 fragment` 两条 DEBUG 行只打首个分片和每第 8 片。测量值：一次 suite-2 握手（19 + 16 + 32 片）原来写 64 行进度日志，占握手窗口 7.6 s 里的 0.61 s UART 时间（115200 8N1）；节流后是 9 行、约 0.09 s。代价是一行丢失时看不出卡在第几片，`HANDSHAKE reassembly timeout` 行仍然报告超时。消息完成行（`HANDSHAKE complete` / `Suite-2 handshake complete`）和拒绝行不受节流。`packetTask` 的 `HANDSHAKE raw=` 外层包日志仍是每包一行，它记录的是 ATT 写入大小与 suite，不是重组进度。
+握手分片行有一个例外：`ble_taskexec.cpp` 的 `shouldLogFragment()` 让 `HANDSHAKE fragment` 与 `Suite-2 fragment` 两条 DEBUG 行只打首个分片和每第 8 片。以 104 B 分片为例（19 + 16 + 32 片），一次 suite-2 握手原来写 64 行进度日志，占 7.6 s 握手窗口里的 0.61 s UART 时间（115200 8N1）；节流后是 9 行、约 0.09 s。固件在 CHALLENGE 下发 `maxHandshakeFragmentBytes` 后，MTU 517 的链路客户端按 420 B 分片（5 + 4 + 8 片），进度行随分片数下降。代价是一行丢失时看不出卡在第几片，`HANDSHAKE reassembly timeout` 行仍然报告超时。消息完成行（`HANDSHAKE complete` / `Suite-2 handshake complete`）和拒绝行不受节流。`packetTask` 的 `HANDSHAKE raw=` 外层包日志仍是每包一行，它记录的是 ATT 写入大小与 suite，不是重组进度。
+
+连接参数与 MTU 的 INFO 行：`connected` / `interval updated` 报告实际生效的连接间隔，`mtu updated conn=%u mtu=%u handshakeFragment=%u` 报告协商后的 ATT MTU 和当前链路允许的握手分片字节数。MTU 交换未完成或低于 146 时 `handshakeFragment=0`。
+
+2026-12-20 实测（16 MB flashenc + eFuse 变体，日志上限 INFO，ATT MTU 517，Python 探针作为发射端）：CHALLENGE 下发 420 B，客户端三条消息按 5 + 4 + 8 片发送；`Suite-2 begin` → `Suite-2 active` 约 0.60 s；`Suite-2 offer` 的 `send=160 ms`，其中 ML-DSA-65 签名约 85 ms，其余为通知与日志；`verify=35 ms`。7.6 s 是 104 B 分片、未请求短连接间隔时的历史基线，不能与这个数值直接相减比较。
+
+同一配置下把 `CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU` 设为 185 和 200 的测试构建（`ble.cpp` 的 `BLEDevice::setMTU()` 使用该配置值）：MTU 185 时日志为 `mtu updated conn=1 mtu=185 handshakeFragment=89`，suite 2 在 AUTH 预检阶段回 `HANDSHAKE_MTU_TOO_SMALL (13)`；MTU 200 时下发 104 B，19 + 16 + 32 片完成 suite 2 握手。
 
 ## 日志里的会话编号
 

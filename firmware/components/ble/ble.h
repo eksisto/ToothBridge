@@ -144,6 +144,18 @@ private:
 // callback is invoked synchronously from notify(), so sendResponse() can read
 // this flag right after the call (B02-O5).
 extern bool responseNotifyFailed;
+// True when the last notify() failure was transient mbuf exhaustion
+// (BLE_HS_ENOMEM) that can clear once NimBLE drains its buffers.
+// sendResponse() retries these with a bounded deadline instead of failing the
+// handshake immediately.
+extern bool responseNotifyRetryable;
+// NimBLE GATT status code from the last failed notify, for the final log line.
+extern uint32_t responseNotifyErrorCode;
+
+// Payload bytes per transmitter -> board handshake fragment for an ATT MTU:
+// min(420, mtu - 96). Returns 0 while the MTU exchange is pending or when the
+// link is below the 146 B minimum that still carries a 50 B fragment.
+size_t handshakeFragmentPayloadForMtu(uint16_t mtu);
 
 class ResponseCharacteristicCallbacks : public BLECharacteristicCallbacks {
 public:

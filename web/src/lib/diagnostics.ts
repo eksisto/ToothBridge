@@ -29,11 +29,13 @@ type DiagLevel = "debug" | "info" | "warn" | "error";
 
 const DIAG_FIELD_NAMES = [
     "len",
+    "bytes",
     "index",
     "count",
     "mtu",
     "caps",
     "label",
+    "source",
     "reason",
     "step",
     "device",

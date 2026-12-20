@@ -231,7 +231,7 @@ App 本体的 64 MB 计时仍待补。
 
 ## BLE 参数
 
-- 固件优先协商 MTU 517（`BLEDevice::setMTU(517)` + Kconfig），请求 2M PHY。
+- 固件优先协商 `CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU`（默认 517，经 `BLEDevice::setMTU()` 生效），请求 2M PHY。
 - App 从 FILE_CAPS 读取实际 MTU/PHY/`maxChunk`：
   - MTU 517：420 B 分片；FileBegin 的 name ≤120 B、mime ≤40 B；
   - MTU 256：160 B 分片（`mtu - 96`）；name ≤64 B、mime ≤24 B；

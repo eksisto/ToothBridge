@@ -38,7 +38,6 @@ constexpr size_t kSigLen = PQC_MLDSA65_SIGNATUREBYTES;
 constexpr size_t kIdPkLen = PQC_MLDSA65_PUBLICKEYBYTES;
 
 constexpr size_t kMaxFragmentPayload = 430;
-constexpr size_t kPreferredFragmentPayload = 420;
 constexpr size_t kMinFragmentPayload = 50;
 // Protobuf/IV/tag headroom reserved on top of the payload, same value the
 // file-chunk path uses (mtu - 96).
@@ -101,26 +100,13 @@ bool failV3(SecureSession* session)
     return false;
 }
 
-size_t fragmentPayloadForMtu()
-{
-    const uint16_t mtu = bleLinkConnected ? ble_att_mtu(bleConnId) : 0;
-    // 0 means the MTU exchange has not completed; < 146 means the link cannot
-    // carry the 50 B minimum fragment. Report failure instead of using the
-    // 420 B preference, which would exceed the link's notify capacity and
-    // leave the client waiting for a message that was never delivered.
-    if (mtu < kFragmentOverhead + kMinFragmentPayload) return 0;
-    size_t payload = static_cast<size_t>(mtu) - kFragmentOverhead;
-    if (payload > kPreferredFragmentPayload) payload = kPreferredFragmentPayload;
-    return payload;
-}
-
 // Board -> client: one plaintext HandshakePacket fragment per notification.
 bool sendBoardMessage(uint8_t type, const uint8_t* payload, size_t len)
 {
     if (payload == nullptr && len != 0) return false;
 
     const uint16_t mtu = bleLinkConnected ? ble_att_mtu(bleConnId) : 0;
-    const size_t fragmentSize = fragmentPayloadForMtu();
+    const size_t fragmentSize = handshakeFragmentPayloadForMtu(mtu);
     if (fragmentSize < kMinFragmentPayload) {
         BLE_LOGE(TAG, "ATT MTU %u too small for suite-2 fragments (need >= %u)",
                  static_cast<unsigned>(mtu),
@@ -177,7 +163,7 @@ bool sendBoardMessage(uint8_t type, const uint8_t* payload, size_t len)
                      static_cast<unsigned>(type));
             return false;
         }
-        vTaskDelay(pdMS_TO_TICKS(20));
+        // Queue-full retries live in sendResponse() (bounded, no fixed delay).
     }
     return true;
 }
@@ -371,7 +357,8 @@ void v3ReportMtuTooSmall()
 
 bool v3FragmentsFitLink(size_t messageBytes)
 {
-    const size_t fragmentSize = fragmentPayloadForMtu();
+    const uint16_t mtu = bleLinkConnected ? ble_att_mtu(bleConnId) : 0;
+    const size_t fragmentSize = handshakeFragmentPayloadForMtu(mtu);
     if (fragmentSize < kMinFragmentPayload) return false;
     return handshakeFragmentCount(messageBytes, fragmentSize) <= kMaxHandshakeFragments;
 }
