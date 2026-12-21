@@ -245,33 +245,26 @@ jobs:
             Firmware images for ${{ github.ref_name }}. These images report
             firmware version 0.18.0, the floor the current app requires.
 
-            **Changes since fw-v1.1.0 (firmware 0.17.0)**
+            **Changes since fw-v1.2.0 (firmware 0.18.0)**
 
-            - Handshake fragments. CHALLENGE now carries the largest
-              transmitter-to-board handshake fragment the current ATT MTU
-              allows (`ResponsePacket.maxHandshakeFragmentBytes`,
-              `min(420, mtu - 96)`). New clients use it; older clients ignore
-              the field and keep their own sizing.
-            - ATECC608B identity wrap. On ATECC builds the suite-2 ML-DSA-65
-              identity private key is wrapped with AES-256-GCM under a
-              per-chip KEK in a locked ATECC data slot, and existing v1
-              plaintext entries migrate on load. Provision the chip with
-              `tools/atecc_provision` before deployment (see
-              `docs/ATECC_TEST.md`). An unlocked configuration zone stops the
-              ATECC firmware at the RNG self-test before HID or BLE start. A
-              locked configuration zone with an unavailable KEK logs a warning
-              and keeps the v1 identity. ATECC builds take all firmware random
-              values from the chip RNG. `TOOTHPASTE_ATECC_DIAG` adds read-only
-              boot diagnostics before the RNG gate.
-            - Board images. `16MB_ATECC_SD` and `8MB_ATECC_SD` are the
-              ToothBridge custom board images (`hardware/ToothBridge/`,
-              16 MB / 8 MB flash, ATECC608B, microSD). The 8 MB non-SD images
-              and the 4 MB GPIO10 LED image are no longer published.
-            - Deployment variants. The source tree pairs each 16 MB hardening
-              variant (`*_mbedtls_sd_efuse`, `*_mbedtls_sd_flashenc`) with an
-              8 MB counterpart. They keep the device master key in eFuse or
-              hardware-encrypt the internal volume; they need provisioning
-              before first boot and are not release assets.
+            - ATECC608B RNG. On ATECC builds firmware-level random values now
+              come from the chip RNG instead of the ESP32 RNG: suite-2
+              CHALLENGE salts, ML-KEM/ML-DSA randomness, identity-wrap nonces,
+              session IVs and storage keys. Startup runs a hardware RNG
+              self-test; an unlocked configuration zone, a missing chip, an I2C
+              failure or a bad sample stops the board before HID or BLE start.
+              Provision and lock the chip with `tools/atecc_provision` before
+              flashing an ATECC image (see `docs/ATECC_TEST.md`).
+              `TOOTHPASTE_ATECC_DIAG` prints read-only diagnostics before the
+              RNG gate. Software builds keep the ESP32 RNG.
+            - ATECC command locking. All first-party ATECC commands now share
+              one recursive lock, including the ECDH-to-HKDF sequences that
+              depend on TempKey and AltKeyBuf.
+            - Hardened ATECC combinations. CI also builds
+              `8MB_ATECC_SD_FLASHENC_EFUSE` and
+              `16MB_ATECC_SD_FLASHENC_EFUSE` (ATECC path plus flash encryption
+              and an eFuse master key) for the ToothBridge board; they require
+              provisioning and are not release assets.
 
             The software-crypto microSD variants `16mb_mbedtls_sd` and
             `8mb_mbedtls_sd` are not in this release: their card-detection pins
