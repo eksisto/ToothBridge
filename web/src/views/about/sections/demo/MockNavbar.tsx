@@ -19,22 +19,22 @@ export default function MockNavbar() {
             </div>
 
             <div className="hidden md:flex items-stretch gap-4 whitespace-nowrap self-stretch min-w-0">
-                <span className="flex items-center gap-1.5 px-1.5 text-[10px] lg:text-xs font-header text-text border-b-2 border-primary">
+                <span className="flex items-center gap-1.5 px-1.5 text-xs font-header text-text border-b-2 border-primary">
                     <PlayIcon className="h-3.5 w-3.5" />
                     {t('navbar.liveCapture')}
                 </span>
-                <span className="flex items-center gap-1.5 px-1.5 text-[10px] lg:text-xs font-header text-dust">
+                <span className="flex items-center gap-1.5 px-1.5 text-xs font-header text-dust">
                     <ClipboardIcon className="h-3.5 w-3.5" />
                     {t('navbar.paste')}
                 </span>
-                <span className="flex items-center gap-1.5 px-1.5 text-[10px] lg:text-xs font-header text-dust">
+                <span className="flex items-center gap-1.5 px-1.5 text-xs font-header text-dust">
                     <QuestionMarkCircleIcon className="h-3.5 w-3.5" />
                     {t('navbar.about')}
                 </span>
             </div>
 
             <div className="flex items-center gap-2 border border-primary rounded px-2.5 py-1 flex-shrink-0">
-                <span className="font-header text-text text-[10px] md:text-xs truncate">ToothBridge</span>
+                <span className="font-header text-text text-xs truncate">ToothBridge</span>
                 <SignalIcon className="h-3.5 w-3.5 text-text flex-shrink-0" />
             </div>
         </div>

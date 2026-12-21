@@ -130,15 +130,15 @@ export default function HeroSection() {
             {/* Title area */}
             <div className="flex flex-col xl:flex-row xl:items-start xl:justify-between gap-8 2xl:gap-16 mx-auto w-full max-w-6xl">
                 <div className="flex-shrink-0">
-                    <span className="mb-3 flex items-center gap-2 font-display text-[10px] font-semibold uppercase tracking-[0.22em] text-dust">
+                    <span className="mb-3 flex items-center gap-2 font-body text-xs font-semibold text-dust">
                         <span className="h-1 w-1 rounded-[1px] bg-primary" aria-hidden="true" />
                         {t('about.hero.eyebrow')}
                     </span>
                     <Typography className="font-display text-5xl font-semibold leading-none tracking-tight sm:text-6xl">
                         <span className="text-text">Tooth</span><span className="text-primary">Brush</span>
                     </Typography>
-                    <Typography className="font-body text-xl sm:text-2xl font-light italic leading-snug mt-3">
-                        <span className="text-secondary">{t('about.hero.taglineInstall')}</span> <span className="text-orange">{t('about.hero.taglinePair')}</span> <span className="text-primary">{t('about.hero.taglineType')}</span>
+                    <Typography className="font-body text-xl sm:text-2xl font-light italic leading-snug mt-3 text-primary">
+                        {t('about.hero.taglineInstall')} {t('about.hero.taglinePair')} {t('about.hero.taglineType')}
                     </Typography>
                 </div>
 
@@ -149,11 +149,13 @@ export default function HeroSection() {
                     <Typography type="h5" className="font-body text-text leading-relaxed">
                         {t('about.hero.line2')}
                     </Typography>
+                    {/* The device only types US ASCII, so the examples stay ASCII:
+                        a kaomoji or arrow glyphs would be dropped on the target. */}
                     <TypingAnimation
                         texts={[
                             'Hello, world!',
-                            'MySecurePassword123(づ￣ 3￣)づ',
-                            '↑ ↑ ↓ ↓ ← → ← → B A Start'
+                            'MySecurePassword123!',
+                            'Up Up Down Down Left Right Left Right B A Start'
                         ]}
                         typingSpeed={10}
                         pauseTime={1000}

@@ -414,13 +414,13 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {manifest && (
-              <span className="rounded-full border border-ash bg-well px-2.5 py-1 font-header text-[11px] text-dust">
+              <span className="rounded-full border border-ash bg-well px-2.5 py-1 font-header text-xs text-dust">
                 {t('update.firmwareTag', { tag: manifest.tag })}
               </span>
             )}
             {manifestTrust === "ok" && (
               <span
-                className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-2.5 py-1 font-header text-[11px] text-primary"
+                className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-2.5 py-1 font-header text-xs text-primary"
                 title={t('update.signatureKey', { fingerprint: formatPublicKeyFingerprint(PINNED_FIRMWARE_KEY) })}
               >
                 <CheckBadgeIcon className="h-3.5 w-3.5" />
@@ -428,12 +428,12 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
               </span>
             )}
             {manifestTrust === "rejected" && (
-              <span className="rounded-full border border-secondary/50 bg-secondary/10 px-2.5 py-1 font-header text-[11px] text-secondary">
+              <span className="rounded-full border border-secondary/50 bg-secondary/10 px-2.5 py-1 font-header text-xs text-secondary">
                 {t('update.signatureBad')}
               </span>
             )}
             {manifestTrust === "unavailable" && (
-              <span className="rounded-full border border-ash bg-well px-2.5 py-1 font-header text-[11px] text-dust">
+              <span className="rounded-full border border-ash bg-well px-2.5 py-1 font-header text-xs text-dust">
                 {t('update.signatureUnavailable')}
               </span>
             )}
@@ -461,7 +461,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
                   step.current ? "text-text" : step.done ? "text-dust" : "text-graphite"
                 }`}
               >
-                <span className={`font-display text-[10px] ${step.done ? "text-primary" : "text-graphite"}`}>
+                <span className={`font-display text-xs ${step.done ? "text-primary" : "text-graphite"}`}>
                   0{i + 1}
                 </span>
                 <span className="truncate font-header text-xs">{step.label}</span>
@@ -476,7 +476,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
 
           {/* Board picker */}
           <label className="block">
-            <span className="font-display text-[10px] uppercase tracking-[0.16em] text-dust">
+            <span className="font-body text-xs font-medium text-dust">
               {t('update.boardLabel')}
             </span>
             <div className="relative mt-1.5">
@@ -516,7 +516,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
                 type="button"
                 onClick={() => setManifestAttempt((attempt) => attempt + 1)}
                 disabled={busy}
-                className="mt-1.5 rounded-md border border-ash px-2.5 py-1 font-header text-[11px] text-text transition-colors hover:bg-ash/60 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                className="mt-1.5 rounded-md border border-ash px-2.5 py-1 font-header text-xs text-text transition-colors hover:bg-ash/60 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
               >
                 {t('update.manifestRetry')}
               </button>
@@ -528,11 +528,11 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
               rather than a way to weaken verification of the first one. */}
           <div className="rounded-lg border border-ash bg-well/40 p-3.5">
             <div className="flex items-start justify-between gap-3">
-              <span className="font-display text-[10px] uppercase tracking-[0.16em] text-dust">
+              <span className="font-body text-xs font-medium text-dust">
                 {t('update.localTitle')}
               </span>
               <label
-                className={`shrink-0 rounded-md border border-ash px-2.5 py-1 font-header text-[11px] text-text transition-colors hover:bg-ash/60 ${busy ? "cursor-not-allowed opacity-40" : "cursor-pointer"
+                className={`shrink-0 rounded-md border border-ash px-2.5 py-1 font-header text-xs text-text transition-colors hover:bg-ash/60 ${busy ? "cursor-not-allowed opacity-40" : "cursor-pointer"
                   }`}
               >
                 {t('update.localPick')}
@@ -551,12 +551,12 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
                 />
               </label>
             </div>
-            <p className="mt-1.5 text-[11px] leading-relaxed text-graphite">{t('update.localHint')}</p>
+            <p className="mt-1.5 text-xs leading-relaxed text-graphite">{t('update.localHint')}</p>
             {localImageError && (
-              <p className="mt-2 font-header text-[11px] leading-relaxed text-secondary">{localImageError}</p>
+              <p className="mt-2 font-header text-xs leading-relaxed text-secondary">{localImageError}</p>
             )}
             {localImage && (
-              <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 font-header text-[11px]">
+              <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 font-header text-xs">
                 <dt className="text-graphite">{t('update.localName')}</dt>
                 <dd className="break-all text-text/90">{localImage.name}</dd>
                 <dt className="text-graphite">{t('update.localSize')}</dt>
@@ -577,12 +577,12 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
               <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${toneClass} ${busy ? "animate-statusBreathe" : ""}`} />
               <span className="truncate font-header text-xs text-text/90">{phase}</span>
             </span>
-            {chipName && <span className="shrink-0 font-header text-[11px] text-dust">{chipName}</span>}
+            {chipName && <span className="shrink-0 font-header text-xs text-dust">{chipName}</span>}
           </div>
 
           {(busy || complete) && (
             <div>
-              <div className="mb-1.5 flex items-center justify-between font-header text-[11px] text-dust">
+              <div className="mb-1.5 flex items-center justify-between font-header text-xs text-dust">
                 <span>{t('update.progress')}</span>
                 <span>{progress}%</span>
               </div>
@@ -597,7 +597,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
 
           {!connected && !shownError && (
             <div className="rounded-lg border border-ash bg-well/60 p-3.5">
-              <div className="mb-1 flex items-center gap-2 font-display text-[10px] uppercase tracking-[0.16em] text-dust">
+              <div className="mb-1 flex items-center gap-2 font-body text-xs font-medium text-dust">
                 <CpuChipIcon className="h-3.5 w-3.5" />
                 {t('update.enterBootMode')}
               </div>
@@ -606,12 +606,12 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
           )}
 
           {/* What the signature does and does not prove: see PQC_PLAN.md, batch 4. */}
-          <p className="font-header text-[11px] leading-relaxed text-graphite">
+          <p className="font-header text-xs leading-relaxed text-graphite">
             {t('update.signatureScope')}
           </p>
 
           {flashSizeWarning && (
-            <p className="font-header text-[11px] leading-relaxed text-dust">{flashSizeWarning}</p>
+            <p className="font-header text-xs leading-relaxed text-dust">{flashSizeWarning}</p>
           )}
 
           {shownError && (
@@ -619,7 +619,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
               <ExclamationTriangleIcon className="mt-px h-4 w-4 shrink-0" />
               <div className="min-w-0">
                 <div className="text-xs font-semibold">{t('update.errorTitle')}</div>
-                <div className="mt-0.5 break-words font-header text-[11px] leading-relaxed text-secondary/90">
+                <div className="mt-0.5 break-words font-header text-xs leading-relaxed text-secondary/90">
                   {shownError}
                 </div>
               </div>
@@ -636,7 +636,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
 
         {/* Footer */}
         <div className="flex items-center justify-between gap-3 border-t border-ash bg-face px-5 py-3">
-          <span className="min-w-0 truncate font-header text-[11px] text-dust">
+          <span className="min-w-0 truncate font-header text-xs text-dust">
             {localImage?.name
               ?? selectedBoard?.label
               ?? (complete ? "" : t('update.noBoardSelected'))}

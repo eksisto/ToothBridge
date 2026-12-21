@@ -387,7 +387,7 @@ function ArrowKeyButton({ title, enabled, onPress, Icon }: ArrowKeyButtonProps) 
             enabled={enabled}
             onPress={onPress}
             Icon={Icon}
-            className={`w-10 h-10 flex items-center justify-center rounded-lg border border-ash bg-ink text-text select-none transition-colors ${
+            className={`w-11 h-11 lg:w-10 lg:h-10 flex items-center justify-center rounded-lg border border-ash bg-ink text-text select-none transition-colors ${
                 enabled
                     ? "cursor-pointer hover:border-graphite hover:bg-ash/40 active:bg-primary active:text-white active:border-transparent"
                     : "cursor-not-allowed opacity-50"
@@ -439,7 +439,7 @@ interface MediaPresetButtonProps {
     className?: string;
 }
 
-function MediaPresetButton({ title, enabled, onPress, Icon, className = "w-10" }: MediaPresetButtonProps) {
+function MediaPresetButton({ title, enabled, onPress, Icon, className = "w-11 lg:w-10" }: MediaPresetButtonProps) {
     const [pressed, setPressed] = React.useState(false);
 
     const handleClick = () => {
@@ -454,7 +454,7 @@ function MediaPresetButton({ title, enabled, onPress, Icon, className = "w-10" }
             enabled={enabled}
             onPress={handleClick}
             Icon={Icon}
-            className={`h-10 flex items-center justify-center rounded-lg border border-ash select-none transition-colors ${
+            className={`h-11 lg:h-10 flex items-center justify-center rounded-lg border border-ash select-none transition-colors ${
                 pressed ? "bg-primary text-white border-transparent" : "bg-ink text-text hover:border-graphite hover:bg-ash/40"
             } ${enabled ? "cursor-pointer" : "cursor-not-allowed opacity-50"} ${className}`}
         />
@@ -504,7 +504,7 @@ export function MediaPresetMenu({ status, sendEncrypted, compact = false }: Medi
             />
                 {isOpen && (
                     <div className="absolute right-12 top-0 z-50 rounded-lg border border-ash bg-ink shadow-panel p-2">
-                        <div className="grid grid-cols-[repeat(3,2.5rem)] gap-1">
+                        <div className="grid grid-cols-[repeat(3,2.75rem)] gap-1 lg:grid-cols-[repeat(3,2.5rem)]">
                         {MEDIA_PRESETS.map(({ titleKey, code, Icon }) => (
                             <MediaPresetButton
                                 key={code}
@@ -637,7 +637,7 @@ export function RightButtonColumn({
                                         sendKeyboardShortcut(shortcut.keys);
                                         setIsMenuOpen(false);
                                     }}
-                                    className="w-full font-header px-4 py-2 text-left text-sm font-medium bg-transparent text-text rounded-lg border border-transparent hover:border-ash hover:bg-ash/50 transition-colors"
+                                    className="w-full min-h-11 lg:min-h-0 font-header px-4 py-2 text-left text-sm font-medium bg-transparent text-text rounded-lg border border-transparent hover:border-ash hover:bg-ash/50 transition-colors"
                                 >
                                     {shortcut.label}
                                 </button>

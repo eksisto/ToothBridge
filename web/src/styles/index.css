@@ -37,7 +37,8 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --c-primary: 0 168 120; /* link ready / verified */
+  /* Deep blue brand accent, also the link ready / verified status hue. */
+  --c-primary: 59 130 246;
   --c-secondary: 221 64 88; /* error, key mismatch, destructive actions */
   --c-text: 231 237 244;
   --c-background: 11 14 18; /* app well behind the panels */
@@ -47,25 +48,25 @@
   --c-ash: 36 44 54; /* borders, hover fills */
   --c-orange: 222 98 64; /* attention, pairing required */
   --c-dust: 139 149 163; /* secondary text, disabled icons */
-  --c-blueish: 111 166 255; /* verifying, scanning */
+  --c-blueish: 34 211 238; /* verifying, scanning (cyan, distinct from the blue brand) */
   --c-graphite: 64 75 88; /* strong borders, disabled text */
 
   --grid-line: rgba(231 237 244 / 0.045);
   --chrome-thumb: #242c36; /* scrollbar thumb, needs a full colour */
-  --selection-bg: rgba(0 168 120 / 0.3);
+  --selection-bg: rgba(59 130 246 / 0.3);
   --selection-fg: #ffffff;
-  --focus-ring: #00a878;
+  --focus-ring: #3b82f6;
   --spotlight: rgba(255 255 255 / 0.25);
   --key-lip: rgba(0 0 0 / 0.35); /* the shadow under an on-screen keycap */
   --panel-shadow: 0 1px 0 rgba(255 255 255 / 0.03) inset, 0 8px 24px rgba(0 0 0 / 0.35);
   /* Status-dot halos and the connection-progress sweep. Separate from --c-*
      because they need their own alpha, and the alpha differs per theme: a halo
      that reads as a hint on a dark well glares on a white panel. */
-  --glow-primary: rgba(0 168 120 / 0.8);
+  --glow-primary: rgba(59 130 246 / 0.8);
   --glow-secondary: rgba(221 64 88 / 0.75);
   --glow-orange: rgba(222 98 64 / 0.75);
-  --glow-blueish: rgba(111 166 255 / 0.75);
-  --progress-fill: rgba(79 172 254 / 0.2);
+  --glow-blueish: rgba(34 211 238 / 0.75);
+  --progress-fill: rgba(34 211 238 / 0.2);
 }
 
 /* Light theme. The four status hues keep their firmware semantics (ready,
@@ -74,34 +75,38 @@
 [data-theme="light"] {
   color-scheme: light;
 
-  --c-primary: 0 117 81;
+  --c-primary: 29 78 216;
   --c-secondary: 188 47 71;
   --c-text: 15 23 32;
-  --c-background: 231 235 240;
+  /* Light surfaces are layered hard on purpose: the app well is a cool grey,
+     panels are white, header rails and insets step down from that. The old
+     values sat within a few points of each other, so a full-bleed capture
+     panel read as one flat white sheet. */
+  --c-background: 222 228 236;
   --c-ink: 255 255 255;
-  --c-face: 243 246 250;
-  --c-well: 241 244 248;
-  --c-ash: 210 218 227;
+  --c-face: 244 247 251;
+  --c-well: 236 241 247;
+  --c-ash: 198 209 222;
   --c-orange: 169 66 25;
-  --c-dust: 86 96 110;
-  --c-blueish: 42 95 176;
-  --c-graphite: 163 174 188;
+  --c-dust: 76 88 103;
+  --c-blueish: 14 116 144;
+  --c-graphite: 148 161 176;
 
-  --grid-line: rgba(15 23 32 / 0.06);
-  --chrome-thumb: #c3ccd7;
-  --selection-bg: rgba(0 117 81 / 0.18);
+  --grid-line: rgba(15 23 32 / 0.075);
+  --chrome-thumb: #aab8c8;
+  --selection-bg: rgba(29 78 216 / 0.18);
   --selection-fg: #0f1720;
-  --focus-ring: #007551;
+  --focus-ring: #1d4ed8;
   --spotlight: rgba(15 23 32 / 0.08);
-  --key-lip: rgba(15 23 32 / 0.18);
+  --key-lip: rgba(15 23 32 / 0.2);
   --panel-shadow: 0 1px 0 rgba(255 255 255 / 0.9) inset, 0 8px 24px rgba(15 23 32 / 0.1);
   /* Same halos at a lower alpha: on a light panel the dark-status hue at the
      dark theme's alpha reads as a stain rather than a glow. */
-  --glow-primary: rgba(0 117 81 / 0.45);
+  --glow-primary: rgba(29 78 216 / 0.45);
   --glow-secondary: rgba(188 47 71 / 0.45);
   --glow-orange: rgba(169 66 25 / 0.45);
-  --glow-blueish: rgba(42 95 176 / 0.45);
-  --progress-fill: rgba(42 95 176 / 0.22);
+  --glow-blueish: rgba(14 116 144 / 0.45);
+  --progress-fill: rgba(14 116 144 / 0.22);
 }
 
 /* Prevent pull-to-refresh and overscroll reload */

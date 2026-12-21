@@ -27,7 +27,7 @@ function ForkLink({ label }: { label: string }) {
         <div className="flex md:flex-col items-center gap-2 py-1">
             <span className="hidden md:block w-px flex-1 bg-ash" aria-hidden="true" />
             <span className="flex items-center gap-1.5 border border-ash bg-background rounded-full px-3 py-1">
-                <span className="font-header text-[11px] uppercase tracking-[0.14em] text-dust">{label}</span>
+                <span className="font-body text-xs font-medium text-dust">{label}</span>
                 <ArrowRightIcon className="h-3.5 w-3.5 text-dust md:rotate-90" aria-hidden="true" />
             </span>
             <span className="hidden md:block w-px flex-1 bg-ash" aria-hidden="true" />

@@ -15,6 +15,7 @@
         "about": "About",
         "update": "Update",
         "quickStart": "Quick Start",
+        "tools": "Tools",
         "showQuickStartTooltip": "Open the Quick Start guide",
         "pairDevice": "Pair Device",
         "repairDevice": "Re-pair Device",
@@ -65,7 +66,10 @@
         "duckyWip": "The DuckyScript module is a work-in-progress. Features might not be fully functional.",
         "selectedScript": "Current script: {{name}}",
         "scriptStats": "{{lines}} lines · est. {{time}} ms",
-        "executeScript": "Run script"
+        "executeScript": "Run script",
+        "scriptParseError": "Fix the script errors before running it.",
+        "scriptLineError": "Line {{line}}: {{message}}",
+        "scriptRunError": "Script failed: {{message}}"
     },
     "link": {
         "ready": "Link ready",
@@ -84,6 +88,7 @@
     },
     "liveCapture": {
         "title": "Live Capture",
+        "globalCaptureLabel": "Global capture",
         "startGlobalCapture": "Start global capture",
         "stopGlobalCapture": "Stop global capture",
         "globalActive": "System-wide capture (press Ctrl+F12 to stop)",
@@ -225,6 +230,8 @@
         "delete": "Delete",
         "newScript": "New Script",
         "importTxt": "Import .txt",
+        "exportTxt": "Export .txt",
+        "nameRequired": "Enter a script name",
         "listStats": "{{lines}} lines · {{status}} · {{time}} ms",
         "errorsShort": "Errors",
         "validShort": "Valid",
@@ -282,7 +289,7 @@
         "connectTitle": "Connect Button",
         "connectDesc1": "Click to connect to a ToothBridge device via BLE.",
         "connectDescColors": "Different border colors indicate connection status:",
-        "colorGreen": "Green",
+        "colorPrimary": "Blue",
         "colorOrange": "Orange",
         "colorRed": "Red",
         "colorGray": "Gray",
@@ -411,7 +418,6 @@
         "selected": "{{count}} file(s) selected",
         "remove": "Remove",
         "notReady": "Connect and verify a ToothBridge device first.",
-        "connectAction": "Connect device",
         "unsupported": "The device did not report file-transfer caps. Refresh, or update its firmware.",
         "refresh": "Retry",
         "linkTooSmall": "The BLE link's MTU is too small to carry file chunks.",

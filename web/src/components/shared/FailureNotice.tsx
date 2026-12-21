@@ -30,11 +30,11 @@ export function FailureNotice({ failure, messageClassName }: FailureNoticeProps)
                 {t(`failure.${failure.category}.next`)}
             </span>
             <details className="group mt-2">
-                <summary className="inline-flex items-center gap-1.5 cursor-pointer select-none list-none font-header text-[10px] uppercase tracking-[0.18em] text-dust/75 transition-colors hover:text-dust [&::-webkit-details-marker]:hidden">
+                <summary className="inline-flex items-center gap-1.5 cursor-pointer select-none list-none font-body text-xs font-medium text-dust/80 transition-colors hover:text-dust [&::-webkit-details-marker]:hidden">
                     <ChevronRightIcon className="h-3 w-3 shrink-0 transition-transform duration-150 group-open:rotate-90" />
                     {t('failure.diagnostics')}
                 </summary>
-                <code className="mt-1.5 inline-block max-w-full align-top rounded border border-ash/70 bg-well/60 px-2 py-1 font-mono text-[11px] leading-relaxed text-text/80 break-all">
+                <code className="mt-1.5 inline-block max-w-full align-top rounded border border-ash/70 bg-well/60 px-2 py-1 font-mono text-xs leading-relaxed text-text/80 break-all">
                     {failure.step}
                 </code>
             </details>

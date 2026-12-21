@@ -15,6 +15,7 @@
         "about": "关于",
         "update": "更新",
         "quickStart": "快速上手",
+        "tools": "工具",
         "showQuickStartTooltip": "查看快速上手指南",
         "pairDevice": "配对设备",
         "repairDevice": "重新配对",
@@ -65,7 +66,10 @@
         "duckyWip": "DuckyScript 模块仍在开发中，部分功能尚不完整。",
         "selectedScript": "当前脚本：{{name}}",
         "scriptStats": "{{lines}} 行 · 预计耗时 {{time}} ms",
-        "executeScript": "运行脚本"
+        "executeScript": "运行脚本",
+        "scriptParseError": "脚本存在错误，请先修正后再运行。",
+        "scriptLineError": "第 {{line}} 行：{{message}}",
+        "scriptRunError": "运行脚本失败：{{message}}"
     },
     "link": {
         "ready": "链路就绪",
@@ -84,6 +88,7 @@
     },
     "liveCapture": {
         "title": "实时捕获",
+        "globalCaptureLabel": "全局捕获",
         "startGlobalCapture": "开启全局捕获",
         "stopGlobalCapture": "停止全局捕获",
         "globalActive": "全局捕获中（按 Ctrl+F12 退出）",
@@ -224,6 +229,8 @@
         "delete": "删除",
         "newScript": "新建脚本",
         "importTxt": "导入 .txt",
+        "exportTxt": "导出 .txt",
+        "nameRequired": "请输入脚本名称",
         "listStats": "{{lines}} 行 · {{status}} · {{time}} ms",
         "errorsShort": "有错",
         "validShort": "有效",
@@ -281,7 +288,7 @@
         "connectTitle": "连接按钮",
         "connectDesc1": "点击即可通过 BLE 连接 ToothBridge 设备。",
         "connectDescColors": "边框颜色指示当前连接状态：",
-        "colorGreen": "绿色",
+        "colorPrimary": "蓝色",
         "colorOrange": "橙色",
         "colorRed": "红色",
         "colorGray": "灰色",
@@ -410,7 +417,6 @@
         "selected": "已选 {{count}} 个文件",
         "remove": "移除",
         "notReady": "请先连接并验证 ToothBridge 设备。",
-        "connectAction": "连接设备",
         "unsupported": "设备没有返回文件传输能力，请刷新，或升级其固件。",
         "refresh": "重试",
         "linkTooSmall": "当前 BLE 链路 MTU 过小，无法传输文件分片。",

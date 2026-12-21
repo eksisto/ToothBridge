@@ -573,19 +573,19 @@ const Keyboard = ({
                 the rail so a collapsed keyboard is still a working readout. */}
             <div className="flex h-11 items-center gap-3 border-b border-ash bg-face px-3.5">
                 <CommandLineIcon className="h-4 w-4 shrink-0 text-dust" />
-                <span className="shrink-0 font-display text-[10px] uppercase tracking-[0.2em] text-dust">
+                <span className="shrink-0 font-body text-xs font-medium text-dust">
                     {t('liveCapture.keyboardTitle')}
                 </span>
                 <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" title={t('liveCapture.keyboardHint')}>
                     {history.length === 0 ? (
-                        <span className="truncate font-header text-[11px] text-graphite">
+                        <span className="truncate font-header text-xs text-graphite">
                             {t('liveCapture.historyEmpty')} · {t('liveCapture.keyboardHint')}
                         </span>
                     ) : (
                         history.map((entry) => (
                             <div
                                 key={entry.id}
-                                className={`shrink-0 px-2 py-0.5 flex items-center justify-center rounded text-[11px] font-semibold text-white animate-fadeout ${backgroundColor}`}
+                                className={`shrink-0 px-2 py-0.5 flex items-center justify-center rounded text-xs font-semibold text-white animate-fadeout ${backgroundColor}`}
                                 style={{ animationDuration: `${HISTORY_DURATION}ms` }}
                             >
                                 {entry.key}

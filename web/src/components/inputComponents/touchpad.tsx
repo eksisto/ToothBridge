@@ -5,8 +5,18 @@ import { Typography } from "@material-tailwind/react";
 import { ClickButtonGroup } from "../shared/buttons";
 import type { ClickButtonConfig } from "../shared/buttons";
 import { KeyComposer } from "./sharedComponents";
-import { ArrowUpOnSquareStackIcon, CursorArrowRaysIcon, SignalSlashIcon } from "@heroicons/react/24/outline";
-import { ConnectionStatus } from "../../context/BLEContext";
+import {
+    ArrowPathIcon,
+    ArrowUpOnSquareStackIcon,
+    CursorArrowRaysIcon,
+    ExclamationTriangleIcon,
+    LinkIcon,
+    SignalSlashIcon,
+} from "@heroicons/react/24/outline";
+import { ConnectionStatus, isFailureStatus } from "../../context/BLEContext";
+import { useLinkLabel } from "../shared/console";
+import { Button } from "../ui/button";
+import { requestConnect } from "../../lib/appEvents";
 
 interface TouchpadProps {
     captureMouse: boolean;
@@ -39,6 +49,24 @@ export default function Touchpad({
 }: TouchpadProps) {
     const { t } = useTranslation();
     const ready = status === ConnectionStatus.ready;
+    const offline = status === ConnectionStatus.disconnected;
+    const failed = isFailureStatus(status);
+    const busy = status === ConnectionStatus.scanning || status === ConnectionStatus.verifying;
+    const linkLabel = useLinkLabel(status);
+    const StatusIcon = offline
+        ? SignalSlashIcon
+        : failed
+            ? ExclamationTriangleIcon
+            : busy
+                ? ArrowPathIcon
+                : LinkIcon;
+    const statusRingClass = offline
+        ? "border-ash bg-well text-dust"
+        : failed
+            ? "border-secondary/40 bg-secondary/10 text-secondary"
+            : busy
+                ? "border-blueish/40 bg-blueish/10 text-blueish"
+                : "border-orange/40 bg-orange/10 text-orange";
     // Multi-touch tracking for scroll
     const lastTwoFingerDistanceRef = useRef<number | null>(null);
     const touchSurfaceRef = useRef<HTMLDivElement | null>(null);
@@ -135,7 +163,7 @@ export default function Touchpad({
     }, [captureMouse, onTouchStart, onTouchMove, onTouchEnd, onSendScroll]);
 
     return (
-        <div className="xl:hidden flex flex-col flex-1 my-4 min-h-[15rem] rounded-xl transition-all border border-ash bg-ink relative group overflow-hidden">
+        <div className="lg:hidden flex flex-col flex-1 my-4 min-h-[15rem] rounded-xl transition-all border border-ash bg-ink relative group overflow-hidden">
             <div className="absolute top-2 left-2 z-30">
                 {leftButtonColumn}
             </div>
@@ -159,27 +187,38 @@ export default function Touchpad({
                             {captureMouse ? t('inputs.dragToMove') : t('inputs.enableCaptureToUse')}
                         </span>
                         {captureMouse && (
-                            <span className="font-header text-[11px] text-dust" aria-hidden="true">
+                            <span className="font-header text-xs text-dust" aria-hidden="true">
                                 {t('inputs.tapToClick')}
                             </span>
                         )}
                         {deviceName && (
-                            <span className="mt-1 font-header text-[10px] uppercase tracking-[0.16em] text-dust/70">
+                            <span className="mt-1 font-header text-xs text-dust/80">
                                 {deviceName}
                             </span>
                         )}
                     </>
                 ) : (
                     <>
-                        <span className="flex h-12 w-12 items-center justify-center rounded-full border border-ash bg-well text-dust">
-                            <SignalSlashIcon className="h-5 w-5" />
+                        <span className={`flex h-12 w-12 items-center justify-center rounded-full border ${statusRingClass}`}>
+                            <StatusIcon className={`h-5 w-5 ${busy ? "animate-spin" : ""}`} />
                         </span>
                         <span className="font-display text-base font-medium text-text">
-                            {t('liveCapture.offlineTitle')}
+                            {offline ? t('liveCapture.offlineTitle') : linkLabel}
                         </span>
-                        <span className="max-w-[240px] font-header text-[11px] leading-relaxed text-dust">
-                            {t('inputs.touchpadOffline')}
+                        <span className="max-w-[240px] font-body text-sm leading-relaxed text-dust">
+                            {offline ? t('inputs.touchpadOffline') : t('liveCapture.fixLink')}
                         </span>
+                        {offline && (
+                            <Button
+                                type="button"
+                                size="sm"
+                                className="pointer-events-auto mt-1"
+                                onClick={requestConnect}
+                            >
+                                <LinkIcon className="h-4 w-4" />
+                                {t('liveCapture.connectAction')}
+                            </Button>
+                        )}
                     </>
                 )}
             </div>

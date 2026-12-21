@@ -7,7 +7,8 @@
 import { useState, useContext, useRef, useEffect } from 'react';
 import type { ChangeEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Typography, Spinner } from '@material-tailwind/react';
+import { Typography, Spinner } from '@material-tailwind/react';
+import { Button } from '../ui/button';
 import {
     DocumentPlusIcon,
     DocumentArrowUpIcon,
@@ -47,6 +48,7 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
     } = useContext(DuckyscriptContext)!;
 
     const [scriptName, setScriptName] = useState('');
+    const [nameError, setNameError] = useState<string | null>(null);
     const [showSaveDialog, setShowSaveDialog] = useState(false);
     const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -80,9 +82,10 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
 
     const handleSave = async () => {
         if (!scriptName.trim()) {
-            alert('Please enter a script name');
+            setNameError(t('editor.nameRequired'));
             return;
         }
+        setNameError(null);
 
         try {
             const saved = await saveCurrentScript(scriptName.trim());
@@ -136,40 +139,47 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                     {isEditing && (
                         <>
                             <Button
-                                size="md"
+                                type="button"
+                                size="sm"
                                 onClick={handleSave}
-                                disabled={isLoading || !editingContent.trim() || !scriptName.trim() || !isUnlocked}
-                                className="bg-primary text-white hover:bg-primary/85 px-3 py-1 disabled:bg-ash disabled:text-dust border-none flex items-center gap-2"
+                                disabled={isLoading || !editingContent.trim() || !isUnlocked}
                             >
-                                <CheckIcon className="h-5 w-5" />
-                                <Typography type="small" className="font-semibold">
-                                    {currentScript?.id ? t('editor.update') : t('editor.save')}
-                                </Typography>
+                                <CheckIcon className="h-4 w-4" />
+                                {currentScript?.id ? t('editor.update') : t('editor.save')}
                             </Button>
 
                             <Button
-                                size="sm"
+                                type="button"
+                                size="icon"
+                                variant="danger"
+                                aria-label={t('editor.delete')}
+                                title={t('editor.delete')}
                                 onClick={() => setShowDeleteConfirm(true)}
                                 disabled={isLoading || !currentScript || !isUnlocked}
-                                className="bg-secondary border-secondary text-white p-2 disabled:bg-ash disabled:text-dust"
                             >
-                                <TrashIcon className="h-5 w-5" />
+                                <TrashIcon className="h-4 w-4" />
                             </Button>
                             <Button
-                                size="sm"
+                                type="button"
+                                size="icon"
+                                variant="secondary"
+                                aria-label={t('editor.exportTxt')}
+                                title={t('editor.exportTxt')}
                                 onClick={handleExport}
                                 disabled={isLoading || !currentScript || !isUnlocked}
-                                className="bg-ink border-dust text-text hover:bg-dust p-2 disabled:bg-ash "
                             >
-                                <DocumentArrowDownIcon className="h-5 w-5" />
+                                <DocumentArrowDownIcon className="h-4 w-4" />
                             </Button>
                             <Button
-                                size="sm"
+                                type="button"
+                                size="icon"
+                                variant="secondary"
+                                aria-label={t('common.close')}
+                                title={t('common.close')}
                                 onClick={closeScript}
                                 disabled={isLoading || !isUnlocked}
-                                className="bg-ash text-text hover:bg-dust p-2 disabled:bg-secondary/50 border-dust"
                             >
-                                <ArrowLeftIcon className="h-5 w-5" />
+                                <ArrowLeftIcon className="h-4 w-4" />
                             </Button>
                         </>
                     )}
@@ -180,13 +190,22 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
             {isEditing ? (
                 <div className="flex flex-col gap-4 flex-1 min-h-0">
                     {/* Name Input */}
-                    <input
-                        type="text"
-                        value={scriptName}
-                        onChange={(e) => setScriptName(e.target.value)}
-                        placeholder={t('editor.scriptNamePlaceholder')}
-                        className="w-full h-10 bg-ink border-2 border-ash focus:border-primary outline-none text-text px-3 rounded"
-                    />
+                    <div className="flex flex-col gap-1">
+                        <input
+                            type="text"
+                            value={scriptName}
+                            onChange={(e) => {
+                                setScriptName(e.target.value);
+                                if (nameError) setNameError(null);
+                            }}
+                            placeholder={t('editor.scriptNamePlaceholder')}
+                            aria-invalid={nameError !== null}
+                            className="w-full h-10 bg-ink border-2 border-ash focus:border-primary outline-none text-text px-3 rounded"
+                        />
+                        {nameError && (
+                            <p role="alert" className="text-xs text-secondary">{nameError}</p>
+                        )}
+                    </div>
 
                     {/* Code Editor Container */}
                     <div className="flex flex-col flex-1 min-h-0 border-2 border-ash rounded bg-ink">
@@ -245,19 +264,23 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                             </Typography>
                             <div className="flex gap-2">
                                 <Button
+                                    type="button"
+                                    variant="secondary"
                                     size="sm"
                                     onClick={() => setShowDeleteConfirm(false)}
-                                    className="flex-1 bg-ash text-text"
+                                    className="flex-1"
                                 >
-                                    <Typography type="small">{t('editor.cancel')}</Typography>
+                                    {t('editor.cancel')}
                                 </Button>
                                 <Button
+                                    type="button"
+                                    variant="danger"
                                     size="sm"
                                     onClick={handleDelete}
                                     disabled={isLoading}
-                                    className="flex-1 bg-secondary text-white"
+                                    className="flex-1"
                                 >
-                                    <Typography type="small">{t('editor.delete')}</Typography>
+                                    {t('editor.delete')}
                                 </Button>
                             </div>
                         </div>
@@ -268,20 +291,23 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                     {/* Action Buttons */}
                     <div className="flex gap-2">
                         <Button
+                            type="button"
                             onClick={handleNewScript}
                             disabled={isLoading || !isUnlocked}
-                            className="flex-1 bg-primary border-none text-white hover:bg-primary/85 py-2 disabled:bg-ash disabled:text-dust"
+                            className="flex-1"
                         >
-                            <DocumentPlusIcon className="h-5 w-5 mr-2 border-none" />
-                            <Typography type="small" className="font-semibold">{t('editor.newScript')}</Typography>
+                            <DocumentPlusIcon className="h-4 w-4" />
+                            {t('editor.newScript')}
                         </Button>
                         <Button
+                            type="button"
+                            variant="secondary"
                             onClick={() => fileInputRef.current?.click()}
                             disabled={isLoading || !isUnlocked}
-                            className="flex-1 bg-orange border-none text-white hover:bg-orange/85 py-2 disabled:bg-ash disabled:text-dust"
+                            className="flex-1"
                         >
-                            <DocumentArrowUpIcon className="h-5 w-5 mr-2 " />
-                            <Typography type="small" className="font-semibold">{t('editor.importTxt')}</Typography>
+                            <DocumentArrowUpIcon className="h-4 w-4" />
+                            {t('editor.importTxt')}
                         </Button>
                         <input
                             ref={fileInputRef}

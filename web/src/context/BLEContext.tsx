@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { RefObject, ReactNode } from "react";
 import i18n from "../i18n";
+import { notifyPacketSent } from "../lib/appEvents";
 import { keyExists, loadBase64, saveBase64, deleteBase64 } from "../services/localSecurity/EncryptedStorage";
 import { ECDHContext, invertKeyCase } from "./ECDHContext";
 import {
@@ -493,6 +494,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                         PACKET_CHARACTERISTIC_UUID,
                         toBinary(ToothPacketPB.DataPacketSchema, packet)
                     );
+                    notifyPacketSent();
                 }
             })();
 

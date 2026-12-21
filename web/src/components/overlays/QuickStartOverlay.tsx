@@ -122,7 +122,7 @@ function buildStepsMap(t: (key: string) => string): Record<string, TourStep[]> {
                 <div className="">
                     <Typography className="text-lg font-body mb-2">{t('quickStart.connectDescColors')}</Typography>
                     <ul className="list-disc list-inside space-y-1 text-sm">
-                        <Typography className="font-body"><span className="text-primary font-body font-semibold">{t('quickStart.colorGreen')}</span> - {t('quickStart.statusConnected')}</Typography>
+                        <Typography className="font-body"><span className="text-primary font-body font-semibold">{t('quickStart.colorPrimary')}</span> - {t('quickStart.statusConnected')}</Typography>
                         <Typography className="font-body"><span className="text-orange font-body font-semibold">{t('quickStart.colorOrange')}</span> - {t('quickStart.statusConnectedNotPaired')}</Typography>
                         <Typography className="font-body"><span className="text-secondary font-body font-semibold">{t('quickStart.colorRed')}</span> - {t('quickStart.statusMismatch')}</Typography>
                         <Typography className="font-body"><span className="text-dust font-body font-semibold">{t('quickStart.colorGray')}</span> - {t('quickStart.statusDisconnected')}</Typography>
@@ -266,7 +266,7 @@ export default function QuickStartOverlay({ onChangeOverlay, activeView = 'live'
 
     const stepsMap = useMemo(() => buildStepsMap(t), [t]);
     const allSteps = stepsMap[activeView] || stepsMap.live;
-    const isLargeScreen = width > breakpoints.xl;
+    const isLargeScreen = width >= breakpoints.lg;
 
     // Filter steps based on mobile/desktop enablement
     const steps = useMemo(() => {
@@ -424,21 +424,21 @@ export default function QuickStartOverlay({ onChangeOverlay, activeView = 'live'
                     <div className="flex gap-3 flex-wrap">
                         <Button
                             onClick={handleSkip}
-                            className="flex-1 min-w-fit h-10 bg-ash border-ash text-text font-header normal-case"
+                            className="flex-1 min-w-fit h-11 bg-ash border-ash text-text font-header normal-case"
                         >
                             {t('quickStart.skip')}
                         </Button>
                         {currentStep > 0 && (
                             <Button
                                 onClick={handlePrevious}
-                                className="flex-1 min-w-fit h-10 bg-orange border-ash text-white font-header normal-case"
+                                className="flex-1 min-w-fit h-11 bg-orange border-ash text-white font-header normal-case"
                             >
                                 {t('quickStart.previous')}
                             </Button>
                         )}
                         <Button
                             onClick={handleNext}
-                            className="flex-1 min-w-fit h-10 bg-primary text-white font-header normal-case"
+                            className="flex-1 min-w-fit h-11 bg-primary text-white font-header normal-case"
                         >
                             {isLastStep ? t('quickStart.done') : t('quickStart.next')}
                         </Button>

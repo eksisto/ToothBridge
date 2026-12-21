@@ -3,24 +3,32 @@ import { cva } from 'class-variance-authority';
 import type { VariantProps } from 'class-variance-authority';
 import { cn } from '../../lib/utils';
 
+// One button vocabulary for the whole app. Disabled states are expressed per
+// variant instead of by each call site: filled actions keep their shape and
+// drop to the muted surface, outline/ghost actions fade. `pointer-events-none`
+// keeps hover from firing on disabled controls.
 const buttonVariants = cva(
-    'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors disabled:pointer-events-none disabled:opacity-50 outline-none focus-visible:ring-2 focus-visible:ring-zinc-400',
+    'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md font-body text-sm font-medium transition-colors disabled:pointer-events-none',
     {
         variants: {
             variant: {
-                default: 'bg-zinc-50 text-zinc-900 hover:bg-zinc-200 data-[fake-hover=true]:bg-zinc-200',
-                ghost: 'hover:bg-zinc-800 hover:text-zinc-50 data-[fake-hover=true]:bg-zinc-800 data-[fake-hover=true]:text-zinc-50',
-                outline: 'border border-zinc-800 bg-transparent hover:bg-zinc-800 data-[fake-hover=true]:bg-zinc-800',
+                primary: 'bg-primary text-white hover:bg-primary/85 disabled:bg-ash disabled:text-dust',
+                secondary: 'border border-ash text-text hover:bg-ash/60 disabled:opacity-40 data-[fake-hover=true]:bg-ash/60',
+                danger: 'bg-secondary text-white hover:bg-secondary/85 disabled:bg-ash disabled:text-dust',
+                ghost: 'text-dust hover:text-text hover:bg-ash/60 disabled:opacity-40 data-[fake-hover=true]:bg-ash/60 data-[fake-hover=true]:text-text',
             },
+            // Touch devices get 44px targets; the desktop layout keeps its
+            // compact heights from lg up.
             size: {
-                default: 'h-9 px-4 py-2',
-                sm: 'h-8 px-3 text-xs',
-                icon: 'h-6 w-6',
+                sm: 'h-11 px-3 text-xs lg:h-8',
+                md: 'h-11 px-4 text-sm lg:h-9',
+                lg: 'h-12 px-5 text-sm lg:h-10',
+                icon: 'h-11 w-11 p-0 lg:h-8 lg:w-8',
             },
         },
         defaultVariants: {
-            variant: 'default',
-            size: 'default',
+            variant: 'primary',
+            size: 'md',
         },
     }
 );

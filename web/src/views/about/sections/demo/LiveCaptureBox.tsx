@@ -155,7 +155,7 @@ export default function LiveCaptureBox({ value, onValueChange, onCursorDelta, on
         <div className="flex-1 flex flex-col gap-2 min-w-0">
             <div className="flex items-center justify-between px-1 flex-shrink-0">
                 <span className="font-body text-sm md:text-base text-text font-medium">{t('about.demo.yourComputer')}</span>
-                <span className="font-body text-[10px] md:text-xs text-dust">{t('liveCapture.title')}</span>
+                <span className="font-body text-xs text-dust">{t('liveCapture.title')}</span>
             </div>
 
             {/* Size container: the capture pad's hint texts (.capture-hint in KeyboardMouse)

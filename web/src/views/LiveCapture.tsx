@@ -2,12 +2,15 @@ import { useEffect, useRef, useState, useContext } from "react";
 import type { MouseEvent, PointerEvent, WheelEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-import { CommandLineIcon, ExclamationTriangleIcon } from "@heroicons/react/24/outline";
+import { CommandLineIcon } from "@heroicons/react/24/outline";
 import { BLEContext, ConnectionStatus } from "../context/BLEContext";
 import Keyboard from "../components/Keyboard/Keyboard";
 import Touchpad from "../components/inputComponents/touchpad";
 import KeyboardMouse from "../components/inputComponents/keyboardMouse";
 import { ArrowKeyPad, RightButtonColumn } from "../components/inputComponents/sharedComponents";
+import { Button } from "../components/ui/button";
+import { Notice } from "../components/shared/Notice";
+import { StatusDot } from "../components/shared/console";
 import { useInputController } from "../services/inputHandlers/liveCaptureHooks";
 
 import { mouseHandler } from "../services/inputHandlers/mouseHandler";
@@ -312,20 +315,18 @@ export default function LiveCapture() {
         <div className="flex flex-col flex-1 w-full gap-3 p-3 md:p-4 bg-transparent text-text z-10 min-h-0 overflow-y-auto">
             {globalCapture.mode !== null && (
                 <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-lg border border-ash bg-face px-3 py-2 text-xs">
-                    <span className="font-display text-[10px] uppercase tracking-[0.2em] text-dust">
-                        SYSTEM
+                    <span className="font-body text-xs font-medium text-dust">
+                        {t('liveCapture.globalCaptureLabel')}
                     </span>
-                    <button
+                    <Button
+                        size="sm"
+                        variant="secondary"
                         onClick={() => (globalCapture.active ? globalCapture.stop() : globalCapture.start())}
                         disabled={!captureModeSupported(globalCapture.mode) || status !== ConnectionStatus.ready}
-                        className={`px-2.5 py-1 rounded-md border text-xs font-medium cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
-                            globalCapture.active
-                                ? "border-primary/60 text-primary bg-primary/10"
-                                : "border-ash text-text hover:bg-ash/60"
-                        }`}
+                        className={globalCapture.active ? "border-primary/60 bg-primary/10 text-primary hover:bg-primary/15" : ""}
                     >
                         {globalCapture.active ? t('liveCapture.stopGlobalCapture') : t('liveCapture.startGlobalCapture')}
-                    </button>
+                    </Button>
                     <span className="text-dust">
                         {t(captureModeLabelKey(globalCapture.mode, globalCapture.active))}
                     </span>
@@ -336,30 +337,36 @@ export default function LiveCapture() {
             {/* The HID text path is US ASCII only; say so instead of letting
                 typed CJK/accented text disappear without feedback. */}
             {nonAsciiDropped && (
-                <div
-                    role="status"
-                    className="flex shrink-0 items-start gap-2 rounded-lg border border-orange/50 bg-orange/10 px-3 py-2 text-xs text-text"
-                >
-                    <ExclamationTriangleIcon className="mt-px h-4 w-4 shrink-0 text-orange" />
-                    <span>{t('inputs.asciiOnly')}</span>
-                </div>
+                <Notice tone="warning" className="shrink-0">
+                    {t('inputs.asciiOnly')}
+                </Notice>
             )}
 
-            {/* Mobile Input Area - Visible only on small screens */}
-            <div className="xl:hidden shrink-0 flex flex-row rounded-lg transition-all border border-ash min-h-[52px] bg-ink focus-within:border-primary/40 focus-within:bg-background relative group">
+            {/* Mobile capture bed - Visible only on small screens. Same panel
+                and viewfinder language as the desktop capture surface. */}
+            <div className="lg:hidden group relative shrink-0 flex min-h-[56px] flex-row rounded-xl border border-ash bg-ink transition-colors focus-within:border-primary/40">
+                <span className="pointer-events-none absolute top-2 left-2 z-20 h-4 w-4 rounded-tl-sm border-l border-t border-graphite/60 transition-colors group-focus-within:border-primary/70" aria-hidden="true" />
+                <span className="pointer-events-none absolute top-2 right-2 z-20 h-4 w-4 rounded-tr-sm border-r border-t border-graphite/60 transition-colors group-focus-within:border-primary/70" aria-hidden="true" />
+                <span className="pointer-events-none absolute bottom-2 left-2 z-20 h-4 w-4 rounded-bl-sm border-l border-b border-graphite/60 transition-colors group-focus-within:border-primary/70" aria-hidden="true" />
+                <span className="pointer-events-none absolute bottom-2 right-2 z-20 h-4 w-4 rounded-br-sm border-r border-b border-graphite/60 transition-colors group-focus-within:border-primary/70" aria-hidden="true" />
+
                 <div
-                    className="flex items-center justify-center gap-3 pointer-events-none select-none text-text/80 p-4 whitespace-pre-wrap font-light absolute inset-0 z-0 group-focus-within:hidden transition-colors"
+                    className="flex items-center justify-center gap-2.5 pointer-events-none select-none text-text/80 p-4 whitespace-pre-wrap absolute inset-0 z-0 group-focus-within:hidden transition-colors"
                     aria-hidden="true"
                 >
-                    {t('liveCapture.tapToFocus')}
-                    <CommandLineIcon className="h-5 w-5 opacity-50" />
+                    <span className="inline-block h-1.5 w-1.5 rounded-full bg-graphite" />
+                    <span className="font-display text-sm font-medium">{t('liveCapture.tapToFocus')}</span>
+                    <CommandLineIcon className="h-4 w-4 opacity-50" />
                 </div>
 
                 <div
-                    className="hidden group-focus-within:flex items-center justify-center pointer-events-none select-none text-primary/80 p-4 whitespace-pre-wrap font-light absolute inset-0 z-0"
+                    className="hidden group-focus-within:flex items-center justify-center gap-2.5 pointer-events-none select-none text-primary p-4 whitespace-pre-wrap absolute inset-0 z-0"
                     aria-hidden="true"
                 >
-                    {isAutofillFocused ? t('liveCapture.waitingPasswordManager') : t('liveCapture.capturing')}
+                    <StatusDot status={status} pulse />
+                    <span className="font-display text-sm font-medium">
+                        {isAutofillFocused ? t('liveCapture.waitingPasswordManager') : t('liveCapture.capturing')}
+                    </span>
                 </div>
 
                 <div className="flex-1 flex flex-col justify-center items-center">
@@ -459,7 +466,7 @@ export default function LiveCapture() {
             />
 
             {/* On-screen keyboard dock, below the capture console */}
-            <div className="hidden xl:block shrink-0">
+            <div className="hidden lg:block shrink-0">
                 <Keyboard
                     listenerRef={inputRef}
                     deviceStatus={status}

@@ -36,6 +36,22 @@ const displayStack = [
   'sans-serif',
 ];
 
+// Running prose and ordinary UI copy. The instrument identity lives in the
+// display and mono faces; body text needs a quiet, legible sans, and CJK copy
+// has to resolve to the OS face (no self-hosted CJK webfont). A system stack
+// keeps the desktop app fully offline.
+const proseStack = [
+  '"Segoe UI"', // Windows
+  '-apple-system', // macOS
+  'BlinkMacSystemFont',
+  'Roboto', // Android / Linux
+  '"Helvetica Neue"',
+  ...cjkSans,
+  'ui-sans-serif',
+  'system-ui',
+  'sans-serif',
+];
+
 /** @type {import('tailwindcss').Config} */
 export default {
   content: [
@@ -54,12 +70,14 @@ export default {
         '3xl': '1800px',
       },
       fontFamily: {
-        sans: monoStack,
+        // Three real roles, not three names for one stack:
+        // - display: Latin display face for the wordmark, titles and readouts
+        // - header/mono: instrument labels, keycaps, logs, technical readouts
+        // - sans/body: running prose and ordinary UI copy
+        sans: proseStack,
+        body: proseStack,
         header: monoStack,
-        body: monoStack,
-        // Latin display face for the wordmark, page titles and readouts. CJK
-        // glyphs fall through to the system face, which keeps Chinese titles
-        // readable instead of shipping a multi-megabyte CJK webfont.
+        mono: monoStack,
         display: displayStack,
       },
       colors: {
@@ -97,7 +115,8 @@ export default {
       animation: {
         fadeout: 'fadeout linear forwards',
         clickPing: 'clickPing 450ms ease-out forwards',
-        linkPulse: 'linkPulse 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite',
+        // One-shot packet crossing the link rail, fired per real send.
+        linkPulseOnce: 'linkPulse 0.7s cubic-bezier(0.4, 0, 0.2, 1) both',
         statusBreathe: 'statusBreathe 1.6s ease-in-out infinite',
       },
     },

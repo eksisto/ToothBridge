@@ -14,12 +14,15 @@ import type {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowKeyPad, RightButtonColumn } from "./sharedComponents";
-import { ConnectionStatus } from "../../context/BLEContext";
+import { ConnectionStatus, isFailureStatus } from "../../context/BLEContext";
 import {
+    ArrowPathIcon,
+    CheckIcon,
     CursorArrowRaysIcon,
     ArrowUpOnSquareStackIcon,
     CursorArrowRippleIcon,
     ArrowDownOnSquareStackIcon,
+    ExclamationTriangleIcon,
     LinkIcon,
     SignalSlashIcon,
 } from "@heroicons/react/24/outline";
@@ -27,8 +30,10 @@ import {
     LinkRail,
     LinkStatusReadout,
     StatusDot,
+    linkTone,
     useLinkLabel,
 } from "../shared/console";
+import { Button } from "../ui/button";
 import { requestConnect } from "../../lib/appEvents";
 
 interface StatusMessage {
@@ -173,10 +178,46 @@ export default function KeyboardMouse({
             isFocused ? "border-primary/70" : "border-graphite/70"
         }`;
 
+    // The empty state mirrors the connection state machine. Step 1 is connect,
+    // step 2 pairing/verification, step 3 typing. A failure lands on step 2 in
+    // its tone colour; scanning/connected/verifying light the step that is
+    // actually in progress instead of showing one static list.
+    const tone = linkTone(status);
+    const offline = status === ConnectionStatus.disconnected;
+    const scanning = status === ConnectionStatus.scanning;
+    const verifying = status === ConnectionStatus.verifying;
+    const failed = isFailureStatus(status);
+    const activeStep = offline || scanning ? 0 : 1;
+    const stepLabels = [
+        t('liveCapture.offlineStep1'),
+        t('liveCapture.offlineStep2'),
+        t('liveCapture.offlineStep3'),
+    ];
+    const stepState = (index: number): "done" | "active" | "error" | "todo" => {
+        if (failed && index === 1) return "error";
+        if (activeStep > index) return "done";
+        if (activeStep === index) return "active";
+        return "todo";
+    };
+    const statusRingClass = {
+        ready: "border-primary/40 bg-primary/10 text-primary",
+        verifying: "border-blueish/40 bg-blueish/10 text-blueish",
+        caution: "border-orange/40 bg-orange/10 text-orange",
+        mismatch: "border-secondary/40 bg-secondary/10 text-secondary",
+        offline: "border-ash bg-well text-dust",
+    }[tone];
+    const StatusIcon = offline
+        ? SignalSlashIcon
+        : failed
+            ? ExclamationTriangleIcon
+            : scanning || verifying
+                ? ArrowPathIcon
+                : LinkIcon;
+
     return (
         <div
             data-capture-console=""
-            className={`group hidden xl:flex flex-col flex-1 ${minHeightClassName} rounded-xl border bg-ink overflow-hidden transition-colors duration-300 ${
+            className={`group hidden lg:flex flex-col flex-1 ${minHeightClassName} rounded-xl border bg-ink overflow-hidden transition-colors duration-300 ${
                 isFocused ? "border-primary/40" : "border-ash"
             }`}
         >
@@ -187,6 +228,8 @@ export default function KeyboardMouse({
                 {showStatusReadout && (
                     <LinkStatusReadout status={status} deviceName={deviceName} className="min-w-0 max-w-[320px]" />
                 )}
+                {/* Hidden below xl: the rail takes half the panel width and would
+                    overlap the status readout on narrower desktop panels. */}
                 <div className="pointer-events-none absolute inset-y-0 left-1/2 hidden w-1/2 max-w-lg -translate-x-1/2 items-center xl:flex">
                     <LinkRail status={status} className="w-full" />
                 </div>
@@ -222,46 +265,72 @@ export default function KeyboardMouse({
                     />
                 </div>
 
-                {/* Not ready: explain the missing link and offer the one action that fixes it */}
+                {/* Not ready: explain the missing link and offer the one action
+                    that fixes it. The steps track the connection state machine
+                    so scanning / pairing / verifying / failure all read as
+                    progress rather than one static empty state. */}
                 {!ready && (
                     <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 px-24 py-4 text-center select-none">
-                        <span className="flex h-10 w-10 items-center justify-center rounded-full border border-ash bg-well text-dust">
-                            <SignalSlashIcon className="h-4 w-4" />
+                        <span className={`flex h-10 w-10 items-center justify-center rounded-full border ${statusRingClass}`}>
+                            <StatusIcon className={`h-4 w-4 ${scanning || verifying ? "animate-spin" : ""}`} />
                         </span>
                         <div>
                             <div className="font-display text-base font-semibold text-text">
-                                {status === ConnectionStatus.disconnected ? t('liveCapture.offlineTitle') : linkLabel}
+                                {offline ? t('liveCapture.offlineTitle') : linkLabel}
                             </div>
-                            <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-dust">
-                                {status === ConnectionStatus.disconnected
-                                    ? t('liveCapture.offlineBody')
-                                    : t('liveCapture.fixLink')}
+                            <p className="mx-auto mt-1.5 max-w-md text-sm leading-relaxed text-dust">
+                                {offline ? t('liveCapture.offlineBody') : t('liveCapture.fixLink')}
                             </p>
                         </div>
-                        {status === ConnectionStatus.disconnected && (
-                            <>
-                                <button
-                                    type="button"
-                                    // Keep the hidden input focused: clicking this
-                                    // CTA while capture was already live used to
-                                    // hand the surface back to "click to start".
-                                    onMouseDown={(event) => event.preventDefault()}
-                                    onClick={requestConnect}
-                                    className="pointer-events-auto inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary/85 cursor-pointer"
-                                >
-                                    <LinkIcon className="h-4 w-4" />
-                                    {t('liveCapture.connectAction')}
-                                </button>
-                                <ol className="mt-0.5 hidden max-w-sm flex-col gap-1 text-left font-header text-[11px] leading-snug text-dust md:flex">
-                                    {[t('liveCapture.offlineStep1'), t('liveCapture.offlineStep2'), t('liveCapture.offlineStep3')].map((step, i) => (
-                                        <li key={step} className="flex items-start gap-2.5">
-                                            <span className="mt-px shrink-0 text-graphite">0{i + 1}</span>
-                                            <span>{step}</span>
-                                        </li>
-                                    ))}
-                                </ol>
-                            </>
+                        {offline && (
+                            <Button
+                                type="button"
+                                size="md"
+                                // Keep the hidden input focused: clicking this
+                                // CTA while capture was already live used to
+                                // hand the surface back to "click to start".
+                                onMouseDown={(event) => event.preventDefault()}
+                                onClick={requestConnect}
+                                className="pointer-events-auto"
+                            >
+                                <LinkIcon className="h-4 w-4" />
+                                {t('liveCapture.connectAction')}
+                            </Button>
                         )}
+                        <ol className="mt-1 hidden max-w-sm flex-col gap-1.5 text-left font-body text-xs leading-snug md:flex">
+                            {stepLabels.map((step, i) => {
+                                const state = stepState(i);
+                                const rowClass = state === "active"
+                                    ? "text-text"
+                                    : state === "done"
+                                        ? "text-dust"
+                                        : state === "error"
+                                            ? tone === "caution" ? "text-orange" : "text-secondary"
+                                            : "text-dust/70";
+                                return (
+                                    <li key={i} className={`flex items-start gap-2.5 ${rowClass}`}>
+                                        <span className={`mt-px flex h-4 w-4 shrink-0 items-center justify-center ${
+                                            state === "done"
+                                                ? "text-primary"
+                                                : state === "active"
+                                                    ? "font-semibold text-primary"
+                                                    : state === "error"
+                                                        ? tone === "caution" ? "text-orange" : "text-secondary"
+                                                        : "text-graphite"
+                                        }`}>
+                                            {state === "done" ? (
+                                                <CheckIcon className="h-3.5 w-3.5" />
+                                            ) : state === "error" ? (
+                                                <ExclamationTriangleIcon className="h-3.5 w-3.5" />
+                                            ) : (
+                                                `0${i + 1}`
+                                            )}
+                                        </span>
+                                        <span className={state === "active" ? "font-medium" : ""}>{step}</span>
+                                    </li>
+                                );
+                            })}
+                        </ol>
                     </div>
                 )}
 
@@ -272,7 +341,7 @@ export default function KeyboardMouse({
                         <span className="capture-hint font-display text-lg font-medium text-text">
                             {t('inputs.clickToStart')}
                         </span>
-                        <span className="capture-hint font-header text-[11px] text-dust">
+                        <span className="capture-hint font-header text-xs text-dust">
                             {t('liveCapture.captureTarget', { name: deviceName || t('link.noDevice') })}
                         </span>
                     </div>
@@ -287,7 +356,7 @@ export default function KeyboardMouse({
                                 {t('liveCapture.capturing')}
                             </span>
                         </div>
-                        <span className="capture-hint font-header text-[11px] text-dust">
+                        <span className="capture-hint font-header text-xs text-dust">
                             {t('liveCapture.captureTarget', { name: deviceName || t('link.noDevice') })}
                         </span>
                     </div>
@@ -347,7 +416,7 @@ export default function KeyboardMouse({
             </div>
 
             {/* Status rail: modes currently held, repeated state as text */}
-            <div className="shrink-0 border-t border-ash/80 bg-well/40 px-3.5 py-2 font-header text-[11px] text-dust">
+            <div className="shrink-0 border-t border-ash/80 bg-well/40 px-3.5 py-2 font-header text-xs text-dust">
                 <StatusMessagesDisplay />
             </div>
         </div>

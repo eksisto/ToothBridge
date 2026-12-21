@@ -306,18 +306,18 @@ export function IconToggleButton({
             return `absolute ${positionClass} top-0 w-auto px-3 bg-ash text-text ${flexOrder}`;
         }
 
-        return `${size === "sm" ? "w-9" : "w-10"} ${toggled ? "bg-primary/15 text-primary border-primary/50" : "bg-ink text-text"}`;
+        return `${size === "sm" ? "w-9" : "w-11 lg:w-10"} ${toggled ? "bg-primary/15 text-primary border-primary/50" : "bg-ink text-text"}`;
     };
 
     return (
-        <div className={`relative ${size === "sm" ? "w-9 h-9" : "w-10 h-10"}`}>
+        <div className={`relative ${size === "sm" ? "w-9 h-9" : "w-11 h-11 lg:w-10 lg:h-10"}`}>
             <div
                 title={title}
                 onClick={inputEnabled ? handleClick : undefined}
                 onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={() => setIsHovered(true)}
                 onMouseLeave={() => setIsHovered(false)}
-                className={`border border-ash ${size === "sm" ? "h-9 p-1.5" : "h-10 p-2"} flex justify-center items-center rounded-lg transition-all ${
+                className={`border border-ash ${size === "sm" ? "h-9 p-1.5" : "h-11 p-2.5 lg:h-10 lg:p-2"} flex justify-center items-center rounded-lg transition-all ${
                     inputEnabled ? "cursor-pointer" : "cursor-not-allowed"
                 } select-none ${getButtonStyle()} ${className}`}
             >

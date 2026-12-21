@@ -13,12 +13,12 @@ import {
     QuestionMarkCircleIcon,
     CpuChipIcon,
     SignalSlashIcon,
-    SignalIcon,
     LanguageIcon,
     CheckIcon,
     FolderIcon,
     SunIcon,
     MoonIcon,
+    EllipsisHorizontalIcon,
 } from "@heroicons/react/24/outline";
 
 import { useBLEContext, ConnectionStatus, isFailureStatus } from "../../context/BLEContext";
@@ -31,6 +31,7 @@ import { useTheme } from "../../context/ThemeContext";
 import { isTauriHost } from "../../services/transport";
 import { createRenamePacket } from "../../services/packetService/packetFunctions";
 import { StatusDot } from "../shared/console";
+import { Button } from "../ui/button";
 import { CopyDiagnosticsItem } from "./CopyDiagnosticsItem";
 import { REQUEST_CONNECT_EVENT } from "../../lib/appEvents";
 
@@ -148,11 +149,13 @@ interface ConnectionBannerProps {
     onReconnect: () => void;
 }
 
-// Language selector: options show their own native names so users can always
-// find their language regardless of the current UI language
-function LanguageSwitcher({ onSelected }: { onSelected?: () => void }) {
+// Language selector: the trigger is icon-only so it does not add a long label
+// to the right cluster; the menu lists each language in its native name so
+// users can always find theirs regardless of the current UI language.
+function LanguageSwitcher() {
     const { i18n, t } = useTranslation();
     const [open, setOpen] = useState(false);
+    const label = t('language.label');
 
     const languages: { code: SupportedLanguage; label: string }[] = [
         { code: "en", label: t('language.en') },
@@ -163,16 +166,14 @@ function LanguageSwitcher({ onSelected }: { onSelected?: () => void }) {
         <div className="relative">
             <button
                 id="language-switcher"
-                aria-label={t('language.label')}
+                aria-label={label}
+                title={label}
                 aria-haspopup="menu"
                 aria-expanded={open}
                 onClick={() => setOpen((prev) => !prev)}
-                className="flex items-center space-x-1 p-2 gap-2 rounded-md text-dust hover:text-text hover:bg-ash/60 transition-colors cursor-pointer"
+                className="flex h-11 w-11 items-center justify-center rounded-md text-dust hover:text-text hover:bg-ash/60 transition-colors cursor-pointer"
             >
                 <LanguageIcon className="h-5 w-5" />
-                <span className="font-header hidden md:inline text-sm">
-                    {languages.find((l) => l.code === i18n.language)?.label ?? i18n.language}
-                </span>
             </button>
 
             {open && (
@@ -180,7 +181,7 @@ function LanguageSwitcher({ onSelected }: { onSelected?: () => void }) {
                     {/* Invisible backdrop: clicking anywhere else closes the menu */}
                     <div className="fixed inset-0 z-[9990]" onClick={() => setOpen(false)} />
                     <div
-                        className="absolute right-0 md:left-0 md:right-auto top-full mt-1 rounded-lg bg-ink border border-ash shadow-panel z-[9991] py-1 min-w-[160px]"
+                        className="absolute right-0 top-full mt-1 rounded-lg bg-ink border border-ash shadow-panel z-[9991] py-1 min-w-[160px]"
                         role="menu"
                     >
                         {languages.map((lang) => (
@@ -191,9 +192,8 @@ function LanguageSwitcher({ onSelected }: { onSelected?: () => void }) {
                                     i18n.changeLanguage(lang.code);
                                     persistLanguage(lang.code);
                                     setOpen(false);
-                                    onSelected?.();
                                 }}
-                                className={`w-full flex items-center justify-between px-4 py-2 text-sm hover:bg-ash/60 transition-colors ${
+                                className={`w-full min-h-11 flex items-center justify-between px-4 py-2 text-sm hover:bg-ash/60 transition-colors ${
                                     i18n.language === lang.code ? "text-primary font-semibold" : "text-text"
                                 }`}
                             >
@@ -243,30 +243,21 @@ function ConnectionBanner({ onChangeOverlay, onReconnect }: ConnectionBannerProp
                 {(guidance.retryVerify || guidance.repair || guidance.reconnect) && (
                     <div className="flex items-center gap-2 shrink-0">
                         {guidance.retryVerify && (
-                            <button
-                                onClick={retryVerify}
-                                className="text-text font-medium text-sm px-3 py-1.5 rounded-md border border-ash hover:bg-ash/60 transition-colors cursor-pointer"
-                            >
-                                <ArrowPathIcon className="h-4 w-4 mr-1.5 inline" />
+                            <Button variant="secondary" size="sm" onClick={retryVerify}>
+                                <ArrowPathIcon className="h-4 w-4" />
                                 {t('navbar.banner.retryVerify')}
-                            </button>
+                            </Button>
                         )}
                         {guidance.repair && (
-                            <button
-                                onClick={() => onChangeOverlay("pair")}
-                                className={`${tone.action} font-medium text-sm px-3 py-1.5 rounded-md transition-colors cursor-pointer`}
-                            >
-                                <LinkIcon className="h-4 w-4 mr-1.5 inline" />
+                            <Button size="sm" className={tone.action} onClick={() => onChangeOverlay("pair")}>
+                                <LinkIcon className="h-4 w-4" />
                                 {t('navbar.banner.repair')}
-                            </button>
+                            </Button>
                         )}
                         {guidance.reconnect && (
-                            <button
-                                onClick={() => void disconnect()}
-                                className={`${tone.action} font-medium text-sm px-3 py-1.5 rounded-md transition-colors cursor-pointer`}
-                            >
+                            <Button size="sm" className={tone.action} onClick={() => void disconnect()}>
                                 {t('navbar.banner.reconnect')}
-                            </button>
+                            </Button>
                         )}
                     </div>
                 )}
@@ -295,18 +286,12 @@ function ConnectionBanner({ onChangeOverlay, onReconnect }: ConnectionBannerProp
                     </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                    <button
-                        onClick={onReconnect}
-                        className="bg-secondary text-white font-medium text-sm px-3 py-1.5 rounded-md hover:bg-secondary/85 transition-colors cursor-pointer"
-                    >
+                    <Button variant="danger" size="sm" onClick={onReconnect}>
                         {t('navbar.banner.connectAgain')}
-                    </button>
-                    <button
-                        onClick={dismissFailure}
-                        className="text-text font-medium text-sm px-3 py-1.5 rounded-md border border-ash hover:bg-ash/60 transition-colors cursor-pointer"
-                    >
+                    </Button>
+                    <Button variant="secondary" size="sm" onClick={dismissFailure}>
                         {t('navbar.banner.dismiss')}
-                    </button>
+                    </Button>
                 </div>
             </div>
         );
@@ -321,13 +306,10 @@ function ConnectionBanner({ onChangeOverlay, onReconnect }: ConnectionBannerProp
                         {t('navbar.banner.downgrade')}
                     </span>
                 </div>
-                <button
-                    onClick={() => onChangeOverlay("pair")}
-                    className="bg-secondary text-white font-medium text-sm px-3 py-1.5 rounded-md hover:bg-secondary/85 transition-colors cursor-pointer shrink-0"
-                >
-                    <LinkIcon className="h-4 w-4 mr-1.5 inline" />
+                <Button variant="danger" size="sm" className="shrink-0" onClick={() => onChangeOverlay("pair")}>
+                    <LinkIcon className="h-4 w-4" />
                     {t('navbar.banner.repair')}
-                </button>
+                </Button>
             </div>
         );
     }
@@ -341,13 +323,14 @@ function ConnectionBanner({ onChangeOverlay, onReconnect }: ConnectionBannerProp
                         {t('navbar.banner.notRecognized')}
                     </span>
                 </div>
-                <button
+                <Button
+                    size="sm"
+                    className="shrink-0 bg-orange text-white hover:bg-orange/85"
                     onClick={() => onChangeOverlay("pair")}
-                    className="bg-orange text-white font-medium text-sm px-3 py-1.5 rounded-md hover:bg-orange/85 transition-colors cursor-pointer shrink-0"
                 >
-                    <LinkIcon className="h-4 w-4 mr-1.5 inline" />
+                    <LinkIcon className="h-4 w-4" />
                     {t('navbar.pairDevice')}
-                </button>
+                </Button>
             </div>
         );
     }
@@ -474,7 +457,7 @@ function ConnectionButton({ onConnect }: ConnectionButtonProps) {
         <button
             id="connection-button"
             title={t('navbar.connectTooltip')}
-            className={`relative flex items-center gap-2.5 w-full h-10 px-3.5 rounded-lg border bg-well/60 transition-colors overflow-hidden min-w-0 cursor-pointer
+            className={`relative flex items-center gap-2.5 w-full h-11 px-3.5 rounded-lg border bg-well/60 transition-colors overflow-hidden min-w-0 cursor-pointer
                 ${borderClass} hover:border-text`}
             style={{
                 backgroundImage: `linear-gradient(to right, var(--progress-fill) 0%, var(--progress-fill) ${progress}%, transparent ${progress}%, transparent 100%)`,
@@ -497,11 +480,6 @@ function ConnectionButton({ onConnect }: ConnectionButtonProps) {
                 setName={setName}
                 isHovering={isHovering}
             ></EditableDeviceName>
-            {/* Change the icon for connected and disconnected states */}
-            <span className="text-dust ml-1 shrink-0">
-                {status !== ConnectionStatus.disconnected && <SignalIcon className="h-[18px] w-[18px]" />}
-                {status === ConnectionStatus.disconnected && <SignalSlashIcon className="h-[18px] w-[18px]" />}
-            </span>
         </button>
     );
 }
@@ -534,7 +512,7 @@ function ThemeSwitcher() {
             aria-label={label}
             title={label}
             onClick={toggleTheme}
-            className="flex items-center p-2 rounded-md text-dust hover:text-text hover:bg-ash/60 transition-colors cursor-pointer"
+            className="flex h-11 w-11 items-center justify-center rounded-md text-dust hover:text-text hover:bg-ash/60 transition-colors cursor-pointer"
         >
             {theme === "dark" ? <SunIcon className="h-5 w-5" /> : <MoonIcon className="h-5 w-5" />}
         </button>
@@ -555,36 +533,19 @@ function NavItem({ active, disabled, onClick, Icon, label }: NavItemProps) {
                 ${disabled ? "cursor-not-allowed text-graphite hover:text-graphite" : "cursor-pointer"}`}
         >
             <Icon className="h-[18px] w-[18px] shrink-0" />
-            <span className="font-header truncate">{label}</span>
+            <span className="font-body truncate">{label}</span>
         </button>
     );
 }
 
-// Secondary action labels collapse to icons below 3xl so the row fits beside
-// the link button; the button title still names the action, and sr-only keeps
-// the label for readers.
-const COLLAPSED_LABEL = "sr-only 3xl:not-sr-only";
+// Item in the desktop utilities menu (and the mobile action list): quiet row
+// with an icon, full-width target, disabled state explained by a wrapper title.
 
-// Secondary actions (overlays, pairing): quiet ghost buttons, no underline.
-function ActionItem({ active, disabled, onClick, Icon, label, title }: NavItemProps & { title?: string }) {
-    return (
-        <button
-            disabled={disabled}
-            onClick={onClick}
-            title={title ?? label}
-            className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors
-                ${active ? "text-text bg-ash/60" : "text-dust hover:text-text hover:bg-ash/60"}
-                ${disabled ? "cursor-not-allowed text-graphite hover:bg-transparent" : "cursor-pointer"}`}
-        >
-            <Icon className="h-[18px] w-[18px] shrink-0" />
-            <span className={`font-header ${COLLAPSED_LABEL}`}>{label}</span>
-        </button>
-    );
-}
 
 export default function Navbar({ onChangeOverlay, onNavigate, activeView, activeOverlay }: NavbarProps) {
     const { t } = useTranslation();
     const [isOpen, setIsOpen] = useState(false);
+    const [toolsOpen, setToolsOpen] = useState(false);
     const [showAuthOverlay, setShowAuthOverlay] = useState(false);
     const [authState, setAuthState] = useState<AuthState | null>(null);
     const { status, device, connectToDevice, disconnect, fileTransferActive } = useBLEContext()!;
@@ -663,9 +624,13 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
 
     // Mobile menu entry, shared by the view and action lists
     const mobileItemClass = (active: boolean) =>
-        `flex font-header items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors ${
+        `flex min-h-11 font-body items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors ${
             active ? "bg-ash/60 text-text" : "hover:bg-ash/60 text-dust hover:text-text"
         }`;
+    const toolsItemClass = (active: boolean) =>
+        `w-full min-h-11 flex items-center gap-2.5 px-3 py-2 rounded-md text-sm transition-colors text-left ${
+            active ? "bg-ash/60 text-text" : "text-dust hover:text-text hover:bg-ash/60"
+        } disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-dust`;
 
     return (
         <>
@@ -686,7 +651,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                     diagnostics button landed on the theme switch). flex-1 lets it
                     take the space that is actually left. The view tabs stretch to
                     the row height so their underline meets the navbar's bottom border. */}
-                <div className="hidden xl:flex flex-1 min-w-0 justify-center items-center gap-1">
+                <div className="hidden lg:flex flex-1 min-w-0 justify-center items-center gap-1">
                     <NavItem
                         active={activeView === "live"}
                         disabled={false}
@@ -716,77 +681,101 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                         label={t('navbar.about')}
                     />
 
-                    {/* Vertical Separator */}
-                    <div className="w-px bg-ash self-center h-6 mx-2"></div>
-
-                    <ActionItem
-                        active={activeOverlay === "update"}
-                        disabled={updatesBlocked}
-                        onClick={() => onChangeOverlay("update")}
-                        Icon={CpuChipIcon}
-                        label={t('navbar.update')}
-                        title={updateBlockedTitle}
-                    />
-
-                    <ActionItem
-                        active={false}
-                        disabled={false}
-                        onClick={() => onChangeOverlay("quickstart")}
-                        Icon={PlayCircleIcon}
-                        label={t('navbar.quickStart')}
-                        title={t('navbar.showQuickStartTooltip')}
-                    />
-
-                    {/* Desktop-only: the browser build has no .debug/ log to
-                        compare with, and its console already holds the lines. */}
-                    {isTauriHost() && (
-                        <CopyDiagnosticsItem
-                            itemClassName="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors text-dust hover:text-text hover:bg-ash/60 cursor-pointer"
-                            labelClassName={COLLAPSED_LABEL}
-                        />
-                    )}
-
-                    {/* Visible whenever a device is connected, in any state —
-                        the escape hatch when stored keys go stale (mismatch) */}
-                    {device !== null && (
-                        <ActionItem
-                            active={activeOverlay === "pair"}
-                            disabled={false}
-                            onClick={() => onChangeOverlay("pair")}
-                            Icon={status === ConnectionStatus.connected ? LinkIcon : ArrowPathIcon}
-                            label={status === ConnectionStatus.connected ? t('navbar.pairDevice') : t('navbar.repairDevice')}
-                        />
-                    )}
-
-                    {status !== ConnectionStatus.disconnected && (
-                        // A disabled button swallows hover events in some
-                        // webviews, so the reason lives on a wrapper: the
-                        // pointer still gets a tooltip while the item is greyed
-                        // out during a transfer.
-                        <div
-                            className="block"
-                            title={fileTransferActive
-                                ? t('navbar.disconnectDuringTransfer')
-                                : t('navbar.disconnectTooltip')}
-                        >
-                            <ActionItem
-                                active={false}
-                                disabled={fileTransferActive}
-                                onClick={() => void disconnect()}
-                                Icon={SignalSlashIcon}
-                                label={t('navbar.disconnect')}
-                            />
-                        </div>
-                    )}
                 </div>
 
-                {/* Right: Desktop ConnectionButton, theme and language switchers, and Mobile Hamburger */}
-                <div className="flex items-center gap-2 shrink-0">
+                {/* Right: utilities menu, theme/language switchers, the single
+                    connection control, and the mobile hamburger. Utility actions
+                    live in the menu so the tab row stays pure navigation. */}
+                <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="relative hidden lg:block">
+                        <button
+                            id="navbar-tools"
+                            type="button"
+                            aria-label={t('navbar.tools')}
+                            title={t('navbar.tools')}
+                            aria-haspopup="menu"
+                            aria-expanded={toolsOpen}
+                            onClick={() => setToolsOpen((prev) => !prev)}
+                            className="flex h-11 w-11 items-center justify-center rounded-md text-dust hover:text-text hover:bg-ash/60 transition-colors cursor-pointer"
+                        >
+                            <EllipsisHorizontalIcon className="h-5 w-5" />
+                        </button>
+                        {toolsOpen && (
+                            <>
+                                <div className="fixed inset-0 z-[9990]" onClick={() => setToolsOpen(false)} />
+                                <div role="menu" className="absolute right-0 top-full mt-1 z-[9991] min-w-[210px] rounded-lg border border-ash bg-ink p-1.5 shadow-panel">
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        disabled={updatesBlocked}
+                                        title={updateBlockedTitle}
+                                        className={toolsItemClass(activeOverlay === "update")}
+                                        onClick={() => { onChangeOverlay("update"); setToolsOpen(false); }}
+                                    >
+                                        <CpuChipIcon className="h-4 w-4 shrink-0" />
+                                        <span>{t('navbar.update')}</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        title={t('navbar.showQuickStartTooltip')}
+                                        className={toolsItemClass(false)}
+                                        onClick={() => { onChangeOverlay("quickstart"); setToolsOpen(false); }}
+                                    >
+                                        <PlayCircleIcon className="h-4 w-4 shrink-0" />
+                                        <span>{t('navbar.quickStart')}</span>
+                                    </button>
+                                    {isTauriHost() && (
+                                        <CopyDiagnosticsItem itemClassName={toolsItemClass(false)} role="menuitem" />
+                                    )}
+                                    {(device !== null || status !== ConnectionStatus.disconnected) && (
+                                        <div className="my-1 h-px bg-ash" role="separator" />
+                                    )}
+                                    {device !== null && (
+                                        <button
+                                            type="button"
+                                            role="menuitem"
+                                            className={toolsItemClass(activeOverlay === "pair")}
+                                            onClick={() => { onChangeOverlay("pair"); setToolsOpen(false); }}
+                                        >
+                                            {status === ConnectionStatus.connected
+                                                ? <LinkIcon className="h-4 w-4 shrink-0" />
+                                                : <ArrowPathIcon className="h-4 w-4 shrink-0" />}
+                                            <span>{status === ConnectionStatus.connected ? t('navbar.pairDevice') : t('navbar.repairDevice')}</span>
+                                        </button>
+                                    )}
+                                    {status !== ConnectionStatus.disconnected && (
+                                        // A disabled button swallows hover events in some
+                                        // webviews, so the reason lives on a wrapper: the
+                                        // pointer still gets a tooltip while the item is greyed
+                                        // out during a transfer.
+                                        <div
+                                            className="block"
+                                            title={fileTransferActive
+                                                ? t('navbar.disconnectDuringTransfer')
+                                                : t('navbar.disconnectTooltip')}
+                                        >
+                                            <button
+                                                type="button"
+                                                role="menuitem"
+                                                disabled={fileTransferActive}
+                                                className={toolsItemClass(false)}
+                                                onClick={() => { void disconnect(); setToolsOpen(false); }}
+                                            >
+                                                <SignalSlashIcon className="h-4 w-4 shrink-0" />
+                                                <span>{t('navbar.disconnect')}</span>
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+                            </>
+                        )}
+                    </div>
                     <ThemeSwitcher />
                     <LanguageSwitcher />
 
                     {/* Desktop */}
-                    <div className="hidden xl:block min-w-[190px]">
+                    <div className="hidden lg:block min-w-[190px] ml-1">
                         <ConnectionButton onConnect={requestConnect} />
                     </div>
 
@@ -794,11 +783,11 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                     <button
                         id="navbar-toggle"
                         onClick={() => setIsOpen(!isOpen)}
-                        className={`xl:hidden flex items-center gap-2 h-10 px-3 rounded-lg border ${statusBorderClass(status)} hover:border-text transition-colors cursor-pointer focus:outline-none max-w-[220px] overflow-hidden`}
+                        className={`lg:hidden flex items-center gap-2 h-11 px-3 rounded-lg border ${statusBorderClass(status)} hover:border-text transition-colors cursor-pointer focus:outline-none max-w-[220px] overflow-hidden`}
                         aria-label={t('navbar.toggleMenu')}
                     >
                         <StatusDot status={status} pulse />
-                        <span className="font-header font-medium text-sm truncate min-w-0 flex-1 text-left">
+                        <span className="font-body font-medium text-sm truncate min-w-0 flex-1 text-left">
                             {device?.name || t('navbar.notConnected')}
                         </span>
                         {isOpen ? <XMarkIcon className="h-5 w-5 text-dust shrink-0" /> : <Bars3Icon className="h-5 w-5 text-dust shrink-0" />}
@@ -808,7 +797,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
 
             {/* Mobile Dropdown Menu */}
             {isOpen && (
-                <div className="xl:hidden flex flex-col gap-1 px-5 pb-4">
+                <div className="lg:hidden flex flex-col gap-1 px-5 pb-4">
                     <button
                         disabled={false}
                         className={mobileItemClass(activeView === "live")}
@@ -889,6 +878,7 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                         {isTauriHost() && (
                             <CopyDiagnosticsItem
                                 itemClassName={mobileItemClass(false)}
+                                iconClassName="h-5 w-5"
                             />
                         )}
 
@@ -930,8 +920,6 @@ export default function Navbar({ onChangeOverlay, onNavigate, activeView, active
                             </div>
                         )}
                     </div>
-
-                    <LanguageSwitcher onSelected={() => setIsOpen(false)} />
 
                     <ConnectionButton onConnect={requestConnect} />
                 </div>

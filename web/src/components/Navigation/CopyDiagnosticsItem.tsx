@@ -28,10 +28,12 @@ const STATE_ICON = {
  * does nothing reads as a broken button, and a clipboard rejection has to be
  * visible where the click happened.
  */
-export function CopyDiagnosticsItem({ itemClassName, labelClassName = "" }: {
+export function CopyDiagnosticsItem({ itemClassName, labelClassName = "", iconClassName = "h-4 w-4", role }: {
     itemClassName: string;
     /** Extra classes for the label span (the desktop bar hides it below 3xl). */
     labelClassName?: string;
+    iconClassName?: string;
+    role?: "menuitem";
 }) {
     const { t } = useTranslation();
     const [state, setState] = useState<CopyState>({ kind: "idle" });
@@ -71,11 +73,13 @@ export function CopyDiagnosticsItem({ itemClassName, labelClassName = "" }: {
 
     return (
         <button
+            type="button"
+            role={role}
             className={itemClassName}
             onClick={() => void onClick()}
             title={t('navbar.copyDiagnostics.tooltip')}
         >
-            <Icon className={`h-5 w-5 shrink-0 ${tone}`.trim()} />
+            <Icon className={`${iconClassName} shrink-0 ${tone}`.trim()} />
             <span className={`${tone} ${labelClassName}`.trim()}>{label}</span>
         </button>
     );

@@ -21,8 +21,8 @@ export const useBreakpoint = () => {
 
   return {
     width,
-    isMobile: width < breakpoints.xl,
-    isDesktop: width >= breakpoints.xl,
+    isMobile: width < breakpoints.lg,
+    isDesktop: width >= breakpoints.lg,
     breakpoints,
   };
 };

@@ -74,7 +74,7 @@ export default function DesktopBox({
         <div className="flex-1 flex flex-col gap-2 min-w-0">
             <div className="flex items-center justify-between px-1 flex-shrink-0">
                 <span className="font-body text-sm md:text-base text-text font-medium">{label}</span>
-                <span className="font-body text-[10px] md:text-xs text-dust">{statusText}</span>
+                <span className="font-body text-xs text-dust">{statusText}</span>
             </div>
 
             {/* The simulated target screen keeps the dark desktop in either theme:

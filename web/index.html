@@ -52,7 +52,7 @@
           // --c-background of the light block; ThemeContext.test.ts keeps the
           // two values equal.
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute('content', '#E7EBF0');
+          if (meta) meta.setAttribute('content', '#DEE4EC');
         } catch (e) {
           // Storage blocked: the app keeps the dark default
         }
@@ -91,7 +91,7 @@
         // the dark default, same as the stylesheet.
         var light = document.documentElement.getAttribute('data-theme') === 'light';
         var ink = light ? '#0F1720' : '#E7EDF4';
-        var well = light ? '#E7EBF0' : '#0B0E12';
+        var well = light ? '#DEE4EC' : '#0B0E12';
         var dust = light ? '#56606E' : '#8B95A3';
         var copy = zh
           ? {

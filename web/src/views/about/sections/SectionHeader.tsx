@@ -13,7 +13,7 @@ export default function SectionHeader({ eyebrow, title, aside }: SectionHeaderPr
     return (
         <div className="mb-6 border-b border-ash pb-3.5 md:mb-8">
             <div className="flex items-center justify-between gap-4">
-                <span className="flex items-center gap-2 font-display text-[10px] font-semibold uppercase tracking-[0.22em] text-dust">
+                <span className="flex items-center gap-2 font-body text-xs font-semibold text-dust">
                     <span className="h-1 w-1 rounded-[1px] bg-primary" aria-hidden="true" />
                     {eyebrow}
                 </span>

@@ -131,7 +131,7 @@ describe("theme token blocks", () => {
         // the colors.ts mapping pass without inspecting anything.
         expect(darkTokens.size).toBeGreaterThan(10);
         expect(darkTokens.get("--c-background")).toBe("11 14 18");
-        expect(lightTokens.get("--c-background")).toBe("231 235 240");
+        expect(lightTokens.get("--c-background")).toBe("222 228 236");
     });
 });
 
