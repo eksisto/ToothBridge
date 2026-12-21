@@ -123,9 +123,12 @@ bool identityWrapGcmDecrypt(const uint8_t key[32], const uint8_t nonce[12],
     return true;
 }
 
+bool identityWrapHostRandomFail = false;
+
 bool identityWrapRandom(uint8_t nonce[12])
 {
     if (nonce == nullptr) return false;
+    if (identityWrapHostRandomFail) return false;
     return RAND_bytes(nonce, 12) == 1;
 }
 

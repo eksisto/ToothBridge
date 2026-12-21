@@ -6,7 +6,6 @@
 #include "SecureSession.h"
 #include "StateManager.h"
 #include "esp_log.h"
-#include "esp_random.h"
 #include "esp_timer.h"
 #include "host/ble_att.h"
 #include "handshake_reassembly.h"
@@ -16,6 +15,7 @@
 #include "pqc.h"
 #include "pqc_identity.h"
 #include "pqc_worker.h"
+#include "toothRng.h"
 #include "v3_transcript.h"
 
 namespace toothpaste {
@@ -421,7 +421,12 @@ bool v3Begin(SecureSession* session, const char* authLabel, bool pairing)
     s_authLabel[sizeof(s_authLabel) - 1] = '\0';
     s_pairing = pairing;
 
-    esp_fill_random(s_salt, sizeof(s_salt));
+    const tooth_rng_status_t rng = toothRngFill(s_salt, sizeof(s_salt));
+    if (rng != TOOTH_RNG_OK) {
+        BLE_LOGE(TAG, "Suite-2 CHALLENGE salt generation failed: %s",
+                 toothRngStatusName(rng));
+        return false;
+    }
     memcpy(session->sessionSalt, s_salt, sizeof(s_salt));
 
     notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_CHALLENGE,

@@ -55,13 +55,16 @@ extern "C" void app_main() {
                  esp_err_to_name(nvs_err));
     }
 
-    // True random numbers need a main entropy source: the SAR ADC, or the RF
-    // high-speed ADC once Bluetooth is enabled. The bootloader disables the SAR
-    // ADC source before it starts the application, and hidSetup() below mints
-    // long-term keys (storage master and volume keys) while the Bluetooth
-    // controller is still off. Keep the SAR ADC source on across that window;
-    // bleSetup() disables it again before the RF subsystem starts, because the
-    // two sources must not run together.
+    // The ESP32 RNG still needs a main entropy source for the platform layers
+    // (ESP-IDF, NimBLE, flash/NVS encryption) and for every firmware random
+    // consumer in software-crypto builds: the SAR ADC, or the RF high-speed ADC
+    // once Bluetooth is enabled. ATECC builds take firmware-level random bytes
+    // from the ATECC608B RNG instead, but the platform layers still use this
+    // source. The bootloader disables it before starting the application and
+    // hidSetup() below can mint long-term keys (storage master and volume keys)
+    // while the Bluetooth controller is still off. Keep the SAR ADC source on
+    // across that window; bleSetup() disables it again before the RF subsystem
+    // starts, because the two sources must not run together.
     //
     // The bootloader holds the SAR ADC digital part in reset when it disables the
     // boot-time entropy source, and bootloader_random_enable() does not
@@ -101,19 +104,23 @@ extern "C" void app_main() {
     stateManager->registerLedCallbacks();
     stateManager->setState(NOT_CONNECTED);
 
-    // Initialize devices
-    hidSetup();          // HID device
-    // SecureSession::init() initializes the ATECC608B on hardware builds.
-    // Identity loading runs inside bleSetup() and needs the chip already up,
-    // so initialize the session first. A failed session init (for example an
-    // ATECC build on a board without a chip) must not advertise or serve BLE.
+    // SecureSession::init() initializes the ATECC608B and its RNG gate on
+    // hardware builds. It must run before hidSetup(): mscSpikeInit() may mint
+    // the storage master key and volume header, and those random bytes have to
+    // come from the initialized chip RNG. Identity loading also runs in
+    // bleSetup() and needs the chip up. A failed session init (no chip, an
+    // unlocked configuration zone or a failed RNG self-test) must leave the
+    // board without HID and without BLE.
     if (sec.init() != 0) {
-        ESP_LOGE(TAG, "Secure session init failed; BLE not started");
+        ESP_LOGE(TAG, "Secure session init failed; HID and BLE not started");
         bootloader_random_disable();
         led.blinkEnd();
         led.set(Colors::Red);
         return;
     }
+
+    // Initialize devices
+    hidSetup();          // HID device
     bleSetup(&sec);      // BLE device with secure session
 
     // Register button callbacks — any component can call registerButtonCallback() to hook in

@@ -189,7 +189,7 @@ mscSpike / BLE → FatFS → diskio.read/write → SecureBlockDevice
 | `StorageManagerDevice.h/.cpp` | 设备版平台注入：`storage` 分区、mbedTLS、KeyStore、SDMMC 与卡检测引脚 | 已实现 |
 | `StorageConfig.h` | 从 sdkconfig 读取引脚和选项，编译期校验 | 已实现 |
 
-`BlockDevice`、`StorageCrypto`、`VolumeHeader`、`SecureBlockDevice`、`InternalBackend`、`SdBackend` 都不依赖 IDF，可以在主机上编译测试。`SdBackend` 通过 `SdCardOps` 的函数指针拿卡，设备侧由 `StorageManagerDevice.cpp` 填 SDMMC 实现，主机侧由内存卡替换。`KeyStore` 的逻辑也是平台中立的，但它经 Arduino 的 `Preferences` 读 NVS、用 `esp_fill_random()` 取熵、用 `ESP_LOGx` 打日志，所以主机侧靠 `tools/host_tests/stubs/` 里的内存实现顶掉这三个头，跑的是同一份 `KeyStore.cpp`。`tools/test_storage.sh` 用 OpenSSL、一块假 NOR flash 和内存版 `Preferences` 实现同一组接口，把同一份核心源码原生跑一遍。只有 `MbedTlsCrypto`、`PartitionFlashRegion` 与 `StorageCryptoSelfTest` 是设备专用（无主机替代）。
+`BlockDevice`、`StorageCrypto`、`VolumeHeader`、`SecureBlockDevice`、`InternalBackend`、`SdBackend` 都不依赖 IDF，可以在主机上编译测试。`SdBackend` 通过 `SdCardOps` 的函数指针拿卡，设备侧由 `StorageManagerDevice.cpp` 填 SDMMC 实现，主机侧由内存卡替换。`KeyStore` 的逻辑也是平台中立的，但它经 Arduino 的 `Preferences` 读 NVS、用 `toothRngFill()` 取熵、用 `ESP_LOGx` 打日志，所以主机侧靠 `tools/host_tests/stubs/` 里的内存实现顶掉这三个头，跑的是同一份 `KeyStore.cpp`。`tools/test_storage.sh` 用 OpenSSL、一块假 NOR flash 和内存版 `Preferences` 实现同一组接口，把同一份核心源码原生跑一遍。只有 `MbedTlsCrypto`、`PartitionFlashRegion` 与 `StorageCryptoSelfTest` 是设备专用（无主机替代）。
 
 `mscSpike` 保留：
 
@@ -537,7 +537,7 @@ AES-XTS 只提供机密性，不提供数据认证。攻击者可以：
 1. `CONFIG_NVS_ENCRYPTION=y` + `CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y`，主密钥 blob 存加密 NVS。首次启动自动生成并烧写 HMAC eFuse key。`CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID` 必须选一个未使用的 `BLOCK_KEYn`。
 2. `CONFIG_TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC=y`，直接 `esp_hmac_calculate()` 派生 KEK，NVS 里不存主密钥。
 
-主密钥和卷密钥都用 `esp_fill_random()` 生成。`hkdf_salt` 每卷生成一次，之后固定。GCM nonce 不随机生成，由 `seq` 派生（见 5.3），由结构保证不复用。
+主密钥和卷密钥都用 `toothRngFill()` 生成（软件构建取 ESP32 RNG，ATECC 构建取芯片 RNG）。`hkdf_salt` 每卷生成一次，之后固定。GCM nonce 不随机生成，由 `seq` 派生（见 5.3），由结构保证不复用。
 
 **已实现的 KeyStore 行为**（`components/storage/src/KeyStore.cpp`，主机测试 `tools/host_tests/storage_keystore_test.cpp` 与 `storage_keystore_efuse_test.cpp`）：
 

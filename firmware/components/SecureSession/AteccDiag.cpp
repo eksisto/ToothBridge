@@ -11,6 +11,7 @@
 
 #include "cryptoauthlib.h"
 #include "esp_log.h"
+#include "toothRng.h"
 
 namespace {
 
@@ -53,6 +54,9 @@ void logHex(const char* label, const uint8_t* data, size_t len)
 
 void ateccConfigDiagnostic()
 {
+    // Diagnostics run before toothRngInit() and share the chip handle and
+    // TempKey with every other ATECC command, so they take the same lock.
+    AteccGuard guard;
     uint8_t info[4] = {};
     ATCA_STATUS st = atcab_info(info);
     ESP_LOGI(kAteccDiagTag, "info status=%d bytes=%02x %02x %02x %02x kind=%s",

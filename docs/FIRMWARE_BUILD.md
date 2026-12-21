@@ -90,7 +90,7 @@ idf.py -B build_8mb_atecc_sd \
   build
 ```
 
-烧录前先按 [ATECC_TEST.md](ATECC_TEST.md) 用 `tools/atecc_provision` 配置并锁定 ATECC608B；未配置的芯片仍能启动，但会打 `WARN` 并保留 v1 明文身份。16 MB 版使用 `partitions_16mb_storage.csv`，8 MB 版使用 `partitions_8mb_storage.csv`；应用偏移都是 `0x10000`。
+烧录前先按 [ATECC_TEST.md](ATECC_TEST.md) 用 `tools/atecc_provision` 配置并锁定 ATECC608B。配置区未锁的芯片无法启动 ATECC 固件：固件在 RNG 自检处停止，红灯常亮，不枚举 HID，也不广播 BLE。要只读查看未配置芯片，先刷带 `TOOTHPASTE_ATECC_DIAG` 的构建；诊断会在 RNG 门禁之前打印配置区、锁定状态和两次随机数结果。16 MB 版使用 `partitions_16mb_storage.csv`，8 MB 版使用 `partitions_8mb_storage.csv`；应用偏移都是 `0x10000`。
 
 ## 编译 SuperMini 固件
 
@@ -245,7 +245,7 @@ idf.py -B build_16mb_sd_flashenc \
   build
 ```
 
-推荐的部署组合再把 eFuse 主密钥叠上：
+推荐的软件加密部署组合再把 eFuse 主密钥叠上：
 
 ```bash
 idf.py -B build_16mb_sd_flashenc_efuse \
@@ -253,6 +253,17 @@ idf.py -B build_16mb_sd_flashenc_efuse \
   -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_flashenc;sdkconfig.defaults.16mb_mbedtls_sd_efuse" \
   build
 ```
+
+ToothBridge 定制板的最高防护组合保留 ATECC608B 路径，在 `*_mbedtls_sd` 后先叠 `*_atecc_sd`，再叠 flashenc 和 efuse：
+
+```bash
+idf.py -B build_16mb_atecc_sd_flashenc_efuse \
+  -D SDKCONFIG=sdkconfig_16mb_atecc_sd_flashenc_efuse \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_atecc_sd;sdkconfig.defaults.16mb_mbedtls_sd_flashenc;sdkconfig.defaults.16mb_mbedtls_sd_efuse" \
+  build
+```
+
+8 MB 板把命令里的 `16mb` 换成 `8mb`，对应 CI 里的 `8MB_ATECC_SD_FLASHENC_EFUSE` 和 `16MB_ATECC_SD_FLASHENC_EFUSE`。`*_atecc_sd` 必须排在 `*_mbedtls_sd` 后面，否则 `*_mbedtls_sd` 会把软件加密重新打开。这个组合同样先烧 eFuse HMAC 密钥并锁定 ATECC608B 配置区，否则启动在 RNG 自检或主密钥阶段失败。
 
 这个变体的 bootloader 超过 0x8000，分区表偏移是 0x9000，nvs 从 0x10000 开始，app 从 0x20000 开始（8 MB 和 16 MB 相同）。用 `idf.py -p <端口> flash` 烧录，不要套用其他变体的合并命令。第一次启动时 bootloader 生成 flash encryption 密钥并加密标记过的分区，期间不要断电。development 模式可以反复调试，release 模式不可逆，切换前先读完 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。
 

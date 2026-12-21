@@ -53,26 +53,33 @@ constexpr size_t kKeyBytes = storage::kMasterKeyBytes;
 // different key changes the seed, which keeps "two devices differ" obvious in
 // the assertion instead of hiding inside a random comparison.
 uint8_t g_seed = 0x40;
-void seededFiller(void* out, size_t len)
+bool seededFiller(void* out, size_t len)
 {
   auto* p = static_cast<uint8_t*>(out);
   for (size_t i = 0; i < len; i++) {
     p[i] = static_cast<uint8_t>(g_seed + i);
   }
+  return true;
 }
 
-void zeroFiller(void* out, size_t len)
+bool zeroFiller(void* out, size_t len)
 {
   std::memset(out, 0, len);
+  return true;
+}
+
+bool failingFiller(void*, size_t)
+{
+  return false;
 }
 
 // Counts how often the RNG was asked for a key. Generation is the only caller,
 // so this measures "how many master keys were minted" directly.
 std::atomic<int> g_filler_calls{0};
-void countingFiller(void* out, size_t len)
+bool countingFiller(void* out, size_t len)
 {
   g_filler_calls++;
-  seededFiller(out, len);
+  return seededFiller(out, len);
 }
 
 // Holds the first caller inside the RNG for a moment to see whether a second one
@@ -83,7 +90,7 @@ void countingFiller(void* out, size_t len)
 // the scheduler happened to interleave a sub-millisecond window.
 class RendezvousFiller {
  public:
-  void operator()(void* out, size_t len)
+  bool operator()(void* out, size_t len)
   {
     seededFiller(out, len);
     const int arrived = calls_.fetch_add(1) + 1;
@@ -91,11 +98,12 @@ class RendezvousFiller {
       std::unique_lock<std::mutex> lock(mutex_);
       if (arrived > 1) {
         cv_.notify_all();
-        return;
+        return true;
       }
       cv_.wait_for(lock, std::chrono::milliseconds(150),
                    [this] { return calls_.load() > 1; });
     }
+    return true;
   }
 
   int calls() const { return calls_.load(); }
@@ -109,9 +117,9 @@ class RendezvousFiller {
 // Only one rendezvous may be installed at a time, and the filler is a plain
 // function pointer, so the active run is reached through a file-scope pointer.
 RendezvousFiller* g_rendezvous = nullptr;
-void rendezvousFiller(void* out, size_t len)
+bool rendezvousFiller(void* out, size_t len)
 {
-  (*g_rendezvous)(out, len);
+  return (*g_rendezvous)(out, len);
 }
 
 // Every test starts from an empty NVS and a cold KeyStore, which is what a
@@ -294,6 +302,20 @@ void testStoredKeyIsNotAllZero()
   f.store.setRandomFillerForTest(zeroFiller);
   CHECK(f.store.ensureMasterKey(f.key) == KeyStoreStatus::kNoEntropy);
   CHECK(allZero(f.key, kKeyBytes));
+  CHECK(!f.store.generated());
+  CHECK(!host_prefs::store().count(storage::kKeyStoreNvsNamespace) ||
+        host_prefs::store()[storage::kKeyStoreNvsNamespace]
+                .values.count(storage::kKeyStoreNvsEntry) == 0);
+}
+
+void testRngFailureDoesNotStoreKey()
+{
+  Fixture f;
+  // A failing toothRngFill() must stop generation before NVS is touched.
+  CHECK(f.store.setRandomFillerForTest(failingFiller));
+  CHECK(f.store.ensureMasterKey(f.key) == KeyStoreStatus::kNoEntropy);
+  CHECK(allZero(f.key, kKeyBytes));
+  CHECK(!f.store.hasKey());
   CHECK(!f.store.generated());
   CHECK(!host_prefs::store().count(storage::kKeyStoreNvsNamespace) ||
         host_prefs::store()[storage::kKeyStoreNvsNamespace]
@@ -588,6 +610,7 @@ int main()
   RUN(testShortBlobIsAnErrorNotANewDevice);
   RUN(testForeignBlobIsRejected);
   RUN(testStoredKeyIsNotAllZero);
+  RUN(testRngFailureDoesNotStoreKey);
   RUN(testRefusedWriteDoesNotProduceAKey);
   RUN(testWriteThatDoesNotLandIsRejected);
   RUN(testReadOnlyNvsPartitionFailsClosed);

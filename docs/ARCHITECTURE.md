@@ -45,14 +45,15 @@ ToothBridge 由三部分组成：
 
 ```
 main          → espHID, ble, hwUI, rgbRMT, SecureSession, stateManager
-ble           → espHID, SecureSession, stateManager, rgbRMT, toothPacket, pqc
-SecureSession → toothPacket, stateManager, espHID, rgbRMT（软件模式不依赖 esp-cryptoauthlib）
+ble           → espHID, SecureSession, stateManager, rgbRMT, toothPacket, pqc, toothRng
+SecureSession → toothPacket, stateManager, espHID, rgbRMT, toothRng（软件模式不依赖 esp-cryptoauthlib）
 espHID        → IDF_USB, toothPacket, esp_tinyusb
 IDF_USB       → esp_tinyusb
 toothPacket   → nanopb
-pqc           → esp_hw_support（ML-KEM-768，PQClean clean 实现）
+pqc           → esp_hw_support（ML-KEM-768，PQClean clean 实现）, toothRng
 stateManager  → rgbRMT
-storage       → mbedtls, esp_partition, arduino-esp32（NVS）, esp_hw_support（eFuse HMAC 变体）, esp_driver_sdmmc/sdmmc/esp_driver_gpio（SD 变体）
+storage       → mbedtls, esp_partition, arduino-esp32（NVS）, toothRng, esp_hw_support（eFuse HMAC 变体）, esp_driver_sdmmc/sdmmc/esp_driver_gpio（SD 变体）
+toothRng      → esp-cryptoauthlib（仅 ATECC 构建）
 ```
 
 | 组件 | 职责 |
@@ -67,6 +68,7 @@ storage       → mbedtls, esp_partition, arduino-esp32（NVS）, esp_hw_support
 | `rgbRMT` | WS2812 RGB LED 驱动（RMT 外设），引脚由 Kconfig 注入 |
 | `pqc` | ML-KEM-768（FIPS 203）参考实现，PQClean `clean` 版。对外只暴露 `pqc_keypair/encaps/decaps`；v2 握手状态机在 `ble/ble_v2.cpp` |
 | `storage` | 内部卷与 microSD 的卷生命周期：A/B 卷头、AES-256-XTS 扇区加解密、暂存区、格式化、热插拔输入、主密钥来源。平台相关部分由 `StoragePlatform` 注入，主机测试替换成 OpenSSL 和内存卡 |
+| `toothRng` | 统一随机数接口和 ATECC 命令锁。软件构建调用 `esp_fill_random()`；ATECC 构建调用 `atcab_random()`，启动自检失败时拒绝启动。所有第一方 `atcab_*` 调用经同一把递归互斥锁串行化 |
 | `esp-cryptoauthlib` | git 子模块（espressif/esp-cryptoauthlib），ATECC608B 的 CryptoAuthLib，仅硬件加密路径使用 |
 
 `main/Kconfig.projbuild` 与构建变体见 [FIRMWARE.md](FIRMWARE.md)。`managed_components/` 与 `dependencies.lock` 由 IDF 组件管理器管理，不要手改。
@@ -111,7 +113,7 @@ storage       → mbedtls, esp_partition, arduino-esp32（NVS）, esp_hw_support
 
 `SlotManager` 在两条路径下都工作：把配对标签（SHA-256 截断 128 位，固件 ≥ 0.14.0；suite 2 起标签来自 ML-DSA 身份包，格式相同）映射到 ATECC key slot 或 NVS 条目，容量满时按 LRU 淘汰。标签表带 `labelver` 版本，升级后旧表整张丢弃，旧配对必须重配。容量与常量见 `SlotManager.h`。
 
-Suite 2 不依赖 ATECC 的 ECDH：板子 ML-DSA-65 私钥存 NVS `pqcident`，会话密钥用 ML-KEM-1024 临时密钥派生，两种构建都能运行。ATECC 构建仍不支持 v2（v2 的组合器需要 ECDH 共享秘密在 RAM）。ATECC 发布变体默认启用身份包装（`TOOTHPASTE_ATECC_IDENTITY_WRAP=y`），用数据槽 KEK 经 AES-256-GCM 包装身份私钥；芯片需要按 [ATECC_TEST.md](ATECC_TEST.md) 配置并锁定，否则启动时保留 v1 明文并打 `WARN`。
+Suite 2 不依赖 ATECC 的 ECDH：板子 ML-DSA-65 私钥存 NVS `pqcident`，会话密钥用 ML-KEM-1024 临时密钥派生，两种构建都能运行。ATECC 构建仍不支持 v2（v2 的组合器需要 ECDH 共享秘密在 RAM）。ATECC 发布变体默认启用身份包装（`TOOTHPASTE_ATECC_IDENTITY_WRAP=y`），用数据槽 KEK 经 AES-256-GCM 包装身份私钥；芯片需要按 [ATECC_TEST.md](ATECC_TEST.md) 配置并锁定。配置区未锁时固件在 RNG 自检处拒绝启动；配置区已锁但数据区未锁或 KEK 槽不可用时保留 v1 明文并打 `WARN`。
 
 改 `SecureSession` 时两条路径都要验证，没有硬件 ATECC 时至少要保证软件路径可编译可运行。
 
@@ -135,7 +137,7 @@ Suite 2 不依赖 ATECC 的 ECDH：板子 ML-DSA-65 私钥存 NVS `pqcident`，�
 | 内部 `storage` 分区 | MSC 卷 `UPLOADS/` 与兼容性测试文件 | AES-256-XTS 软件加密，或 flash encryption 硬件加密 |
 | microSD 卡 | MSC 卷 `UPLOADS/` 与暂存区 | AES-256-XTS 软件加密，卷密钥由设备主密钥包装 |
 | ATECC608B（仅 V2.0） | v1/v2 ECDH 私钥（仅兼容窗口） | 芯片内生成与保存，总线只出会话密钥 |
-| 固件 NVS（`pqcident`） | suite 2 的 ML-DSA-65 身份私钥（`sk` 或包装后的 `skw`） | ATECC 发布变体启用身份包装：KEK 在 ATECC608B 数据槽，配置区、数据区和 KEK 槽锁定后读取，`skw` 用 AES-256-GCM 保护；未配置芯片时回退 v1 明文并打 `WARN`。软件变体仍为明文，读到 `ver=2` 不覆盖 |
+| 固件 NVS（`pqcident`） | suite 2 的 ML-DSA-65 身份私钥（`sk` 或包装后的 `skw`） | ATECC 发布变体启用身份包装：KEK 在 ATECC608B 数据槽，配置区、数据区和 KEK 槽锁定后读取，`skw` 用 AES-256-GCM 保护；配置区未锁时固件拒绝启动，配置区已锁但数据区未锁或 KEK 槽不可用时回退 v1 明文并打 `WARN`。软件变体仍为明文，读到 `ver=2` 不覆盖 |
 
 Web BLE 上报的 MAC 是混淆过的，固件提供 MAC 读取特征返回真实 MAC，存储键用真实 MAC（`BLEContext.tsx`）。
 

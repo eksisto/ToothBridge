@@ -4,7 +4,8 @@
 
 #include <Preferences.h>
 #include <esp_log.h>
-#include <esp_random.h>
+
+#include "toothRng.h"
 
 #ifdef TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC
 #include <esp_hmac.h>
@@ -20,9 +21,14 @@ namespace {
 
 const char* TAG = "STORAGE_KEY";
 
-void defaultFiller(void* out, size_t len)
+bool defaultFiller(void* out, size_t len)
 {
-  esp_fill_random(out, len);
+  const tooth_rng_status_t status = toothRngFill(out, len);
+  if (status != TOOTH_RNG_OK) {
+    ESP_LOGE(TAG, "RNG fill failed: %s", toothRngStatusName(status));
+    return false;
+  }
+  return true;
 }
 
 bool allZero(const uint8_t* data, size_t len)
@@ -66,14 +72,14 @@ const char* KeyStoreStatusName(KeyStoreStatus status)
   return "unknown";
 }
 
-void FillRandom(void* out, size_t len)
+bool FillRandom(void* out, size_t len)
 {
 #ifdef STORAGE_KEYSTORE_TEST_HOOKS
   // g_filler is replaced only under the store lock (see
   // setRandomFillerForTest), so this read is not racing a swap in practice.
-  g_filler(out, len);
+  return g_filler(out, len);
 #else
-  defaultFiller(out, len);
+  return defaultFiller(out, len);
 #endif
 }
 
@@ -283,7 +289,11 @@ KeyStoreStatus KeyStore::deriveFromEfuseLocked(uint8_t key_out[kMasterKeyBytes])
 KeyStoreStatus KeyStore::generateLocked(uint8_t key_out[kMasterKeyBytes])
 {
   uint8_t key[kMasterKeyBytes] = {};
-  FillRandom(key, sizeof(key));
+  if (!FillRandom(key, sizeof(key))) {
+    ESP_LOGE(TAG, "RNG failed; refusing to generate a master key");
+    secureZero(key, sizeof(key));
+    return KeyStoreStatus::kNoEntropy;
+  }
 
   // All-zero output means the RNG is not seeded or not wired up. Storing that
   // key would give every device the same KEK, so every card written by one

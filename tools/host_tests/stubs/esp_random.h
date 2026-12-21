@@ -6,8 +6,9 @@
 // counter instead of real entropy, so "the key came from the RNG" is easy to
 // tell apart from "the key came from somewhere else".
 //
-// esp_random() is here only because the header defines it; the storage code
-// calls esp_fill_random(), matching the device build.
+// esp_random() is here only because the header defines it; the stub toothRng.h
+// maps toothRngFill() to esp_fill_random(), matching the software device
+// build.
 
 #include <cstddef>
 #include <cstdint>

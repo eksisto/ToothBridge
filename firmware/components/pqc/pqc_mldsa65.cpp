@@ -8,16 +8,41 @@
 #include "pqc.h"
 
 #include <cstring>
+#include <mutex>
+
+#include "pqc_randombytes.h"
 
 extern "C" {
 #include "fips202.h"
 #include "mldsa65/sign.h"
 }
 
+namespace {
+
+// pqc_randombytes.c records RNG failure in a process-wide flag because the
+// vendored code ignores randombytes()'s return value. Hold this mutex across
+// clear/call/check so concurrent keypair or sign calls cannot clear each
+// other's failure flag.
+std::mutex& randombytesMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+}  // namespace
+
 extern "C" int pqc_mldsa65_keypair(uint8_t* pk, uint8_t* sk)
 {
     if (pk == nullptr || sk == nullptr) return -1;
-    return PQCLEAN_MLDSA65_CLEAN_crypto_sign_keypair(pk, sk);
+    std::lock_guard<std::mutex> lock(randombytesMutex());
+    pqcRandombytesClearError();
+    int rc = PQCLEAN_MLDSA65_CLEAN_crypto_sign_keypair(pk, sk);
+    if (rc != 0 || pqcRandombytesHadError()) {
+        memset(pk, 0, PQC_MLDSA65_PUBLICKEYBYTES);
+        memset(sk, 0, PQC_MLDSA65_SECRETKEYBYTES);
+        return -1;
+    }
+    return 0;
 }
 
 extern "C" int pqc_mldsa65_sign(uint8_t* sig, size_t* siglen,
@@ -27,10 +52,16 @@ extern "C" int pqc_mldsa65_sign(uint8_t* sig, size_t* siglen,
     if (sig == nullptr || siglen == nullptr || sk == nullptr) return -1;
     if (msg == nullptr && msg_len != 0) return -1;
 
+    std::lock_guard<std::mutex> lock(randombytesMutex());
     size_t len = 0;
+    pqcRandombytesClearError();
     int rc = PQCLEAN_MLDSA65_CLEAN_crypto_sign_signature(
         sig, &len, msg, msg_len, sk);
-    if (rc != 0) return rc;
+    if (rc != 0 || pqcRandombytesHadError()) {
+        memset(sig, 0, PQC_MLDSA65_SIGNATUREBYTES);
+        *siglen = 0;
+        return -1;
+    }
     *siglen = len;
     return 0;
 }

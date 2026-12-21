@@ -65,8 +65,9 @@ struct StorageStatus {
 inline constexpr uint64_t kFatMetadataMarginBytes = 64 * 1024;
 
 // Random values for a fresh volume. A free function so the RNG lives in one
-// place (KeyStore.h -> FillRandom) and a test can pin the bytes.
-void FillHeaderSecrets(HeaderSecrets* out);
+// place (KeyStore.h -> FillRandom) and a test can pin the bytes. Returns false
+// when the RNG fails; *out is zeroed in that case.
+bool FillHeaderSecrets(HeaderSecrets* out);
 
 // Everything StorageManager needs from the platform:
 //

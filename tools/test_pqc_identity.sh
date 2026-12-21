@@ -28,6 +28,7 @@ CXXFLAGS=(
   -fsanitize=address,undefined
   -fno-omit-frame-pointer
   -fno-sanitize-recover=all
+  -pthread
   -I "$HOST/stubs"
   -I "$BLE"
   -I "$SEC"
@@ -90,10 +91,16 @@ run_scenarios "$BUILD_DIR/software_test" \
 # implementation against the vendored ML-DSA sources instead.
 MATCH_DIR="$BUILD_DIR/match"
 mkdir -p "$MATCH_DIR"
-"$CXX" "${CXXFLAGS[@]}" -c "$HOST/pqc_mldsa65_match_test.cpp" \
+RNG="$ROOT/firmware/components/toothRng"
+# Put the real toothRng header ahead of the storage stub in stubs/.
+"$CXX" -I "$RNG" "${CXXFLAGS[@]}" -c "$HOST/pqc_mldsa65_match_test.cpp" \
   -o "$MATCH_DIR/pqc_mldsa65_match_test.o"
 "$CXX" "${CXXFLAGS[@]}" -c "$PQC/pqc_mldsa65.cpp" \
   -o "$MATCH_DIR/pqc_mldsa65.o"
+"$CC" -std=c99 -O1 -g -Wall -Wextra \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -I "$RNG" -I "$PQC" -I "$PQC/common" \
+  -c "$PQC/pqc_randombytes.c" -o "$MATCH_DIR/pqc_randombytes.o"
 for src in "$PQC"/mldsa65/*.c "$PQC"/common/fips202.c; do
   "$CC" -std=c99 -O1 -g -Wall -Wextra \
     -fsanitize=address,undefined -fno-omit-frame-pointer \

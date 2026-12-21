@@ -6,7 +6,7 @@
 
 ToothBridge 是一个硬件级 BLE 剪贴板，解决「在不装任何软件的设备上输入密码」的问题。它是 Brisk4t 的 ToothPaste 的大幅修改分支；本仓库继续开发 ESP32-S3 固件，并提供 ToothBrush 桌面客户端。用户在 ToothBrush 客户端（本仓库的 Tauri 桌面应用）里打字或控制鼠标，输入经 BLE 传给一个 ESP32-S3 小设备。设备以 USB 键盘和鼠标的身份，把内容「敲」进目标主机。BIOS、物理隔离（air-gapped）系统、公用电脑等只有键盘可用的场景都能用。
 
-数据全程用 AES-256-GCM 加密。密钥经 ECDH（P-256）与带外公钥交换协商，公钥不经 BLE 明文传输。V2.0 硬件把旧 ECDH 私钥放进 ATECC608B 安全芯片，私钥不写进 ESP32 的 flash；suite 2 的 ML-DSA-65 身份私钥在 NVS 中以 ATECC 数据槽 KEK 包装（`TOOTHPASTE_ATECC_IDENTITY_WRAP=y`），未配置锁定芯片时保留 v1 明文并打 `WARN`。
+数据全程用 AES-256-GCM 加密。密钥经 ECDH（P-256）与带外公钥交换协商，公钥不经 BLE 明文传输。V2.0 硬件把旧 ECDH 私钥放进 ATECC608B 安全芯片，私钥不写进 ESP32 的 flash；suite 2 的 ML-DSA-65 身份私钥在 NVS 中以 ATECC 数据槽 KEK 包装（`TOOTHPASTE_ATECC_IDENTITY_WRAP=y`）。配置区未锁的芯片无法启动 ATECC 固件，配置区已锁但数据区或 KEK 不可用时保留 v1 明文并打 `WARN`。ATECC 构建的应用层随机数来自芯片 RNG。
 
 系统完全本地运行：无服务器、无账号、无云同步。风险边界见下文「安全模型」。
 
@@ -104,7 +104,7 @@ python3 tools/ble_probe.py
 ## 安全模型
 
 - 发射端与接收端配对后，输入数据以 AES-256-GCM 加密传输。会话密钥每次连接重新派生。
-- V2.0 硬件：旧 ECDH 私钥只在 ATECC608B 内生成与保存，I2C 总线上只出现会话级密钥。suite 2 的 ML-DSA-65 身份私钥由 ATECC608B 数据槽中的每芯片 KEK 经 AES-256-GCM 包装后存 NVS；需要按 [docs/ATECC_TEST.md](docs/ATECC_TEST.md) 配置并锁定芯片，KEK 不可用时保留 v1 明文并打 `WARN`。
+- V2.0 硬件：旧 ECDH 私钥只在 ATECC608B 内生成与保存，I2C 总线上只出现会话级密钥。suite 2 的 ML-DSA-65 身份私钥由 ATECC608B 数据槽中的每芯片 KEK 经 AES-256-GCM 包装后存 NVS；需要按 [docs/ATECC_TEST.md](docs/ATECC_TEST.md) 配置并锁定芯片。配置区未锁时固件拒绝启动，配置区已锁但 KEK 不可用时保留 v1 明文并打 `WARN`。所有 ATECC 构建的应用层随机数来自芯片 RNG。
 - V1 / 开发板（软件路径）：私钥导出后存 NVS，物理攻击者可提取。
 - UI 端把密钥材料存 IndexedDB，可用密码 + Argon2id 派生密钥加密（与带扩展的密码管理器同做法）。若本地数据被 dump，密钥即泄漏。README「More Security / 更多安全机制」一节有讨论。桌面客户端另有 OS 钥匙串路径（`src-tauri/src/secrets.rs`）。
 - 发布清单用 ML-DSA-65 签名，二进制哈希写进清单。构建期（`web/scripts/fetch-firmware.mjs`）与刷写前（`UpdateOverlay`）各验一次，验证不通过就拒绝。签名只覆盖下载路径：ESP32-S3 的 ROM 只验 RSA-3072。默认发布固件不启用安全启动与 flash encryption，仓库另带不发布的 flash encryption 加固变体。

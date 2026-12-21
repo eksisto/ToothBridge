@@ -76,6 +76,7 @@ bool identityWrap(const uint8_t kek[32], const uint8_t* chipSerial, size_t seria
     uint8_t* tag = out + kCipherOffset + plainLen;
     if (!identityWrapRandom(nonce)) {
         secureZero(wrapKey, sizeof(wrapKey));
+        secureZero(out, blobLen);
         return false;
     }
 

@@ -7,6 +7,7 @@
 #include "esp_log.h"
 #include "sdkconfig.h"
 #include "secure_zero.h"
+#include "toothRng.h"
 
 namespace toothpaste {
 
@@ -80,6 +81,7 @@ AteccKekStatus ateccKekLoad(AteccKek& out)
         return AteccKekStatus::kIoError;
     }
 
+    AteccGuard guard;
     uint8_t config[ATCA_ECC_CONFIG_SIZE] = {};
     ATCA_STATUS st = atcab_read_config_zone(config);
     if (st != ATCA_SUCCESS) {

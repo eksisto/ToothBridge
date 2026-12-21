@@ -138,7 +138,7 @@ struct VolumeHeader {
 };
 
 // Random values for one header. It is a struct rather than a call to
-// esp_fill_random() so tests can pin every byte.
+// toothRngFill() so tests can pin every byte.
 //
 // There is deliberately no nonce here: it is derived from the sequence number
 // (see DeriveNonce), so no caller can make two copies share one.

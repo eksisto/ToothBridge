@@ -3,7 +3,8 @@
 #include <cstring>
 #include <mbedtls/gcm.h>
 #include <mbedtls/md.h>
-#include <esp_random.h>
+
+#include "toothRng.h"
 
 namespace toothpaste {
 
@@ -108,8 +109,7 @@ bool identityWrapGcmDecrypt(const uint8_t key[32], const uint8_t nonce[12],
 bool identityWrapRandom(uint8_t nonce[12])
 {
     if (nonce == nullptr) return false;
-    esp_fill_random(nonce, 12);
-    return true;
+    return toothRngFill(nonce, 12) == TOOTH_RNG_OK;
 }
 
 }  // namespace toothpaste

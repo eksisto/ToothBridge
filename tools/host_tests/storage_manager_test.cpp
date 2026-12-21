@@ -21,6 +21,7 @@
 #include <thread>
 #include <vector>
 
+#include "storage/KeyStore.h"
 #include "storage/StorageManager.h"
 #include "storage_crypto_openssl.h"
 #include "storage_fake_flash.h"
@@ -822,6 +823,31 @@ void testTryStatusDoesNotWaitForAFormat()
   CHECK(!st.supports_secure_erase);
 }
 
+bool failingRandomFiller(void*, size_t)
+{
+  return false;
+}
+
+// A failed RNG must stop the format before the medium is touched: no erase,
+// no pre-erase marker and no half-written header.
+void testFormatFailsClosedWhenRngFails()
+{
+  Fixture f;
+  storage::KeyStore hook;
+  CHECK(hook.setRandomFillerForTest(failingRandomFiller));
+  const uint64_t erases_before = f.flash->eraseCount();
+  const uint64_t programs_before = f.flash->programCount();
+
+  const int err = f.mgr().format(StorageTarget::kInternal, true, nullptr, nullptr);
+  CHECK(err == storage::kStorageErrCrypto);
+  CHECK(f.mgr().state() == StorageState::kError);
+  CHECK(f.flash->eraseCount() == erases_before);
+  CHECK(f.flash->programCount() == programs_before);
+  CHECK(f.flash->regionIsErased(0, kPartitionBytes));
+
+  CHECK(hook.setRandomFillerForTest(nullptr));
+}
+
 void testDriveName()
 {
   Fixture f;
@@ -865,6 +891,7 @@ int main()
   RUN(testFormatRefusesWhenTheMediumIsUnreadable);
   RUN(testTryReadDoesNotWaitForAFormat);
   RUN(testTryStatusDoesNotWaitForAFormat);
+  RUN(testFormatFailsClosedWhenRngFails);
   RUN(testDriveName);
 
   if (failures != 0) {

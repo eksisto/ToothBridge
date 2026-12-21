@@ -58,7 +58,7 @@ fi
 # STORAGE_PORTABLE_SRC is the platform-neutral set. MbedTlsCrypto.cpp and
 # PartitionFlashRegion.cpp need IDF, so the host build substitutes
 # storage_crypto_openssl.cpp and storage_fake_flash.h for them. KeyStore.cpp
-# includes <Preferences.h>, <esp_log.h> and <esp_random.h>, which
+# includes <Preferences.h>, <esp_log.h> and toothRng.h, which
 # tools/host_tests/stubs/ provides in memory.
 STORAGE_SOURCES=(
   "${STORAGE_PORTABLE_SRC[@]}"

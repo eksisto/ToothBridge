@@ -9,6 +9,10 @@ using toothpaste::identityUnwrap;
 using toothpaste::identityWrap;
 using toothpaste::kIdentityWrapOverhead;
 
+namespace toothpaste {
+extern bool identityWrapHostRandomFail;
+}
+
 namespace {
 
 int g_failures = 0;
@@ -221,6 +225,22 @@ int main()
         std::vector<uint8_t> emptySerial;
         expectUnwrapFails(f, f.kek, emptySerial, f.blob.data(), f.blobLen,
                           "empty serial unwrap rejected");
+    }
+
+    // Nonce source failure: wrap fails and leaves no half-written blob.
+    {
+        std::vector<uint8_t> out(f.plain.size() + kIdentityWrapOverhead, 0xAA);
+        size_t outLen = 999;
+        toothpaste::identityWrapHostRandomFail = true;
+        check(!identityWrap(f.kek.data(), f.serial.data(), f.serial.size(),
+                            f.plain.data(), f.plain.size(),
+                            out.data(), out.size(), &outLen),
+              "RNG failure rejects wrap");
+        check(outLen == 0, "RNG failure wrap sets outLen 0");
+        bool allZero = true;
+        for (uint8_t b : out) allZero = allZero && b == 0;
+        check(allZero, "RNG failure zeroes output buffer");
+        toothpaste::identityWrapHostRandomFail = false;
     }
 
     // Output capacity and exact-size overflow checks.

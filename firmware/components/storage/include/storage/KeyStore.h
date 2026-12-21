@@ -57,8 +57,9 @@ enum class KeyStoreStatus {
 // Stable text for logs, tests and error strings.
 const char* KeyStoreStatusName(KeyStoreStatus status);
 
-// Fills len bytes from the platform RNG: esp_fill_random() on the device.
-void FillRandom(void* out, size_t len);
+// Fills len bytes from the build's RNG (toothRngFill()). Returns false on
+// failure; the caller must not use the buffer then.
+bool FillRandom(void* out, size_t len);
 
 // Reads or creates the one device master key.
 //
@@ -135,7 +136,7 @@ class KeyStore {
   void clear();
 
 #ifdef STORAGE_KEYSTORE_TEST_HOOKS
-  using RandomFiller = void (*)(void* out, size_t len);
+  using RandomFiller = bool (*)(void* out, size_t len);
 
   // Test hook: replaces the RNG. Refused once this instance has a key cached,
   // so a test cannot swap the entropy source out from under a key it already

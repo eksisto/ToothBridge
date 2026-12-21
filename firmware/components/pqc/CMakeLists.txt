@@ -43,5 +43,5 @@ idf_component_register(
     INCLUDE_DIRS
         "."
         "common"
-    REQUIRES esp_hw_support
+    REQUIRES esp_hw_support toothRng
 )

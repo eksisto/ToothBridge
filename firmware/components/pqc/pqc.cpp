@@ -2,7 +2,7 @@
 
 #include <cstring>
 
-#include "esp_random.h"
+#include "toothRng.h"
 extern "C" {
 #include "mlkem768/kem.h"
 }
@@ -23,7 +23,10 @@ extern "C" int pqc_keypair(uint8_t* pk, uint8_t* sk)
     if (pk == nullptr || sk == nullptr) return -1;
 
     uint8_t coins[kKeypairCoins];
-    esp_fill_random(coins, sizeof(coins));
+    if (toothRngFill(coins, sizeof(coins)) != TOOTH_RNG_OK) {
+        wipe(coins, sizeof(coins));
+        return -1;
+    }
     int rc = PQCLEAN_MLKEM768_CLEAN_crypto_kem_keypair_derand(pk, sk, coins);
     wipe(coins, sizeof(coins));
     return rc;
@@ -34,7 +37,10 @@ extern "C" int pqc_encaps(uint8_t* ct, uint8_t* ss, const uint8_t* pk)
     if (ct == nullptr || ss == nullptr || pk == nullptr) return -1;
 
     uint8_t coins[kEncapsCoins];
-    esp_fill_random(coins, sizeof(coins));
+    if (toothRngFill(coins, sizeof(coins)) != TOOTH_RNG_OK) {
+        wipe(coins, sizeof(coins));
+        return -1;
+    }
     int rc = PQCLEAN_MLKEM768_CLEAN_crypto_kem_enc_derand(ct, ss, pk, coins);
     wipe(coins, sizeof(coins));
     return rc;

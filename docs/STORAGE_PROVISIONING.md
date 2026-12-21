@@ -78,7 +78,7 @@ idf.py -B build_16mb_sd_efuse \
 idf.py -B build_16mb_sd_efuse -p <端口> flash
 ```
 
-8 MB [ToothBridge 定制板](../hardware/ToothBridge/)使用同名的 `8mb_*` 文件：`8mb_mbedtls_sd` + `8mb_mbedtls_sd_efuse`，其余步骤相同。
+8 MB [ToothBridge 定制板](../hardware/ToothBridge/)使用同名的 `8mb_*` 文件：`8mb_mbedtls_sd` + `8mb_mbedtls_sd_efuse`，其余步骤相同。使用 ATECC608B 的定制板在 `*_mbedtls_sd` 后再叠 `*_atecc_sd`，否则会退回软件加密路径；与 flash encryption 同时使用时再依次叠 `*_mbedtls_sd_flashenc` 和 `*_mbedtls_sd_efuse`。
 
 烧录前把板子切到下载模式，步骤见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)「烧录」。
 
@@ -148,6 +148,17 @@ idf.py -B build_16mb_sd_flashenc_efuse \
   -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_flashenc;sdkconfig.defaults.16mb_mbedtls_sd_efuse" \
   build
 ```
+
+ToothBridge 定制板的最高防护组合保留 ATECC608B 路径，把 `*_atecc_sd` 插在 `*_mbedtls_sd` 之后、flashenc 和 efuse 之前：
+
+```bash
+idf.py -B build_16mb_atecc_sd_flashenc_efuse \
+  -D SDKCONFIG=sdkconfig_16mb_atecc_sd_flashenc_efuse \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_atecc_sd;sdkconfig.defaults.16mb_mbedtls_sd_flashenc;sdkconfig.defaults.16mb_mbedtls_sd_efuse" \
+  build
+```
+
+8 MB 板把 `16mb` 换成 `8mb`。`*_atecc_sd` 必须排在 `*_mbedtls_sd` 后面，否则软件加密会重新打开。
 
 变体默认使用 development 模式，分区表在 `partitions_16mb_storage_flashenc.csv`（8 MB 板是 `partitions_8mb_storage_flashenc.csv`），`storage` 行带 `encrypted`。bootloader 约 0x8160 字节，放不进默认的 0x8000，所以分区表偏移改成 0x9000，nvs 和 app 一起后移。烧录命令由 `idf.py` 自动生成，不要手动套用其他变体的 0x8000 布局。8 MB 板把命令里的 `16mb` 换成 `8mb`。
 

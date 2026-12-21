@@ -10,6 +10,7 @@
 #include "NeoPixelRMT.h"
 #include "espHID.h"
 #include "pairing_label.h"
+#include "toothRng.h"
 
 #include <cstdio>
 
@@ -59,10 +60,12 @@ SecureSession::SecureSession() : sharedReady(false), pairingCommitDeferred_(fals
 SecureSession::~SecureSession()
 {
     // Destroy the PSA key if it exists
+#ifdef USE_SOFTWARE_CRYPTO
     if (private_key_id != 0) {
         psa_destroy_key(private_key_id);
         private_key_id = 0;
     }
+#endif
 
     // Clear secrets from RAM
     memset(sharedSecret, 0, ENC_KEYSIZE);
@@ -73,36 +76,50 @@ SecureSession::~SecureSession()
     mbedtls_gcm_free(&gcm);
 }
 
-// Initialize PSA Crypto subsystem
+// Initialize the crypto backend and the RNG gate.
 int SecureSession::init()
 {
-    // Initialize PSA Crypto (must be called once before any crypto operations)
+#ifdef USE_SOFTWARE_CRYPTO
+    // Software builds use PSA Crypto for ECDH and the session salt.
     psa_status_t status = psa_crypto_init();
     if (status != PSA_SUCCESS) {
         ESP_LOGE(TAG, "PSA Crypto init failed: %ld", (long)status);
         return -1;
     }
+#else
+    // ATECC builds do not use PSA Crypto. Only the ATECC hardware RNG is
+    // initialized here; its self-test must pass before any firmware code can
+    // take random bytes. Diagnostics run before the RNG gate so an unlocked
+    // chip still reports its configuration and random samples on UART.
+    {
+        AteccGuard guard;
+        cfg = cfg_ateccx08a_i2c_default;
+        int ret = atcab_init(&cfg);
+        if (ret != 0) {
+            ESP_LOGE(TAG, "ATECC608B initialization failed %d", ret);
+            return -1;
+        }
 
-#ifndef USE_SOFTWARE_CRYPTO
-    // Initialize the ATECC608B secure element (identical to ATECC608A)
-    cfg = cfg_ateccx08a_i2c_default;
-    int ret = atcab_init(&cfg);
-    if(ret != 0){
-        ESP_LOGE(TAG, "ATECC608B initialization failed %d", ret);
-        return -1;
+        ESP_LOGI(TAG, "ATECC608B initialized successfully");
+
+        uint8_t buf[ATCA_ECC_CONFIG_SIZE];
+        ret = atcab_info(buf);
+        if (ret != 0) {
+            ESP_LOGE(TAG, "atcab_info failed: %02x", ret);
+            return -1;
+        }
+        ESP_LOGI(TAG, " ok: %02x %02x", buf[2], buf[3]);
+
+        ateccRunBootDiagnostics();
+
+        const tooth_rng_status_t rng = toothRngInit();
+        if (rng != TOOTH_RNG_OK) {
+            ESP_LOGE(TAG, "ATECC608B RNG self-test failed: %s",
+                     toothRngStatusName(rng));
+            return -1;
+        }
+        s_ateccInitialized = true;
     }
-
-    ESP_LOGI(TAG, "ATECC608B initialized successfully");
-
-    // Get info for sanity check
-    uint8_t buf[ATCA_ECC_CONFIG_SIZE];
-    ret = atcab_info(buf);
-    if (ret != 0) {
-        ESP_LOGI(TAG, " failed\n  ! atcab_info returned %02x", ret);
-        return -1;
-    }
-    ESP_LOGI(TAG, " ok: %02x %02x", buf[2], buf[3]);
-    s_ateccInitialized = true;
 #endif
 
     // Initialize the LRU slot manager (used by both hardware and software paths)
@@ -124,11 +141,10 @@ int SecureSession::init()
 
 #ifdef USE_SOFTWARE_CRYPTO
     ESP_LOGI(TAG, "Crypto mode: SOFTWARE (mbedtls/PSA)");
+    ESP_LOGI(TAG, "PSA Crypto initialized");
 #else
     ESP_LOGI(TAG, "Crypto mode: HARDWARE (ATECC608B)");
 #endif
-    ESP_LOGI(TAG, "PSA Crypto initialized");
-    ateccRunBootDiagnostics();
     return 0;
 }
 
@@ -189,7 +205,11 @@ int SecureSession::generateKeypair(uint8_t outPublicKey[PUBKEY_SIZE], size_t& ou
     // Generate the keypair
     uint8_t public_key_uncompressed[64];
 
-    int ret = atcab_genkey(slot, public_key_uncompressed);
+    int ret;
+    {
+        AteccGuard guard;
+        ret = atcab_genkey(slot, public_key_uncompressed);
+    }
     if (ret != 0) {
         ESP_LOGE(TAG, "ATECC key generation failed: %d", ret);
         slotManager_.release();
@@ -278,6 +298,13 @@ int SecureSession::computeSharedSecret(const uint8_t peerPublicKey[PUBKEY_SIZE *
     // 65 bytes here).
     memcpy(peerPublicKeyRaw, peerPublicKey, sizeof(peerPublicKeyRaw));
     peerPublicKeyLen = sizeof(peerPublicKeyRaw);
+
+#ifndef USE_SOFTWARE_CRYPTO
+    // TempKey holds the ECDH result between atcab_ecdh_base() and the HKDF
+    // commands in deriveAESKeyFromSecret(); hold the ATECC lock across the
+    // whole sequence so another task cannot overwrite it.
+    AteccGuard ateccGuard;
+#endif
 
 #ifdef USE_SOFTWARE_CRYPTO
     // Software: compute ECDH via PSA; shared secret written to sharedSecret buffer in RAM
@@ -565,9 +592,17 @@ int SecureSession::deriveAESKeyFromSecret(const char* base64pubKey)
 
 #else
     // ATECC: HKDF via on-chip KDF; shared secret stays in TempKey, never touches RAM
+    AteccGuard guard;
     static const uint8_t expand_msg[] = "aes-gcm-256\x01"; // info + HKDF counter T(1)
 
-    atcab_random(sessionSalt); // Generate a random salt for this session
+    // Generate a random salt for this session from the chip RNG.
+    const tooth_rng_status_t rng =
+        toothRngFill(sessionSalt, sizeof(sessionSalt));
+    if (rng != TOOTH_RNG_OK) {
+        ESP_LOGE(TAG, "HKDF: failed to generate session salt: %s",
+                 toothRngStatusName(rng));
+        return -1;
+    }
 
     // HKDF Extract: PRK = HMAC-SHA256(salt=AltKeyBuf, IKM=TempKey)
     // Load sessionSalt into AltKeyBuf (HMAC key = salt); ECDH result stays in TempKey (HMAC data = IKM)
@@ -634,12 +669,21 @@ int SecureSession::encryptWithKey(
     uint8_t iv[IV_SIZE],
     uint8_t tag[TAG_SIZE])
 {
-    // Generate random initialization vector using PSA random generator
+    // Generate the initialization vector from the build's RNG.
+#ifdef USE_SOFTWARE_CRYPTO
     psa_status_t status = psa_generate_random(iv, IV_SIZE);
     if (status != PSA_SUCCESS) {
         ESP_LOGE(TAG, "Failed to generate random IV: %ld", (long)status);
         return -1;
     }
+#else
+    const tooth_rng_status_t rng = toothRngFill(iv, IV_SIZE);
+    if (rng != TOOTH_RNG_OK) {
+        ESP_LOGE(TAG, "Failed to generate random IV: %s",
+                 toothRngStatusName(rng));
+        return -1;
+    }
+#endif
 
     mbedtls_gcm_init(&gcm);
     int ret = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, key, ENC_KEYSIZE * 8);
@@ -812,6 +856,12 @@ bool SecureSession::loadIfEnrolled(const uint8_t* peerPublicKey, size_t peerPubL
 
     memcpy(peerPublicKeyRaw, peerPublicKey, sizeof(peerPublicKeyRaw));
     peerPublicKeyLen = sizeof(peerPublicKeyRaw);
+
+#ifndef USE_SOFTWARE_CRYPTO
+    // Hold the chip lock from ECDH through the HKDF commands that consume the
+    // TempKey result in deriveAESKeyFromSecret().
+    AteccGuard ateccGuard;
+#endif
 
 #ifdef USE_SOFTWARE_CRYPTO
     // Software: load stored private key from NVS, import into PSA, compute ECDH into RAM

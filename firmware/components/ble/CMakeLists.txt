@@ -20,6 +20,6 @@ endif()
 idf_component_register(
     SRCS ${component_sources}           # All source files found
     INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}"  # Header search path
-    REQUIRES arduino-esp32 espHID SecureSession rgbRMT stateManager bt toothPacket mscSpike storage pqc ${CRYPTO_REQUIRES}
+    REQUIRES arduino-esp32 espHID SecureSession rgbRMT stateManager bt toothPacket mscSpike storage pqc toothRng ${CRYPTO_REQUIRES}
     PRIV_REQUIRES bootloader_support
 )

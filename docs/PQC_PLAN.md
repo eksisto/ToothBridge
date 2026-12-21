@@ -57,11 +57,11 @@ NSA 公告要求 NSS 的运营方立即加速向量子抗性算法迁移，并�
 | 芯片 | ESP32-S3，8 MB flash，八线 PSRAM | RAM 和 flash 足够跑 ML-KEM-768 |
 | ROM 安全启动 | ESP32-S3 只验 RSA-3072（IDF 5.5.4 的 S3 无 ECDSA SBv2 方案） | 这代芯片做不出抗量子的启动根 |
 | 默认构建 | `CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO=y` | 私钥已存在 NVS，PQC 继续走软件 |
-| ATECC608B（可选构建） | 只支持 ECC P-256、AES-128-GCM、SHA-256 | 无法承载 ML-KEM/ML-DSA；ATECC 发布变体默认启用身份包装（`TOOTHPASTE_ATECC_IDENTITY_WRAP=y`）：KEK 存芯片数据槽，AES-256-GCM 包装 NVS 中的 ML-DSA 私钥。芯片须按模板配置并锁定配置区、数据区和 KEK 槽；未配置时保留 v1 明文并打 `WARN`。ATECC 继续承载旧 ECDH 槽位 |
+| ATECC608B（可选构建） | 只支持 ECC P-256、AES-128-GCM、SHA-256 | 无法承载 ML-KEM/ML-DSA；ATECC 发布变体默认启用身份包装（`TOOTHPASTE_ATECC_IDENTITY_WRAP=y`）：KEK 存芯片数据槽，AES-256-GCM 包装 NVS 中的 ML-DSA 私钥。芯片须按模板配置并锁定配置区、数据区和 KEK 槽；配置区未锁时 ATECC 固件在 RNG 自检处拒绝启动，配置区已锁但数据区未锁或 KEK 槽为空时保留 v1 明文并打 `WARN`。所有 ATECC 构建的应用层密钥、盐、nonce、IV 和存储卷参数随机数来自芯片 RNG。ATECC 继续承载旧 ECDH 槽位 |
 | ATT MTU | 固件请求 517，单包载荷 514 字节 | ML-KEM-768 公钥 1184 字节，必须分片 |
 | 现有包上限 | `encryptedData` 460 字节，响应 `challengeData` 150 字节 | 握手消息需要新包类型，不能复用数据包 |
 
-ATECC 这一条要写明：采用硬件模式并不等于 PQC 私钥受芯片内算法保护。suite 2 的临时 ML-KEM-1024 私钥会落在 RAM 里（用完擦除）；长期 ML-DSA-65 身份私钥用芯片数据槽 KEK 包装后存 NVS，防的是只拿到 flash 的人，不防能在这块板上运行代码或操作 I2C 的人。未按模板配置并锁定芯片时保留 v1 明文并打 `WARN`。
+ATECC 这一条要写明：采用硬件模式并不等于 PQC 私钥受芯片内算法保护。suite 2 的临时 ML-KEM-1024 私钥会落在 RAM 里（用完擦除）；长期 ML-DSA-65 身份私钥用芯片数据槽 KEK 包装后存 NVS，防的是只拿到 flash 的人，不防能在这块板上运行代码或操作 I2C 的人。配置区未锁时 ATECC 固件拒绝启动；配置区已锁但数据区未锁或 KEK 槽为空时保留 v1 明文并打 `WARN`。所有 ATECC 构建的应用层随机数来自芯片 RNG，自检失败时拒绝启动，不回落到 ESP32 RNG。
 
 ## 目标架构
 

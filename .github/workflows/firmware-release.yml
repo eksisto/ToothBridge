@@ -257,9 +257,12 @@ jobs:
               per-chip KEK in a locked ATECC data slot, and existing v1
               plaintext entries migrate on load. Provision the chip with
               `tools/atecc_provision` before deployment (see
-              `docs/ATECC_TEST.md`); an unprovisioned chip logs a warning and
-              keeps the v1 identity. `TOOTHPASTE_ATECC_DIAG` adds read-only
-              boot diagnostics.
+              `docs/ATECC_TEST.md`). An unlocked configuration zone stops the
+              ATECC firmware at the RNG self-test before HID or BLE start. A
+              locked configuration zone with an unavailable KEK logs a warning
+              and keeps the v1 identity. ATECC builds take all firmware random
+              values from the chip RNG. `TOOTHPASTE_ATECC_DIAG` adds read-only
+              boot diagnostics before the RNG gate.
             - Board images. `16MB_ATECC_SD` and `8MB_ATECC_SD` are the
               ToothBridge custom board images (`hardware/ToothBridge/`,
               16 MB / 8 MB flash, ATECC608B, microSD). The 8 MB non-SD images

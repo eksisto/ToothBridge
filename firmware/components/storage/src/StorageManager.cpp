@@ -13,14 +13,19 @@ const char* TAG = "STORAGE_MGR";
 
 }  // namespace
 
-void FillHeaderSecrets(HeaderSecrets* out)
+bool FillHeaderSecrets(HeaderSecrets* out)
 {
   if (out == nullptr) {
-    return;
+    return false;
   }
-  FillRandom(out->volume_key, sizeof(out->volume_key));
-  FillRandom(out->volume_id, sizeof(out->volume_id));
-  FillRandom(out->hkdf_salt, sizeof(out->hkdf_salt));
+  *out = HeaderSecrets{};
+  if (!FillRandom(out->volume_key, sizeof(out->volume_key)) ||
+      !FillRandom(out->volume_id, sizeof(out->volume_id)) ||
+      !FillRandom(out->hkdf_salt, sizeof(out->hkdf_salt))) {
+    *out = HeaderSecrets{};
+    return false;
+  }
+  return true;
 }
 
 StorageManager::StorageManager(StoragePlatform platform, const char* drive)
@@ -900,7 +905,12 @@ int StorageManager::formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx,
   }
 
   HeaderSecrets secrets;
-  FillHeaderSecrets(&secrets);
+  if (!FillHeaderSecrets(&secrets)) {
+    ESP_LOGE(TAG, "could not generate volume secrets; refusing to format");
+    releaseLocked();
+    state_ = StorageState::kError;
+    return kStorageErrCrypto;
+  }
 
   if (sd_target && secure_erase) {
     // A power cut during a multi-minute CMD38 must not leave the old header

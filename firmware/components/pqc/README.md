@@ -48,9 +48,13 @@ int pqc_mldsa65_verify(const uint8_t *sig, size_t sig_len, const uint8_t *msg,
                        size_t msg_len, const uint8_t *pk);
 ```
 
-Randomness comes from `esp_fill_random` via the derand entry points, so
-callers never depend on PQClean's `randombytes` policy. `pqc_randombytes.c`
-exists only to satisfy the non-derand symbols in the vendored code.
+Randomness comes from `toothRngFill()` via the derand entry points and the
+`randombytes()` bridge, so callers never depend on PQClean's `randombytes`
+policy. ATECC builds read the chip RNG; software builds keep
+`esp_fill_random()`. `pqc_randombytes.c` records a failure flag and zeroes the
+output because PQClean's `sign.c` ignores the return value; the
+`pqc_mldsa65.cpp` wrappers check the flag and reject/zero keypair and signature
+outputs.
 
 ML-KEM-768 and ML-KEM-1024 define the same `KYBER_*` macros, so they live in
 separate translation units (`pqc.cpp`, `pqc_kem1024.cpp`) that include only
