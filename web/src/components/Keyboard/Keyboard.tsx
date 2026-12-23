@@ -10,6 +10,14 @@ import {
     screenKeyToKeyPress,
 } from "../../services/inputHandlers/screenKeyboard";
 import type { ScreenModifier } from "../../services/inputHandlers/screenKeyboard";
+import {
+    KEY_DEBOUNCE_MS,
+    createPhysicalKeyHistoryState,
+    debouncedCombo,
+    physicalKeyDown,
+    physicalKeyUp,
+} from "../../services/inputHandlers/physicalKeyHistory";
+import type { PhysicalKeyLabels } from "../../services/inputHandlers/physicalKeyHistory";
 
 interface KeyDef {
     eventCode: string;
@@ -134,6 +142,11 @@ const keyLabelMap: Record<string, string> = {};
     });
 });
 
+const historyLabels: PhysicalKeyLabels = {
+    labelFor: (code) => keyLabelMap[code] ?? code,
+    isModifier: (code) => modifierKeyCodes.includes(code),
+};
+
 // History labels for latched modifiers, matching the labels drawn on the keys
 const MODIFIER_LABELS: Record<ScreenModifier, string> = {
     Control: "CTRL",
@@ -144,8 +157,6 @@ const MODIFIER_LABELS: Record<ScreenModifier, string> = {
 
 const MAX_HISTORY_LENGTH = 23;
 const HISTORY_DURATION = 3000;
-const COMBO_COOLDOWN = 200; // minimum ms before logging same combo again
-const DEBOUNCE_DURATION = 300; // in ms
 
 interface HistoryEntry {
     key: string;
@@ -246,14 +257,11 @@ const Keyboard = ({
     const [activeKeys, setActiveKeys] = useState<Set<string>>(new Set());
     const [history, setHistory] = useState<HistoryEntry[]>([]);
     const timeoutsRef = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
-    const lastComboRef = useRef<string | null>(null);
+    const historyStateRef = useRef(createPhysicalKeyHistoryState());
 
     const [backgroundColor, setBackgroundColor] = useState("");
     const [showKeyboard, setShowKeyboard] = useState(false);
 
-    const comboTimestamps = useRef<Record<string, number>>({});
-    const activeKeysRef = useRef<Set<string>>(new Set());
-    const keyPressTimestamps = useRef<Record<string, number>>({});
     const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     // Modifiers clicked on the on-screen keyboard. They stay latched until the
@@ -385,120 +393,34 @@ const Keyboard = ({
         );
     }
 
-    // Return a list of all keys that have been pressed for >= DEBOUNCE_DURATION
-    const getDebouncedKeys = () => {
-        const now = Date.now();
-        return [...activeKeysRef.current].filter((k) => now - keyPressTimestamps.current[k] >= DEBOUNCE_DURATION);
-    };
-
     // Handle keypresses
     useEffect(() => {
         // If component is not attached to anything, return
         const node = listenerRef?.current;
         if (!node) return;
 
+        const historyState = historyStateRef.current;
+
         const handleKeyDown = (e: KeyboardEvent) => {
             const key = e.code; // Translate " " to "SPACE"
 
-            // Only timestamp if not already held
-            if (!keyPressTimestamps.current[key]) {
-                keyPressTimestamps.current[key] = Date.now();
-            }
-
-            // Add a new key to active keys, ignore duplicates
-            setActiveKeys((prevKeys) => {
-                const updated = new Set(prevKeys);
-                updated.add(key);
-
-                activeKeysRef.current = new Set(updated);
-                return updated;
-            });
+            physicalKeyDown(historyState, key, Date.now());
+            setActiveKeys(new Set(historyState.activeKeys));
 
             // Short timeout to check for updated combo
             setTimeout(() => {
-                const now = Date.now(); // Get the current time
-                const validKeys = getDebouncedKeys(); // Get the list of all keys that have been pressed for >= DEBOUNCE_DURATION
-
-                // Include this key if it just passed debounce
-                if (now - keyPressTimestamps.current[key] >= DEBOUNCE_DURATION) {
-                    if (!validKeys.includes(key)) validKeys.push(key);
-                }
-
-                // If there are no such keys, return
-                if (validKeys.length === 0) return;
-
-                const sortedCombo = validKeys
-                    .map((code) => keyLabelMap[code] || code)
-                    .sort()
-                    .join("+");
-
-                // Check if a bigger combo including this combo was recently logged
-                const isSubsetOfRecentCombo = Object.keys(comboTimestamps.current).some((combo) => {
-                    if (now - comboTimestamps.current[combo] > COMBO_COOLDOWN) return false;
-
-                    const comboKeys = combo.split("+");
-
-                    // Check if validKeys is a subset of comboKeys
-                    return validKeys.every((k) => comboKeys.includes(k)) && comboKeys.length > validKeys.length;
-                });
-
-                if (isSubsetOfRecentCombo) return; // If we're still holding down other keys this event is not logged
-
-                const lastLogged = comboTimestamps.current[sortedCombo] || 0;
-
-                // If COMBO_COOLDOWN has elapsed, log this as a new combo event
-                if (now - lastLogged >= COMBO_COOLDOWN) {
-                    comboTimestamps.current[sortedCombo] = now;
-                    pushHistoryEntry(sortedCombo);
-                }
-            }, DEBOUNCE_DURATION);
+                const combo = debouncedCombo(historyState, key, Date.now(), historyLabels);
+                if (combo) pushHistoryEntry(combo);
+            }, KEY_DEBOUNCE_MS);
         };
 
         const handleKeyUp = (e: KeyboardEvent) => {
             const key = e.code;
-            const pressTime = keyPressTimestamps.current[key];
-            const now = Date.now();
 
-            const wasQuickTap = pressTime && now - pressTime < DEBOUNCE_DURATION;
+            const combo = physicalKeyUp(historyState, key, Date.now(), historyLabels);
+            if (combo) pushHistoryEntry(combo);
 
-            delete keyPressTimestamps.current[key];
-
-            // Snapshot active keys *before* deleting the current key
-            const tempActiveKeys = new Set(activeKeysRef.current);
-            tempActiveKeys.delete(key);
-            
-
-            // If it's a quick tap, record the combo using remaining modifiers
-            if (wasQuickTap) {
-                const modifiers = [...tempActiveKeys].filter((k) => modifierKeyCodes.includes(k));
-
-                const comboKeys = [...modifiers, key].sort();
-                const sortedCombo = comboKeys.map((k) => keyLabelMap[k] || k).join("+");
-
-                if (now - (comboTimestamps.current[sortedCombo] || 0) >= COMBO_COOLDOWN) {
-                    comboTimestamps.current[sortedCombo] = now;
-                    pushHistoryEntry(sortedCombo);
-                }
-            }
-
-            // Update the actual state afterward
-            setActiveKeys((prevKeys) => {
-                const updated = new Set(prevKeys);
-
-                // CapsLock is not special-cased: mirroring the OS lock state
-                // from key events desyncs (the state at startup is unknown,
-                // and keyup reporting of the lock state is unreliable), so it
-                // highlights while held like every other key
-                updated.delete(key);
-
-                activeKeysRef.current = new Set(updated); // keep ref in sync
-                return updated;
-            });
-
-            // Optional: clear stale combo memory if no keys are held
-            if (activeKeysRef.current.size === 0) {
-                lastComboRef.current = null;
-            }
+            setActiveKeys(new Set(historyState.activeKeys));
         };
 
         node.addEventListener("keydown", handleKeyDown);
@@ -507,7 +429,7 @@ const Keyboard = ({
 
         // Clear all held keys and latched modifiers when focus leaves the page
         const clearInputState = () => {
-            activeKeysRef.current = new Set();
+            historyState.activeKeys.clear();
             setActiveKeys(new Set());
             updateLatchedModifiers(new Set());
         };
