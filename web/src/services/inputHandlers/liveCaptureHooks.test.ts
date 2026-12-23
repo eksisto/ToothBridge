@@ -71,6 +71,32 @@ function paste(controller: ReturnType<typeof useInputController>, text: string) 
     } as never);
 }
 
+function keyEvent(
+    key: string,
+    code: string,
+    overrides: Record<string, unknown> = {},
+) {
+    return {
+        key,
+        code,
+        shiftKey: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+        nativeEvent: { isComposing: false },
+        preventDefault() {},
+        ...overrides,
+    } as never;
+}
+
+function keycodeBytes(payload: unknown): number[] {
+    const packet = payload as EncryptedData;
+    if (packet.packetData.case !== "keycodePacket") {
+        throw new Error(`expected keycodePacket, got ${packet.packetData.case}`);
+    }
+    return [...packet.packetData.value.code];
+}
+
 describe("useInputController text sends", () => {
     beforeEach(() => vi.useFakeTimers());
     afterEach(() => vi.useRealTimers());
@@ -120,5 +146,45 @@ describe("useInputController text sends", () => {
         await vi.advanceTimersByTimeAsync(50);
 
         expect(sendEncrypted).not.toHaveBeenCalled();
+    });
+});
+
+describe("useInputController physical key capture", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it("does not bake source Caps Lock into a typed letter", async () => {
+        // With the source OS Caps Lock on, KeyboardEvent.key arrives
+        // uppercase. The target receives the CapsLock key itself, so the
+        // character has to stay unshifted or the two lock states cancel out.
+        const { controller, sent } = mountController();
+        controller.handleKeyDown(keyEvent("A", "KeyA"));
+        await vi.advanceTimersByTimeAsync(50);
+
+        expect(keyboardMessages(sent)).toEqual(["a"]);
+    });
+
+    it("forwards Shift as a modifier on physical letters", () => {
+        // Source Caps Lock on + Shift reports lowercase key; the target still
+        // needs the explicit Shift modifier and an unshifted letter usage.
+        const { controller, sent } = mountController();
+        controller.handleKeyDown(keyEvent("a", "KeyA", { shiftKey: true }));
+
+        expect(keycodeBytes(sent[0]).slice(0, 6)).toEqual([0x81, 0, 0, 0, 0, 0x61]);
+    });
+
+    it("forwards CapsLock while Shift is held", () => {
+        const { controller, sent } = mountController();
+        controller.handleKeyDown(keyEvent("CapsLock", "CapsLock", { shiftKey: true }));
+
+        expect(keycodeBytes(sent[0]).slice(0, 6)).toEqual([0, 0, 0, 0, 0, 0xc1]);
+    });
+
+    it("keeps characters from a soft keyboard without a physical key code", async () => {
+        const { controller, sent } = mountController();
+        controller.handleKeyDown(keyEvent("A", ""));
+        await vi.advanceTimersByTimeAsync(50);
+
+        expect(keyboardMessages(sent)).toEqual(["A"]);
     });
 });

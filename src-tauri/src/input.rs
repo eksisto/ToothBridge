@@ -770,6 +770,7 @@ mod grab_impl {
                 keysym::XK_End => "End",
                 keysym::XK_Page_Up => "PageUp",
                 keysym::XK_Page_Down => "PageDown",
+                keysym::XK_Caps_Lock => "CapsLock",
                 keysym::XK_F1 => "F1",
                 keysym::XK_F2 => "F2",
                 keysym::XK_F3 => "F3",
@@ -851,6 +852,11 @@ mod grab_impl {
             assert_eq!(protocol_button(Button::Middle), 3);
         }
 
+        #[test]
+        fn rdev_forwards_caps_lock() {
+            assert_eq!(key_name(Key::CapsLock), Some("CapsLock".into()));
+        }
+
         #[cfg(target_os = "windows")]
         #[test]
         fn windows_reports_the_low_level_hook_capture_mode() {
@@ -884,6 +890,7 @@ mod grab_impl {
             assert_eq!(name_of(x11_dl::keysym::XK_Return), Some("Enter".into()));
             assert_eq!(name_of(x11_dl::keysym::XK_BackSpace), Some("Backspace".into()));
             assert_eq!(name_of(x11_dl::keysym::XK_Page_Up), Some("PageUp".into()));
+            assert_eq!(name_of(x11_dl::keysym::XK_Caps_Lock), Some("CapsLock".into()));
             assert_eq!(name_of(x11_dl::keysym::XK_F12), Some("F12".into()));
             assert_eq!(name_of(0xff00_0000), None);
         }
@@ -973,6 +980,7 @@ mod grab_impl {
             Key::F10 => "F10".into(),
             Key::F11 => "F11".into(),
             Key::F12 => "F12".into(),
+            Key::CapsLock => "CapsLock".into(),
             Key::Alt => "Alt".into(),
             Key::AltGr => "Alt".into(),
 

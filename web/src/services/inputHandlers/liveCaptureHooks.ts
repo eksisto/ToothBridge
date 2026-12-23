@@ -6,6 +6,21 @@ import { createKeyboardStream } from '../packetService/packetFunctions';
 import { keyboardHandler } from './keyboardHandler';
 import { toHidAscii } from '../../lib/hidText';
 
+/**
+ * KeyboardEvent.key already has the source OS's Caps Lock applied. The
+ * physical CapsLock key is forwarded too, so the target toggles its own lock
+ * state; passing the cached case as well applies Caps Lock on both ends and
+ * cancels out (press Caps Lock, letters keep their old case). Physical letter
+ * keys therefore travel unshifted, with Shift carried only in the modifier.
+ * Soft keyboards have no KeyA..KeyZ code and keep the character they produced.
+ */
+function physicalKeyForHid(e: KeyboardEvent<HTMLInputElement>): string {
+    if (/^Key[A-Z]$/.test(e.code) && /^[A-Za-z]$/.test(e.key)) {
+        return e.key.toLowerCase();
+    }
+    return e.key;
+}
+
 
 export function useInputController() {
     // BLE and ECDH contexts
@@ -217,7 +232,7 @@ export function useInputController() {
             // Append the new key to the buffer. Own the insertion so
             // beforeinput does not deliver the same character a second time.
             e.preventDefault();
-            updateBufferAndSend(bufferRef.current + e.key);
+            updateBufferAndSend(bufferRef.current + physicalKeyForHid(e));
             return true;
         }
 
@@ -237,18 +252,20 @@ export function useInputController() {
         if (e.shiftKey) modifiers.push("Shift");
         if (e.metaKey) modifiers.push("Meta");
         
-        // If there are modifiers and the key is not just a modifier
-        if (modifiers.length > 0 && e.key !== "Control" && e.key !== "Alt" && e.key !== "Shift" && e.key !== "Meta") {
+        // If there are modifiers and the key is not just a modifier.
+        // CapsLock stays out of the combo path so Shift+CapsLock still forwards
+        // the lock toggle instead of only changing the source OS state.
+        if (modifiers.length > 0 && e.key !== "Control" && e.key !== "Alt" && e.key !== "Shift" && e.key !== "Meta" && e.key !== "CapsLock") {
             // For Shift+letter combinations, always send as keycode to preserve capitalization
             if (modifiers.length === 1 && modifiers[0] === "Shift" && e.key.length === 1) {
                 e.preventDefault();
-                keyboardHandler.sendKeyCode(e.key, modifiers, sendEncrypted);
+                keyboardHandler.sendKeyCode(physicalKeyForHid(e), modifiers, sendEncrypted);
                 return true;
             }
             
             if (commandPassthrough) {
                 e.preventDefault();
-                keyboardHandler.sendKeyCode(e.key, modifiers, sendEncrypted);
+                keyboardHandler.sendKeyCode(physicalKeyForHid(e), modifiers, sendEncrypted);
                 return true;
             } else {
                 return true; // Default behaviour: paste data from host clipboard
