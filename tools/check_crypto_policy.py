@@ -24,6 +24,7 @@ import argparse
 import json
 import re
 import sys
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -183,6 +184,40 @@ UNSAFE_LOG_OPTION = "CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS"
 UNSAFE_LOG_ENABLED = re.compile(rf"^\s*{UNSAFE_LOG_OPTION}\s*=\s*y\b")
 
 
+def scan_tauri_security_config() -> list[Finding]:
+    """Fail if Tauri CSP is disabled or keyring drops macOS apple-native."""
+    findings: list[Finding] = []
+    tauri_conf = ROOT / "src-tauri" / "tauri.conf.json"
+    if tauri_conf.is_file():
+        try:
+            data = json.loads(tauri_conf.read_text(encoding="utf-8"))
+            if data.get("app", {}).get("security", {}).get("csp") is None:
+                findings.append(Finding("src-tauri/tauri.conf.json", 1, "tauri-csp-disabled", '"csp": null'))
+        except (OSError, json.JSONDecodeError):
+            pass
+    cargo_toml = ROOT / "src-tauri" / "Cargo.toml"
+    if cargo_toml.is_file():
+        text = cargo_toml.read_text(encoding="utf-8", errors="replace")
+        try:
+            doc = tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            findings.append(Finding("src-tauri/Cargo.toml", 1, "cargo-toml-invalid", "invalid TOML"))
+        else:
+            dependencies = doc.get("dependencies", {})
+            keyring = dependencies.get("keyring") if isinstance(dependencies, dict) else None
+            features = keyring.get("features") if isinstance(keyring, dict) else None
+            if not isinstance(features, list) or "apple-native" not in features:
+                line_no = 1
+                snippet = "keyring dependency missing apple-native feature"
+                for number, line in enumerate(text.splitlines(), start=1):
+                    if line.strip().startswith("keyring"):
+                        line_no = number
+                        snippet = line.strip()
+                        break
+                findings.append(Finding("src-tauri/Cargo.toml", line_no, "keyring-missing-macos", snippet))
+    return findings
+
+
 def scan_unsafe_log_switch() -> list[Finding]:
     """Fail when a tracked sdkconfig turns on the raw-secret log switch.
 
@@ -245,6 +280,13 @@ def main() -> int:
 
     allowlist = load_allowlist()
     findings = scan()
+
+    tauri_issues = scan_tauri_security_config()
+    if tauri_issues:
+        print("Tauri security policy violation(s):\n", file=sys.stderr)
+        for finding in tauri_issues:
+            print(f"  {finding.path}:{finding.line}: [{finding.rule_id}] {finding.snippet}", file=sys.stderr)
+        return 1
 
     unsafe = scan_unsafe_log_switch()
     if unsafe:
