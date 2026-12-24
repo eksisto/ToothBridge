@@ -156,7 +156,9 @@ python3 tools/firmware_signing_key.py init \
 - EncryptedStorage 两种解锁模式：
   - 密码模式：Argon2id 派生 AES-GCM 会话密钥（参数 time=3、mem=64 MiB，见源码）。
   - 无密码模式：固定开发密钥，仅开发用，不安全。
-- 上述三项都经会话密钥加密后写入（`encryptValue`）。未解锁时读写直接抛错（`loadBase64` 捕获后返回 null）。
+- 上述三项都经会话密钥加密后写入（`encryptValue`）。新记录带 `v1:` 版本前缀，并用 `v1|clientID|key` 作为 AES-GCM 的 AAD。旧的无 AAD 记录在第一次读取时用同一会话密钥解密，再按新格式写回。密码模式的验证 token 也在第一次成功解锁时迁移到新格式。
+- 密码模式下不再回退到无密码模式的固定密钥，以免伪造的 IndexedDB 记录被静默接受。未解锁时读写直接抛错（`loadBase64` 捕获后返回 null）。
+- 密码模式首次设置要求至少 8 个字符。错误密码按指数退避等待，从 250 ms 起每次翻倍，上限 30 s。退避计数保存在内存中，成功解锁后清零。
 - `AuthStateManager.ts` 是认证流程唯一状态源：未初始化 / 加载中 / 首次使用 / 待密码 / 待无密码验证 / 已解锁 / 存储损坏。
 
 ## Protobuf 生成

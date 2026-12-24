@@ -142,7 +142,9 @@
         "errorSetup": "Setup failed",
         "errorRecovery": "Recovery failed: {{message}}",
         "errorReset": "Reset failed: {{message}}",
-        "errorWrongPassword": "Incorrect password — check it and try again."
+        "errorWrongPassword": "Incorrect password — check it and try again.",
+        "errorPasswordTooShort": "Password must be at least {{min}} characters long.",
+        "passwordMinHint": "At least {{min}} characters"
     },
     "devicePicker": {
         "title": "Select a device",

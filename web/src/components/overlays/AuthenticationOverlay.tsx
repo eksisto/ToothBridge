@@ -6,7 +6,13 @@ import { Button, Typography, Input } from "@material-tailwind/react";
 // pre-existing usages preserved as-is with `@ts-expect-error` rather than guessing a
 // redesign of the loading/label UX — see TYPESCRIPT_MIGRATION.md's material-tailwind note.
 import { ShieldCheckIcon } from '@heroicons/react/24/outline';
-import { unlockWithPassword, unlockPasswordless, IncorrectPasswordError } from '../../services/localSecurity/EncryptedStorage';
+import {
+    MIN_PASSWORD_LENGTH,
+    PasswordTooShortError,
+    unlockWithPassword,
+    unlockPasswordless,
+    IncorrectPasswordError,
+} from '../../services/localSecurity/EncryptedStorage';
 import { authStateManager, AuthState } from '../../services/localSecurity/AuthStateManager';
 import { getErrorMessage } from '../../lib/utils';
 
@@ -59,7 +65,13 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
             onAuthSuccess();
         } catch (e: unknown) {
             console.error("[AuthenticationOverlay] Password unlock error:", e);
-            setError(e instanceof IncorrectPasswordError ? t('auth.errorWrongPassword') : t('auth.errorUnlock'));
+            setError(
+                e instanceof IncorrectPasswordError
+                    ? t('auth.errorWrongPassword')
+                    : e instanceof PasswordTooShortError
+                        ? t('auth.errorPasswordTooShort', { min: MIN_PASSWORD_LENGTH })
+                        : t('auth.errorUnlock')
+            );
             setIsLoading(false);
         }
     };
@@ -103,7 +115,11 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
             onAuthSuccess();
         } catch (e: unknown) {
             console.error("[AuthenticationOverlay] First-time setup error:", e);
-            setError(t('auth.errorSetup'));
+            setError(
+                e instanceof PasswordTooShortError
+                    ? t('auth.errorPasswordTooShort', { min: MIN_PASSWORD_LENGTH })
+                    : t('auth.errorSetup')
+            );
             setIsLoading(false);
         }
     };
@@ -186,8 +202,11 @@ const AuthenticationOverlay = ({ onAuthSuccess, onClose }: AuthenticationOverlay
                             onChange={(e) => setPassword(e.target.value)}
                             onKeyDown={(e) => e.key === 'Enter' && handleSetPasswordFirstTime()}
                             disabled={isLoading}
-                            className="mb-4 text-text"
+                            className="mb-2 text-text"
                         />
+                        <Typography type="h6" className="text-dust text-xs text-center mb-4">
+                            {t('auth.passwordMinHint', { min: MIN_PASSWORD_LENGTH })}
+                        </Typography>
 
                         <Button
                             onClick={handleSetPasswordFirstTime}

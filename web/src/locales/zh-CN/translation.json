@@ -142,7 +142,9 @@
         "errorSetup": "初始化失败",
         "errorRecovery": "恢复失败：{{message}}",
         "errorReset": "重置失败：{{message}}",
-        "errorWrongPassword": "密码错误，请重试。"
+        "errorWrongPassword": "密码错误，请重试。",
+        "errorPasswordTooShort": "密码至少需要 {{min}} 个字符。",
+        "passwordMinHint": "至少 {{min}} 个字符"
     },
     "devicePicker": {
         "title": "选择设备",

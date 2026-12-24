@@ -193,10 +193,15 @@ export function base64ToArrayBuffer(base64: string): ArrayBufferLike {
 
 // Helper: Convert URL-safe Base64 to ArrayBuffer
 export function base64urlToArrayBuffer(base64url: string): ArrayBufferLike {
-    // Convert URL-safe base64 to standard base64
-    const standardBase64 = base64url
+    // Convert URL-safe base64 to standard base64 and restore stripped '=' padding
+    const raw = base64url
         .replace(/-/g, '+')
         .replace(/_/g, '/');
+    const padLen = (4 - (raw.length % 4)) % 4;
+    if (padLen === 3) {
+        throw new Error("Invalid base64url string length");
+    }
+    const standardBase64 = raw + '='.repeat(padLen);
 
     return base64ToArrayBuffer(standardBase64);
 }

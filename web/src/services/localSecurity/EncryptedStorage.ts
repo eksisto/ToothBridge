@@ -53,6 +53,15 @@ export class IncorrectPasswordError extends Error {
     }
 }
 
+export const MIN_PASSWORD_LENGTH = 8;
+
+export class PasswordTooShortError extends Error {
+    constructor() {
+        super(`Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`);
+        this.name = "PasswordTooShortError";
+    }
+}
+
 // Values written through the keychain are JSON so objects and arrays survive
 // the round trip. Strings written by older builds are read back as-is.
 function decodeKeychainValue(raw: string | null): unknown | null {
@@ -101,6 +110,29 @@ export async function getKeyStoreMode(): Promise<KeyStoreMode> {
 let sessionEncryptionKey: CryptoKey | null = null;
 let sessionSalt: Uint8Array | null = null;
 let isUnlockedFlag = false;
+let failedUnlockAttempts = 0;
+
+const RECORD_ENVELOPE_PREFIX = "v1:";
+
+const VALIDATION_TOKEN_AAD = new TextEncoder().encode("v1|__validation_token__");
+
+function makeRecordAad(clientID: string, key: string): Uint8Array<ArrayBuffer> {
+    return new TextEncoder().encode(`v1|${clientID}|${key}`);
+}
+
+function encodeEnvelope(iv: Uint8Array, encrypted: ArrayBuffer): string {
+    const result = new Uint8Array(iv.length + encrypted.byteLength);
+    result.set(iv);
+    result.set(new Uint8Array(encrypted), iv.length);
+    return RECORD_ENVELOPE_PREFIX + Storage.arrayBufferToBase64(result.buffer);
+}
+
+function splitEnvelope(payload: string): { body: string; versioned: boolean } {
+    if (payload.startsWith(RECORD_ENVELOPE_PREFIX)) {
+        return { body: payload.slice(RECORD_ENVELOPE_PREFIX.length), versioned: true };
+    }
+    return { body: payload, versioned: false };
+}
 
 /**
  * Hash password with Argon2id and import as AES-GCM key
@@ -151,42 +183,53 @@ async function createValidationToken(key: CryptoKey): Promise<string> {
     const data = encoder.encode(JSON.stringify(token));
 
     const encrypted = await crypto.subtle.encrypt(
-        { name: "AES-GCM", iv },
+        { name: "AES-GCM", iv, additionalData: VALIDATION_TOKEN_AAD },
         key,
         data
     );
 
-    const result = new Uint8Array(iv.length + encrypted.byteLength);
-    result.set(iv);
-    result.set(new Uint8Array(encrypted), iv.length);
-
-    return Storage.arrayBufferToBase64(result.buffer);
+    return encodeEnvelope(iv, encrypted);
 }
 
 /**
  * Verify the stored validation token with the current key.
  * Returns true if token exists and decryption succeeds, false otherwise.
+ * Tokens written before AAD binding are verified once and rewritten in the
+ * current format.
  */
 async function verifyValidationToken(key: CryptoKey): Promise<boolean | null> {
-    try {
-        const tokenBase64 = localStorage.getItem("__EncryptedStorage_ValidationToken__");
-        if (!tokenBase64) {
-            return null; // No token yet, so can't verify
-        }
+    const tokenValue = localStorage.getItem("__EncryptedStorage_ValidationToken__");
+    if (!tokenValue) {
+        return null; // No token yet, so can't verify
+    }
 
-        const encryptedArray = new Uint8Array(Storage.base64ToArrayBuffer(tokenBase64));
+    const { body, versioned } = splitEnvelope(tokenValue);
+    try {
+        const encryptedArray = new Uint8Array(Storage.base64ToArrayBuffer(body));
+        if (encryptedArray.length < 13) {
+            return false;
+        }
         const iv = encryptedArray.slice(0, 12);
         const ciphertext = encryptedArray.slice(12);
 
-        const decrypted = await crypto.subtle.decrypt(
-            { name: "AES-GCM", iv },
-            key,
-            ciphertext
-        );
+        const decrypted = versioned
+            ? await crypto.subtle.decrypt(
+                { name: "AES-GCM", iv, additionalData: VALIDATION_TOKEN_AAD },
+                key,
+                ciphertext
+            )
+            : await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertext);
 
         const decoder = new TextDecoder();
         const token = JSON.parse(decoder.decode(decrypted));
-        return token.challenge === "password_validated";
+        if (token.challenge !== "password_validated") {
+            return false;
+        }
+        if (!versioned) {
+            // One-time migration: do not leave a legacy no-AAD token behind.
+            localStorage.setItem("__EncryptedStorage_ValidationToken__", await createValidationToken(key));
+        }
+        return true;
     } catch {
         return false; // If decryption fails, password is wrong
     }
@@ -262,17 +305,24 @@ export async function unlockWithPassword(password: string): Promise<{ success: t
         // Verify password by checking validation token
         const validationResult = await verifyValidationToken(aesKey);
 
-        // If token exists and verification failed, password is wrong
+        // If token exists and verification failed, apply backoff and reject
         if (validationResult === false) {
+            failedUnlockAttempts += 1;
+            const delayMs = Math.min(30000, 250 * (2 ** Math.min(failedUnlockAttempts - 1, 7)));
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
             throw new IncorrectPasswordError();
         }
 
-        // If no token exists yet, create one (first unlock)
+        // If no token exists yet, enforce minimum password length before creating token
         if (validationResult === null) {
+            if (password.length < MIN_PASSWORD_LENGTH) {
+                throw new PasswordTooShortError();
+            }
             const tokenBase64 = await createValidationToken(aesKey);
             localStorage.setItem("__EncryptedStorage_ValidationToken__", tokenBase64);
         }
 
+        failedUnlockAttempts = 0;
         sessionEncryptionKey = aesKey;
         sessionSalt = salt;
         isUnlockedFlag = true;
@@ -411,9 +461,10 @@ export async function clearMasterSalt(): Promise<void> {
 
 /**
  * Encrypt a value using AES-GCM with the derived encryption key.
- * @returns Base64-encoded encrypted data (IV + ciphertext only)
+ * Records always carry an envelope version marker and are bound to
+ * clientID and key through the AAD.
  */
-async function encryptValue(value: unknown): Promise<string> {
+async function encryptValue(value: unknown, aad: Uint8Array<ArrayBuffer>): Promise<string> {
     if (!sessionEncryptionKey) {
         throw new Error("Storage not unlocked. Call unlockWithPassword() first.");
     }
@@ -423,30 +474,28 @@ async function encryptValue(value: unknown): Promise<string> {
     const data = encoder.encode(JSON.stringify(value));
 
     const encrypted = await crypto.subtle.encrypt(
-        { name: "AES-GCM", iv },
+        { name: "AES-GCM", iv, additionalData: aad },
         sessionEncryptionKey,
         data
     );
 
-    // Combine IV + encrypted data, then base64 encode
-    // Salt is stored separately in IndexedDB, not with the encrypted data
-    const result = new Uint8Array(iv.length + encrypted.byteLength);
-    result.set(iv);
-    result.set(new Uint8Array(encrypted), iv.length);
-
-    return Storage.arrayBufferToBase64(result.buffer);
+    // Combine IV + encrypted data, then base64 encode.
+    // Salt is stored separately in IndexedDB, not with the encrypted data.
+    return encodeEnvelope(iv, encrypted);
 }
 
 /**
- * Decrypt a value using AES-GCM.
- * Can use either the session key (fast path) or re-derive a key (if password+salt provided).
- * Falls back to passwordless key if decryption fails (backwards compatibility).
- * @param password - Password for key derivation. If null, uses sessionEncryptionKey
- * @param salt - Salt for key derivation. Only needed if password is provided
+ * Decrypt a value using AES-GCM with the session key.
+ * Versioned records require AAD. Legacy records (no envelope marker) were
+ * encrypted without AAD and are only accepted for migration.
  */
-async function decryptValue(encryptedBase64: string, password: string | null, salt: Uint8Array | null): Promise<unknown> {
+async function decryptValue(
+    encryptedValue: string,
+    aad: Uint8Array<ArrayBuffer> | null
+): Promise<unknown> {
     try {
-        const encryptedArray = new Uint8Array(Storage.base64ToArrayBuffer(encryptedBase64));
+        const { body, versioned } = splitEnvelope(encryptedValue);
+        const encryptedArray = new Uint8Array(Storage.base64ToArrayBuffer(body));
 
         if (encryptedArray.length < 13) {
             throw new Error(`Encrypted data too short: need at least 13 bytes (12 IV + 1 ciphertext), got ${encryptedArray.length}`);
@@ -455,38 +504,32 @@ async function decryptValue(encryptedBase64: string, password: string | null, sa
         const iv = encryptedArray.slice(0, 12);
         const ciphertext = encryptedArray.slice(12);
 
-        // Determine which key to use
-        let decryptionKey: CryptoKey;
-        if (password && salt) {
-            decryptionKey = await deriveAesKey(password, salt);
-        } else {
-            if (!sessionEncryptionKey) {
-                throw new Error("Storage not unlocked. Call unlockWithPassword() first.");
-            }
-            decryptionKey = sessionEncryptionKey;
+        if (!sessionEncryptionKey) {
+            throw new Error("Storage not unlocked. Call unlockWithPassword() first.");
         }
+        const decryptionKey = sessionEncryptionKey;
 
-        try {
-            const decrypted = await crypto.subtle.decrypt(
+        let decrypted: ArrayBuffer;
+        if (versioned) {
+            if (!aad) {
+                throw new Error("Versioned record is missing its AAD");
+            }
+            decrypted = await crypto.subtle.decrypt(
+                { name: "AES-GCM", iv, additionalData: aad },
+                decryptionKey,
+                ciphertext
+            );
+        } else {
+            // Legacy record written before AAD binding; migrate on load.
+            decrypted = await crypto.subtle.decrypt(
                 { name: "AES-GCM", iv },
                 decryptionKey,
                 ciphertext
             );
-
-            const decoder = new TextDecoder();
-            return JSON.parse(decoder.decode(decrypted));
-        } catch {
-            // Try passwordless fallback for backwards compatibility
-            const passwordlessKey = await deriveInsecureKey();
-            const decrypted = await crypto.subtle.decrypt(
-                { name: "AES-GCM", iv },
-                passwordlessKey,
-                ciphertext
-            );
-
-            const decoder = new TextDecoder();
-            return JSON.parse(decoder.decode(decrypted));
         }
+
+        const decoder = new TextDecoder();
+        return JSON.parse(decoder.decode(decrypted));
     } catch (error) {
         console.error("[EncryptedStorage] Decryption failed:", error);
         throw error;
@@ -598,12 +641,18 @@ export async function saveBase64(clientID: string, key: string, value: unknown):
             // "[object Object]" and the original value was unrecoverable.
             const encoded = JSON.stringify(value) ?? "null";
             await invoke("secret_set", { key: `${clientID}/${key}`, value: encoded });
+            // Clean up any stale fallback copy in IndexedDB after keychain write succeeds.
+            try {
+                await Storage.deleteBase64(clientID, key);
+            } catch {
+                // Best-effort cleanup
+            }
             return true;
         } catch (error) {
             warnKeychainFallback("write", error);
         }
     }
-    const encryptedValue = await encryptValue(value);
+    const encryptedValue = await encryptValue(value, makeRecordAad(clientID, key));
     return Storage.saveBase64(clientID, key, encryptedValue);
 }
 
@@ -638,7 +687,18 @@ export async function loadBase64(clientID: string, key: string): Promise<unknown
             throw new Error("Storage not unlocked. Call unlockWithPassword() first.");
         }
 
-        return await decryptValue(storedValue, null, null);
+        const aad = makeRecordAad(clientID, key);
+        const { versioned } = splitEnvelope(storedValue);
+        const value = await decryptValue(storedValue, aad);
+        if (!versioned) {
+            try {
+                const migrated = await encryptValue(value, aad);
+                await Storage.saveBase64(clientID, key, migrated);
+            } catch (error) {
+                console.warn("[EncryptedStorage] Failed to migrate legacy record:", getErrorMessage(error));
+            }
+        }
+        return value;
     } catch (error) {
         console.error("[EncryptedStorage] Failed to decrypt key " + key + ":", getErrorMessage(error));
         return null;
@@ -649,17 +709,28 @@ export async function loadBase64(clientID: string, key: string): Promise<unknown
  * Delete a specific key from a client's encrypted data in IndexedDB (or the OS keychain on desktop)
  */
 export async function deleteBase64(clientID: string, key: string): Promise<boolean> {
+    let deletedKeychain = false;
+    let keychainFailed = false;
     if ((await resolveKeyStoreMode()) === "keychain" && isKeychainKey(key)) {
         try {
             const { invoke } = await import("@tauri-apps/api/core");
-            if (await invoke<boolean>("secret_delete", { key: `${clientID}/${key}` })) {
-                return true;
-            }
+            deletedKeychain = await invoke<boolean>("secret_delete", { key: `${clientID}/${key}` });
         } catch (error) {
+            keychainFailed = true;
             warnKeychainFallback("delete", error);
         }
     }
-    return Storage.deleteBase64(clientID, key);
+    // Always clean up any fallback copy in IndexedDB as well.
+    let deletedIndexedDb = false;
+    try {
+        deletedIndexedDb = await Storage.deleteBase64(clientID, key);
+    } catch (error) {
+        console.warn("[EncryptedStorage] Failed to delete encrypted copy:", getErrorMessage(error));
+    }
+    // A keychain delete that failed leaves the secret in place even though the
+    // fallback copy is gone, so do not report success.
+    if (keychainFailed) return false;
+    return deletedKeychain || deletedIndexedDb;
 }
 
 /**
