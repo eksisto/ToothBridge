@@ -4,6 +4,7 @@
 #include <mbedtls/gcm.h>
 #include <mbedtls/md.h>
 
+#include "secure_zero.h"
 #include "toothRng.h"
 
 namespace toothpaste {
@@ -22,7 +23,7 @@ bool identityWrapHkdfSha256(const uint8_t* ikm, size_t ikmLen,
     // HKDF-Extract: PRK = HMAC-SHA256(salt, IKM).
     uint8_t prk[32];
     if (mbedtls_md_hmac(md, salt, saltLen, ikm, ikmLen, prk) != 0) {
-        memset(prk, 0, sizeof(prk));
+        secureZero(prk, sizeof(prk));
         return false;
     }
 
@@ -55,8 +56,8 @@ bool identityWrapHkdfSha256(const uint8_t* ikm, size_t ikmLen,
         counter++;
     }
 
-    memset(prk, 0, sizeof(prk));
-    memset(t, 0, sizeof(t));
+    secureZero(prk, sizeof(prk));
+    secureZero(t, sizeof(t));
     return ok;
 }
 

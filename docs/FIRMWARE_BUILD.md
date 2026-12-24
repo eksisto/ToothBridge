@@ -223,7 +223,7 @@ SD 引脚写在对应的 `sdkconfig.defaults.*_mbedtls_sd` 里。换板时改那
 
 ### 加固变体
 
-两个变体只在部署时使用，不进入 Release。下面的命令以 16 MB 板为例；8 MB 板把 `16mb` 换成 `8mb`，分区表是 `partitions_8mb_storage.csv` / `partitions_8mb_storage_flashenc.csv`。完整步骤和恢复办法见 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。
+这些加固变体只在部署时使用，不进入 Release。下面的命令以 16 MB 板为例；8 MB 板把 `16mb` 换成 `8mb`，分区表是 `partitions_8mb_storage.csv` / `partitions_8mb_storage_flashenc.csv`。完整步骤和恢复办法见 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。
 
 用 eFuse HMAC 保护主密钥：
 
@@ -254,6 +254,15 @@ idf.py -B build_16mb_sd_flashenc_efuse \
   build
 ```
 
+release 模式变体再把 NVS 加密打开，并把 flash encryption 切到 release 模式：
+
+```bash
+idf.py -B build_16mb_sd_flashenc_release \
+  -D SDKCONFIG=sdkconfig_16mb_sd_flashenc_release \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_flashenc;sdkconfig.defaults.16mb_mbedtls_sd_flashenc_release" \
+  build
+```
+
 ToothBridge 定制板的最高防护组合保留 ATECC608B 路径，在 `*_mbedtls_sd` 后先叠 `*_atecc_sd`，再叠 flashenc 和 efuse：
 
 ```bash
@@ -267,7 +276,7 @@ idf.py -B build_16mb_atecc_sd_flashenc_efuse \
 
 这个变体的 bootloader 超过 0x8000，分区表偏移是 0x9000，nvs 从 0x10000 开始，app 从 0x20000 开始（8 MB 和 16 MB 相同）。用 `idf.py -p <端口> flash` 烧录，不要套用其他变体的合并命令。第一次启动时 bootloader 生成 flash encryption 密钥并加密标记过的分区，期间不要断电。development 模式可以反复调试，release 模式不可逆，切换前先读完 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。
 
-这个变体显式设置 `CONFIG_NVS_ENCRYPTION=n`。IDF 在 flash encryption 开启时默认打开 NVS 加密，但分区表没有 `nvs_keys` 分区，`nvs_flash_init()` 会返回 `ESP_ERR_INVALID_ARG`，配对和设备名都写不进去。要加密 NVS，按 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)「NVS 与配对」加 `nvs_keys` 或用 HMAC NVS 方案。
+`*_flashenc` 变体显式设置 `CONFIG_NVS_ENCRYPTION=n`。IDF 在 flash encryption 开启时默认打开 NVS 加密，但分区表没有 `nvs_keys` 分区，`nvs_flash_init()` 会返回 `ESP_ERR_INVALID_ARG`，配对和设备名都写不进去。`*_flashenc_release` 变体改用 HMAC 方案（`CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y`，`CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID=3`），它要求 `BLOCK_KEY0` 先烧好存储主密钥，`BLOCK_KEY3` 留给 NVS。详见 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)「NVS 与配对」。
 
 分区表把 NVS 从 0x9000 移到 0x10000，旧配对身份不在新分区里，第一次启动后需要重新配对。换掉主密钥来源（NVS 与 eFuse 互换）会让设备改用另一把主密钥，NVS 密钥源下 NVS 分区移到 0x10000 也一样，旧 SD 卡需要格式化。从 eFuse 变体切到 flashenc + eFuse 时主密钥不变，卡可以继续用。`main.cpp` 会在 NVS 返回 `NO_FREE_PAGES` / `NEW_VERSION_FOUND` 时擦除并重试。这次擦除同样会丢 NVS 里的主密钥。
 

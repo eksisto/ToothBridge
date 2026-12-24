@@ -17,10 +17,12 @@
 | `sdkconfig.defaults.8mb_atecc_sd` | 8 MB | 硬件（ATECC608B）+ 身份包装 | GPIO 2 |
 | `sdkconfig.defaults.8mb_mbedtls_sd_efuse` | 8 MB | 软件 + eFuse HMAC 主密钥 | GPIO 2 |
 | `sdkconfig.defaults.8mb_mbedtls_sd_flashenc` | 8 MB | 软件 + 硬件 flash encryption | GPIO 2 |
+| `sdkconfig.defaults.8mb_mbedtls_sd_flashenc_release` | 8 MB | 软件 + flash encryption（release）+ eFuse HMAC + NVS 加密 | GPIO 2 |
 | `sdkconfig.defaults.16mb_mbedtls_sd` | 16 MB | 软件 | GPIO 2 |
 | `sdkconfig.defaults.16mb_atecc_sd` | 16 MB | 硬件（ATECC608B）+ 身份包装 | GPIO 2 |
 | `sdkconfig.defaults.16mb_mbedtls_sd_efuse` | 16 MB | 软件 + eFuse HMAC 主密钥 | GPIO 2 |
 | `sdkconfig.defaults.16mb_mbedtls_sd_flashenc` | 16 MB | 软件 + 硬件 flash encryption | GPIO 2 |
+| `sdkconfig.defaults.16mb_mbedtls_sd_flashenc_release` | 16 MB | 软件 + flash encryption（release）+ eFuse HMAC + NVS 加密 | GPIO 2 |
 | `sdkconfig.defaults.4mb_mbedtls_led48` | 4 MB | 软件 | GPIO 48 |
 | `sdkconfig.defaults.4mb_mbedtls_led48_msc` | 4 MB | 软件 | GPIO 48 |
 
@@ -31,6 +33,8 @@ SuperMini 开发板没有 ATECC608B 和 microSD 卡槽，它的变体只走软�
 `8mb_mbedtls_sd` 和 `16mb_mbedtls_sd` 叠加在 `sdkconfig.defaults` 上，给 ToothBridge 定制板用。它们同时启用 MSC、SD 后端，并填入 TF-123 参考接线的引脚与状态 LED 的 GPIO 2，区别只在 flash 容量和分区表（`partitions_8mb_storage.csv` / `partitions_16mb_storage.csv`）。换板时只改 SD 配置文件里的引脚。板级接线与评审见 [HARDWARE_SD.md](HARDWARE_SD.md)。
 
 `8mb_mbedtls_sd_efuse` / `16mb_mbedtls_sd_efuse` 叠加在对应 SD 变体上，把主密钥来源换成 eFuse HMAC。它需要先烧录 eFuse 密钥，步骤见 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。`8mb_mbedtls_sd_flashenc` / `16mb_mbedtls_sd_flashenc` 也叠加在对应 SD 变体上，改用 ESP32-S3 flash encryption 加密 `storage` 分区。内部卷跳过软件 XTS，SD 卡保留软件 XTS。它把 NVS 移到 0x10000，配对身份会丢，第一次启动后要重新配对。换掉主密钥来源（NVS 与 eFuse 互换）会让设备改用另一把主密钥，NVS 密钥源下 NVS 分区移到 0x10000 也一样，旧 SD 卡需要格式化。从 eFuse 变体切到 flashenc + eFuse 时主密钥不变，卡可以继续用。
+
+`8mb_mbedtls_sd_flashenc_release` / `16mb_mbedtls_sd_flashenc_release` 叠加在对应 `*_flashenc` 变体上，把 flash encryption 切到 release 模式，并启用 NVS 加密和 eFuse 主密钥。它要求 `BLOCK_KEY0` 先烧好存储主密钥，NVS 使用 `BLOCK_KEY3`，首次启动时生成并烧写该 block。步骤见 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。
 
 部署时把对应 flash 容量的 `*_mbedtls_sd_efuse` 接在 flashenc 文件后面，就是软件加密板的加固组合：硬件加密内部 flash + eFuse 主密钥。ToothBridge 定制板的最高防护组合还要保留 ATECC 路径，再把 `*_atecc_sd` 放在 `*_mbedtls_sd` 之后、flashenc 和 efuse 文件之前。CI 里这两个组合叫 `8MB_ATECC_SD_FLASHENC_EFUSE` 和 `16MB_ATECC_SD_FLASHENC_EFUSE`，叠加顺序是 `sdkconfig.defaults` + `*_mbedtls_sd` + `*_atecc_sd` + `*_mbedtls_sd_flashenc` + `*_mbedtls_sd_efuse`。`*_atecc_sd` 必须排在 `*_mbedtls_sd` 后面，否则软件加密会被重新打开。加固变体只给部署使用，不作为 Release 资产发布。
 
@@ -71,7 +75,7 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 | `TOOTHPASTE_MSC_SPIKE` | 暴露只读 USB MSC 卷。同时 `select MBEDTLS_HKDF_C`，因为 `storage` 组件用 HKDF-SHA256 派生卷密钥的包装密钥 |
 | `TOOTHPASTE_ATECC_DIAG` | 只在 ATECC 构建可见，默认 n。启动时只读打印配置区、序列号、计数器初值和两次 `atcab_random()` 结果，用于来料与配置区诊断 |
 | `TOOTHPASTE_ATECC_IDENTITY_WRAP` | 只在 ATECC 构建可见，Kconfig 默认 n；`sdkconfig.defaults.8mb_atecc_sd` 和 `sdkconfig.defaults.16mb_atecc_sd` 置 y。把 suite 2 的 ML-DSA-65 身份私钥用 ATECC 数据槽里的 KEK 包装后存 NVS。芯片需按 [ATECC_TEST.md](ATECC_TEST.md) 配置并锁定配置区、数据区和 KEK 槽；配置区未锁时固件在 RNG 自检处拒绝启动 |
-| `TOOTHPASTE_ATECC_KEK_SLOT` | 身份包装使用的数据槽，范围 8–15，默认 15。槽位须由配置模板配成可读数据槽，KEK 在数据区锁定前写入并单独锁槽；不匹配或未写入时固件保持 v1 明文并打 `WARN` |
+| `TOOTHPASTE_ATECC_KEK_SLOT` | 身份包装使用的数据槽，范围 8–15，默认 15。槽位须由配置模板配成可读数据槽，KEK 在数据区锁定前写入并单独锁槽。槽位不匹配、未写入或未锁定时固件拒绝该 KEK。已有 v1 明文身份保留原身份并打 `WARN`，新身份生成和 `ver=2` 加载失败 |
 | `TOOTHBRIDGE_SD_ENABLE` | 启用 microSD 后端。只在 `TOOTHPASTE_MSC_SPIKE=y` 时出现。引脚、总线宽度、频率和卡检测见其下子选项 |
 | `TOOTHBRIDGE_SD_FORMAT_ON_BOOT` | 台架专用，每次启动格式化 SD 卡，会清卡。发布构建保持 n |
 | `TOOTHBRIDGE_SD_STAGING_MB` | 卷尾暂存区大小，默认 256 MiB。文件传输先写这里再拷进卷，单文件上限由它决定。0 关闭暂存区，回到 PSRAM 整文件路径。它是卡上布局的一部分，改值后旧卡要重新格式化 |
@@ -85,7 +89,7 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 
 `TOOTHPASTE_ATECC_IDENTITY_WRAP=y` 时，`ble` 组件编译 `identity_wrap` 与 `atecc_kek`，把 suite 2 的 ML-DSA-65 私钥用 AES-256-GCM 包装后写入 NVS：包装密钥由 ATECC608B 数据槽中的每芯片 KEK 经 HKDF-SHA256 派生，salt 与 AAD 绑定芯片序列号。软件构建和非包装 ATECC 构建不链接这些源文件。`8mb_atecc_sd` 与 `16mb_atecc_sd` 发布变体默认启用；`8mb_mbedtls_sd`、`16mb_mbedtls_sd`、4 MB 和加固变体不启用。启用前按 [ATECC_TEST.md](ATECC_TEST.md) 的配置边界写入模板、锁定配置区、写入 KEK、锁定数据区和 KEK 槽；`tools/atecc_provision` 提供完成这套流程的烧录固件，用法见该目录的 `README.md`。
 
-KEK 在配置区锁定后用 `atcab_random()` 生成并写入 `TOOTHPASTE_ATECC_KEK_SLOT`，然后锁定数据区并单独锁定 KEK 槽（`atcab_lock_data_slot`）。数据区锁定不会锁住未锁的槽，必须单独锁 KEK 槽才能阻止后续 Write 覆盖。固件运行期只读取已写入的 KEK，要求配置区和数据区都已锁定：配置区未锁时固件在启动的 RNG 自检处停止，不进入身份加载；配置区已锁但数据区未锁时 `atcab_read_zone()` 返回 `-12`，`atecc_kek` 会记录错误，`pqc_identity` 打 `WARN` 并保留 v1 明文，不阻塞启动；KEK 槽未单独锁定时 `atecc_kek` 会打警告。数据区锁定后 `GenKey` 只返回已有私钥对应的公钥，不生成新私钥；当前固件的新配对走 suite 2，不调用 `GenKey`。
+KEK 在配置区锁定后用 `atcab_random()` 生成并写入 `TOOTHPASTE_ATECC_KEK_SLOT`，然后锁定数据区并单独锁定 KEK 槽（`atcab_lock_data_slot`）。数据区锁定不会锁住未锁的槽，必须单独锁 KEK 槽才能阻止后续 Write 覆盖。固件运行期只读取已写入的 KEK，要求配置区和数据区都已锁定：配置区未锁时固件在启动的 RNG 自检处停止，不进入身份加载；配置区已锁但数据区未锁时 `atcab_read_zone()` 返回 `-12`，`atecc_kek` 记录错误并拒绝该 KEK。KEK 槽未单独锁定或配置不匹配时，`atecc_kek` 也拒绝该 KEK。已有 `ver=1` 身份时 `pqc_identity` 打 `WARN` 并保留明文，不阻塞启动。没有可用身份或加载 `ver=2` 时，身份初始化失败，不写明文回退。数据区锁定后 `GenKey` 只返回已有私钥对应的公钥，不生成新私钥；当前固件的新配对走 suite 2，不调用 `GenKey`。
 
 NVS `pqcident` 格式：
 
@@ -98,12 +102,12 @@ NVS `pqcident` 格式：
 
 - `ver=2` 且有 `skw`：读 KEK 解包并校验公钥。解包失败、公钥不匹配或 KEK 不可用时不生成新身份、不覆盖 NVS，`pqcIdentityReady()` 为 false，运行期 `deviceCaps()` 去掉 `PQC_IDENTITY`，suite 2 被拒，旧 v1 重连不受影响。
 - `ver=1` 且有 `sk`：有可用 KEK 时先写 `skw`、改 `ver=2`、再删 `sk`；任何一步失败保留 v1 下次启动重试。没有可用 KEK 时保留 v1 明文并打 `WARN`，不阻断启动。
-- 两者都没有：生成新身份。有 KEK 先包装再写；没有可用 KEK 时只写 v1 明文并打 `WARN`。
+- 两者都没有：生成新身份。有可用 KEK 时先包装并写入 `ver=2`。没有可用 KEK 时 `pqcIdentityInit()` 返回 false，不写 `pk`、`sk`、`skw` 或 `ver`，suite 2 不可用。
 - 软件变体读到 `ver=2` 时不生成新身份，也不写 `pk`、`sk`、`ver`，日志说明需要 ATECC 固件，suite 2 不可用。
 
 恢复流程是显式操作，固件不会自动执行：擦除 NVS 的 `pqcident` 命名空间和配对表（`slotmgr`），重启后重新生成身份并重新配对。升级到包装版本后降级到不认识 `ver=2` 的旧固件会重建身份，所有发射端需要重新配对。
 
-2026-12-20 在 16 MB 加密板 + ATECC608B 上实测：配置区、数据区和 KEK 槽都锁定后，`ver=1` 身份首启迁移到 `ver=2`，重启后日志为 `Loaded wrapped ML-DSA-65 identity (ver=2) from NVS`，身份标签不变。数据区未锁时，包装固件记录 `ATECC data zone is unlocked` 错误和 `keeping ML-DSA-65 identity plaintext (ver=1)` 警告后正常启动，不写 `ver=2`。软件变体读到 `ver=2` 时不修改 NVS，suite 2 不可用，刷回包装固件后仍加载同一身份。
+2026-12-20 在 16 MB 加密板 + ATECC608B 上实测：配置区、数据区和 KEK 槽都锁定后，`ver=1` 身份首启迁移到 `ver=2`，重启后日志为 `Loaded wrapped ML-DSA-65 identity (ver=2) from NVS`，身份标签不变。已有 v1 身份且数据区未锁时，包装固件记录 `ATECC data zone is unlocked` 错误和 `keeping ML-DSA-65 identity plaintext (ver=1)` 警告后正常启动，不写 `ver=2`。软件变体读到 `ver=2` 时不修改 NVS，suite 2 不可用，刷回包装固件后仍加载同一身份。
 
 2026-12-21 在 16 MB ATECC608B + flash encryption + eFuse-HMAC 组合（`16MB_ATECC_SD_FLASHENC_EFUSE`）上验证：启动日志出现 `ATECC608B hardware RNG self-test pass`，加载 `ver=2` 包装身份，eFuse 主密钥派生成功并挂载内部卷；探针连续两次 suite 2 重连都通过 VERIFY/PONG，两次 CHALLENGE 盐不同。
 
@@ -183,7 +187,7 @@ tools/test_storage.sh                      # 主机侧交叉验证
 - **`f_mkfs()` 不需要挂载，`f_setlabel()` 需要。** `f_setlabel()` 内部调 `mount_volume()`，第一句是 `if (!FatFs[vol]) return FR_NOT_ENABLED;`，而这个工作区只有 `f_mount()` 会建。格式化钩子里两者相邻，很容易想当然 —— 症状是卷建好了但卷标永远为空，日志里 `f_setlabel failed: 12`。
 - **FAT 卷序列号不能当“卷是否重建”的判据。** FatFS 拿 `get_fattime()` 当卷序列号，板子没有 RTC，每次建卷都得到同一个 UUID。判断是否重建看日志里的 `rebuilding` / `formatted`。
 - **验密文要看 flash 分区，不要看主机可见的块设备。** MSC 读路径逐扇区解密，`/dev/sdX` 拿到的就是明文 FAT，拿它做熵判据必然失败。
-- **flashenc 变体要显式关闭 NVS 加密。** IDF 在 flash encryption 开启时默认打开 `CONFIG_NVS_ENCRYPTION`，分区表没有 `nvs_keys` 时 `nvs_flash_init()` 返回 `ESP_ERR_INVALID_ARG`，配对和设备名全部失败。变体设 `CONFIG_NVS_ENCRYPTION=n`。分区表移动 NVS 后旧配对身份也会丢，需要重新配对。
+- **flashenc 变体要选对 NVS 加密方案。** IDF 在 flash encryption 开启时默认打开 `CONFIG_NVS_ENCRYPTION`，分区表没有 `nvs_keys` 时 `nvs_flash_init()` 返回 `ESP_ERR_INVALID_ARG`，配对和设备名全部失败。`*_flashenc` 变体设 `CONFIG_NVS_ENCRYPTION=n`。`*_flashenc_release` 变体改用 HMAC 方案：设置 `CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y` 和 `CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID=3`。分区表移动 NVS 后旧配对身份也会丢，需要重新配对。
 - **格式化很慢。** 4976 扇区建卷实测 23.4 s，写 307 KB 测试文件 7.1 s（≈ 43 KB/s）。阶段 2 的写文件路径在写盘期间断开 USB，阶段 3 的格式化不这样做：MSC 只是回 NOT READY，HID 一直可用。
 
 **组件只注册一次。** `components/storage/CMakeLists.txt` 调用一次 `idf_component_register()`，用条件化的 `SRCS` 决定是否编译源码。不要改成先注册再 `return()` 的写法：在同一个 `CMakeLists.txt` 里第二次调用会覆盖第一次记录的 `REQUIRES`，mbedtls 和 esp_partition 的头文件路径会静默消失。依赖走 `REQUIRES`（不是 `PRIV_REQUIRES`），因为 `MbedTlsCrypto.h` 和 `PartitionFlashRegion.h` 的 include 必须传给使用方。
@@ -195,7 +199,7 @@ tools/test_storage.sh                      # 主机侧交叉验证
 - 软件构建编译 `toothRng_soft.cpp`，调用 `esp_fill_random()`。它不链接 `esp-cryptoauthlib` 或 ATECC 后端。
 - ATECC 构建编译 `toothRng_atecc.cpp`，每次取数都调用 `atcab_random()`。它不缓存、不扩展，也不回落到 ESP32 RNG。密钥、盐、nonce、IV 和存储卷参数的随机数都走这个接口。
 
-ATECC 构建在 `SecureSession::init()` 中依次调用 `atcab_init()`、`atcab_info()`、只读诊断（启用 `TOOTHPASTE_ATECC_DIAG` 时）和 `toothRngInit()`。诊断在 RNG 门禁之前执行，因此配置区未锁的芯片也能在 UART 上留下配置区、锁定状态和两次随机数输出。`toothRngInit()` 检查配置区已锁，并连续调用两次 `atcab_random()`。两次调用都必须成功、非全零、不是 `FF FF 00 00` 重复测试序列，且两次结果不同。自检通过时打印 `RNG: ATECC608B hardware RNG self-test pass`。自检失败时 `SecureSession::init()` 返回错误，`app_main()` 关闭 SAR ADC 熵源、红灯常亮并返回。此时没有初始化 HID，也不广播 BLE。配置区未锁的芯片必须先按 [ATECC_TEST.md](ATECC_TEST.md) 用 `tools/atecc_provision` 配置并锁定。配置区已锁但数据区未锁或 KEK 槽为空时，RNG 可用，固件启动，身份包装按现有规则降到 v1 明文并打 `WARN`。
+ATECC 构建在 `SecureSession::init()` 中依次调用 `atcab_init()`、`atcab_info()`、只读诊断（启用 `TOOTHPASTE_ATECC_DIAG` 时）和 `toothRngInit()`。诊断在 RNG 门禁之前执行，因此配置区未锁的芯片也能在 UART 上留下配置区、锁定状态和两次随机数输出。`toothRngInit()` 检查配置区已锁，并连续调用两次 `atcab_random()`。两次调用都必须成功、非全零、不是 `FF FF 00 00` 重复测试序列，且两次结果不同。自检通过时打印 `RNG: ATECC608B hardware RNG self-test pass`。自检失败时 `SecureSession::init()` 返回错误，`app_main()` 关闭 SAR ADC 熵源、红灯常亮并返回。此时没有初始化 HID，也不广播 BLE。配置区未锁的芯片必须先按 [ATECC_TEST.md](ATECC_TEST.md) 用 `tools/atecc_provision` 配置并锁定。配置区已锁但数据区未锁或 KEK 槽不可用时，RNG 可用，固件继续启动。已有 v1 明文身份保留原身份并打 `WARN`，新身份生成和 `ver=2` 加载失败。
 
 运行期 `toothRngFill()` 按 32 字节分块调用 `atcab_random()`。每块都检查非全零和固定测试序列。任意一块失败或 I2C 调用失败时，整个输出缓冲区清零，调用方立即失败。所有第一方 `atcab_*` 调用持有 `toothRng` 的同一把递归互斥锁（C++ 用 `AteccGuard`）。`computeSharedSecret()` 和 `loadIfEnrolled()` 从 ECDH 命令到 `deriveAESKeyFromSecret()` 的 HKDF 命令整段持锁，避免 TempKey 或 AltKeyBuf 被其他任务覆盖。后续新增 `atcab_*` 调用必须使用这把锁，或走封装接口。
 

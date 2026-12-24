@@ -1,0 +1,43 @@
+# Build variant: 16 MB flash, microSD backend, storage partition encrypted by
+# ESP32-S3 flash encryption in release mode, NVS encryption, eFuse-HMAC master key.
+#
+# Stack this on top of the flashenc variant:
+#   idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_flashenc;sdkconfig.defaults.16mb_mbedtls_sd_flashenc_release" build
+#
+# Release mode is irreversible and burns flash-encryption eFuse bits on first
+# boot. Provisioning requirements:
+#   - eFuse block 0 (CONFIG_TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC_KEY_ID) must hold a
+#     32-byte HMAC_UP key before first boot. See docs/STORAGE_PROVISIONING.md.
+#   - eFuse block 3 (CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID) must be empty or hold an
+#     HMAC_UP key. The NVS security provider generates and burns the key on first
+#     boot when the block is empty. Do not reuse a block with another purpose.
+#   - AES-256 flash encryption uses two free key blocks (BLOCK_KEY1 and BLOCK_KEY2
+#     when BLOCK_KEY0 holds the storage master key). NVS uses BLOCK_KEY3 so it
+#     does not collide with flash encryption.
+#
+# Do not flash this over a device whose storage partition already holds a
+# software-encrypted volume under a different key: the partition is marked
+# encrypted from the first boot with this image, so its raw bytes are treated as
+# flash-encryption ciphertext. Format the internal volume first or use a blank
+# part.
+
+CONFIG_SECURE_FLASH_ENC_ENABLED=y
+# CONFIG_SECURE_FLASH_ENCRYPTION_MODE_DEVELOPMENT is not set
+CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y
+CONFIG_SECURE_FLASH_ENCRYPTION_AES256=y
+
+# The partition table has no nvs_keys partition. IDF defaults NVS encryption to
+# the flash-encryption scheme when flash encryption is enabled, which requires
+# that partition and makes nvs_flash_init() fail. Use the HMAC scheme instead.
+CONFIG_NVS_ENCRYPTION=y
+CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y
+CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID=3
+CONFIG_TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC=y
+CONFIG_TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC_KEY_ID=0
+
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16mb_storage_flashenc.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions_16mb_storage_flashenc.csv"
+# A flash-encryption bootloader is about 0x8160 bytes. The default 0x8000 gap
+# cannot hold it, so the partition table starts at 0x9000 and the matching CSV
+# moves nvs and the app up.
+CONFIG_PARTITION_TABLE_OFFSET=0x9000

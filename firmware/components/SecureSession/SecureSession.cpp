@@ -18,6 +18,12 @@
 // LOG_UNSAFE_CRYPTO_SECRETS likewise, from CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS.
 static const char* TAG = "SESSION";
 
+static void secureZeroBuf(void* p, size_t n)
+{
+    volatile uint8_t* v = static_cast<volatile uint8_t*>(p);
+    while (n--) *v++ = 0;
+}
+
 psa_key_id_t private_key_id = 0;  // Stores the ECDH private key ID
 Preferences preferences; // Preferences for storing data
 
@@ -433,7 +439,7 @@ int SecureSession::commitPeerKey(const char* label)
     if (slot == SlotManager::INVALID_SLOT) {
         ESP_LOGE(TAG, "No slot available for the new registration");
 #ifdef USE_SOFTWARE_CRYPTO
-        memset(privKeyBytes, 0, sizeof(privKeyBytes));
+        secureZeroBuf(privKeyBytes, sizeof(privKeyBytes));
 #endif
         return -1;
     }
@@ -451,7 +457,7 @@ int SecureSession::commitPeerKey(const char* label)
     const bool keyStored =
         preferences.putBytes(name, privKeyBytes, privKeyLen) == privKeyLen;
     preferences.end();
-    memset(privKeyBytes, 0, sizeof(privKeyBytes));
+    secureZeroBuf(privKeyBytes, sizeof(privKeyBytes));
     if (!keyStored) {
         ESP_LOGE(TAG, "Failed to persist the private key for slot %u", (unsigned)slot);
         slotManager_.release();
@@ -523,7 +529,7 @@ bool SecureSession::commitDeferredPairing()
 
 void SecureSession::clearSessionKey()
 {
-    memset(aesKey, 0, sizeof(aesKey));
+    secureZeroBuf(aesKey, sizeof(aesKey));
     aesKeyReady = false;
     sessionVerified_ = false;
 }
@@ -548,9 +554,9 @@ void SecureSession::abortDeferredPairing()
         private_key_id = 0;
     }
 #endif
-    memset(sharedSecret, 0, sizeof(sharedSecret));
+    secureZeroBuf(sharedSecret, sizeof(sharedSecret));
     sharedReady = false;
-    memset(aesKey, 0, sizeof(aesKey));
+    secureZeroBuf(aesKey, sizeof(aesKey));
     aesKeyReady = false;
     ESP_LOGW(TAG, "Deferred pairing aborted; key material discarded");
 }
@@ -761,6 +767,12 @@ int SecureSession::decryptWithKey(
 int SecureSession::decrypt(toothpaste_DataPacket* packet, uint8_t* decrypted_out,
                            size_t out_capacity, const char* base64pubKey)
 {
+    if (packet == nullptr || packet->iv.size != IV_SIZE || packet->tag.size != TAG_SIZE) {
+        ESP_LOGE(TAG, "Invalid GCM IV/tag size: iv=%u tag=%u",
+                 packet ? (unsigned)packet->iv.size : 0u,
+                 packet ? (unsigned)packet->tag.size : 0u);
+        return -1;
+    }
     // Decrypt the packet data. The plaintext length is encryptedData.size, not
     // dataLen: dataLen is a sender-controlled field with no bound of its own.
     int ret = decrypt(
@@ -781,6 +793,12 @@ int SecureSession::decryptWithKey(const uint8_t key[ENC_KEYSIZE],
                                   uint8_t* decrypted_out,
                                   size_t out_capacity)
 {
+    if (packet == nullptr || packet->iv.size != IV_SIZE || packet->tag.size != TAG_SIZE) {
+        ESP_LOGE(TAG, "Invalid GCM IV/tag size: iv=%u tag=%u",
+                 packet ? (unsigned)packet->iv.size : 0u,
+                 packet ? (unsigned)packet->tag.size : 0u);
+        return -1;
+    }
     return decryptWithKey(key,
                           packet->iv.bytes,
                           packet->encryptedData.size,
@@ -793,7 +811,7 @@ int SecureSession::decryptWithKey(const uint8_t key[ENC_KEYSIZE],
 int SecureSession::setSessionKey(const uint8_t key[ENC_KEYSIZE])
 {
     if (key == nullptr) return -1;
-    memset(aesKey, 0, sizeof(aesKey));
+    secureZeroBuf(aesKey, sizeof(aesKey));
     memcpy(aesKey, key, sizeof(aesKey));
     aesKeyReady = true;
     sessionVerified_ = false;  // the peer has not proved the key yet
@@ -892,7 +910,7 @@ bool SecureSession::loadIfEnrolled(const uint8_t* peerPublicKey, size_t peerPubL
     psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_DERIVE);
     psa_set_key_algorithm(&attributes, PSA_ALG_ECDH);
     psa_status_t psa_ret = psa_import_key(&attributes, privKeyBytes, ENC_KEYSIZE, &private_key_id);
-    memset(privKeyBytes, 0, sizeof(privKeyBytes));
+    secureZeroBuf(privKeyBytes, sizeof(privKeyBytes));
     if (psa_ret != PSA_SUCCESS) {
         ESP_LOGE(TAG, "Failed to import private key: %ld", (long)psa_ret);
         return false;

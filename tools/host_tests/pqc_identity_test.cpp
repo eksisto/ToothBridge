@@ -246,11 +246,11 @@ static int runScenario(const std::string& scenario)
         check(std::strlen(pqcIdentityLabel()) == kPairingLabelHexLen, "label set");
     } else if (scenario == "fresh_no_kek") {
         g_kekStatus = AteccKekStatus::kNoSlot;
-        check(pqcIdentityInit(), "new identity initializes without KEK");
-        check(pqcIdentityReady(), "identity ready");
-        check(getVersion() == 1, "unbound identity stays ver=1");
-        check(getBytes("sk") == makeSk(), "plaintext sk stored");
-        check(getBytes("pk") == makePk(), "pk stored");
+        check(!pqcIdentityInit(), "new identity fails closed without KEK");
+        check(!pqcIdentityReady(), "identity not ready without KEK");
+        check(getVersion() == 0, "no version written on fail-closed");
+        check(!hasKey("sk"), "plaintext sk must not be stored");
+        check(!hasKey("pk"), "pk must not be stored");
         check(!hasKey("skw"), "no wrapped key written");
     } else if (scenario == "migrate_v1") {
         preloadV1();

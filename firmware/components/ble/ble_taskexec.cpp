@@ -2,6 +2,7 @@
 #include "ble_v2.h"
 #include "ble_v3.h"
 #include "packet_gate.h"
+#include "secure_zero.h"
 #include "StateManager.h"
 #include "mscSpike.h"
 #include "handshake_reassembly.h"
@@ -801,7 +802,9 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
 
   // Max encryptedData is 460 B at MTU 517; keep a little headroom.
   uint8_t decrypted_bytes[480];
+  toothpaste::ScopedZero wipeDecryptedBytes{decrypted_bytes, sizeof(decrypted_bytes)};
   toothpaste_EncryptedData decrypted = toothpaste_EncryptedData_init_default;
+  toothpaste::ScopedZero wipeDecryptedStruct{&decrypted, sizeof(decrypted)};
 
   int ret = session->decrypt(packet, decrypted_bytes, sizeof(decrypted_bytes),
                              clientPubKey);
@@ -1139,9 +1142,9 @@ void packetTask(void* params)
       pb_istream_t istream = pb_istream_from_buffer(pkt.data, pkt.len);
       if (!pb_decode(&istream, toothpaste_DataPacket_fields, &toothPacket)) {
         BLE_LOGE(TAG, "Outer decode failed: %s", PB_GET_ERROR(&istream));
+        stateManager->setState(DROP);
       }
-
-      if (toothPacket.packetID == toothpaste_DataPacket_PacketID_DATA_PACKET) {
+      else if (toothPacket.packetID == toothpaste_DataPacket_PacketID_DATA_PACKET) {
         BLE_LOGD(TAG, "DATA  raw=%uB  payload=%luB  slow=%d  suite=%lu  pkt=%ld/%ld",
           pkt.len, (unsigned long)toothPacket.dataLen, toothPacket.slowMode,
           (unsigned long)toothPacket.cryptoSuite,
@@ -1191,6 +1194,7 @@ void packetTask(void* params)
           reportUnsupportedSuite(toothPacket.cryptoSuite);
         }
         else if (toothPacket.cryptoSuite == 2) {
+          session->clearSessionKey();
           toothpaste::v2Reset();
           toothpaste::v3Reset();
           handshakeTransportReset();
@@ -1199,6 +1203,7 @@ void packetTask(void* params)
           beginSuite2Auth(&toothPacket, session);
         }
         else {
+          session->clearSessionKey();
           toothpaste::v3Reset();
           toothpaste::v2Reset();
           bool pairing = (stateManager->getState() == PAIRING);

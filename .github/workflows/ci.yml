@@ -325,12 +325,18 @@ jobs:
           # flash and an eFuse-bound master key for both media.
           - config: 8MB_MBEDTLS_SD_FLASHENC_EFUSE
             defaults: sdkconfig.defaults;sdkconfig.defaults.8mb_mbedtls_sd;sdkconfig.defaults.8mb_mbedtls_sd_flashenc;sdkconfig.defaults.8mb_mbedtls_sd_efuse
+          # Release-mode flash encryption with HMAC-encrypted NVS. Not a release
+          # asset: one-way once booted, and it requires eFuse keys.
+          - config: 8MB_MBEDTLS_SD_FLASHENC_RELEASE
+            defaults: sdkconfig.defaults;sdkconfig.defaults.8mb_mbedtls_sd;sdkconfig.defaults.8mb_mbedtls_sd_flashenc;sdkconfig.defaults.8mb_mbedtls_sd_flashenc_release
           - config: 16MB_MBEDTLS_SD_EFUSE
             defaults: sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_efuse
           - config: 16MB_MBEDTLS_SD_FLASHENC
             defaults: sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_flashenc
           - config: 16MB_MBEDTLS_SD_FLASHENC_EFUSE
             defaults: sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_flashenc;sdkconfig.defaults.16mb_mbedtls_sd_efuse
+          - config: 16MB_MBEDTLS_SD_FLASHENC_RELEASE
+            defaults: sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_flashenc;sdkconfig.defaults.16mb_mbedtls_sd_flashenc_release
           # ToothBridge custom board highest-security combination: ATECC608B
           # identity wrap and chip RNG, hardware-encrypted internal flash, and
           # an eFuse-bound master key for both media. Not a release asset.

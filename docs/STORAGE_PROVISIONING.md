@@ -121,12 +121,21 @@ NVS 里的旧主密钥不会被删除。切回 NVS 变体时，旧固件能重�
 
 flashenc 分区表把 `nvs` 从 `0x9000` 移到 `0x10000`，并把 app 移到 `0x20000`。旧 NVS 不在新分区位置，配对身份会丢失，设备需要重新配对。
 
-IDF 在 `CONFIG_SECURE_FLASH_ENC_ENABLED=y` 时默认打开 `CONFIG_NVS_ENCRYPTION`。本变体的分区表没有 `nvs_keys` 分区，`nvs_flash_init()` 会返回 `ESP_ERR_INVALID_ARG`，配对和设备名都写不进去。变体显式设置 `CONFIG_NVS_ENCRYPTION=n`，保持 NVS 明文。
+IDF 在 `CONFIG_SECURE_FLASH_ENC_ENABLED=y` 时默认打开 `CONFIG_NVS_ENCRYPTION`。`*_flashenc` 变体的分区表没有 `nvs_keys` 分区，`nvs_flash_init()` 会返回 `ESP_ERR_INVALID_ARG`，配对和设备名都写不进去。这个变体显式设置 `CONFIG_NVS_ENCRYPTION=n`，保持 NVS 明文。
 
 如果确实要加密 NVS，二选一：
 
 1. 在分区表加 `nvs_keys` 分区，让 flash-encryption 方案存放 NVS 密钥。这会占用额外的 flash。
 2. 保留 `CONFIG_NVS_ENCRYPTION=y`，启用 `CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y`，并给 `CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID` 选一个与存储主密钥不同的 eFuse block。
+
+`*_flashenc_release` 变体使用第 2 种方案。它在 `*_flashenc` 上叠加，把 flash encryption 切到 release 模式，并设置 `CONFIG_NVS_ENCRYPTION=y`、`CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y`、`CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID=3`、`CONFIG_TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC=y`、`CONFIG_TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC_KEY_ID=0`。分区表没有 `nvs_keys`，默认的 flash encryption 方案会让 `nvs_flash_init()` 失败，所以必须使用 HMAC 方案。
+
+这个变体第一次启动前要满足两个条件：
+
+- `BLOCK_KEY0` 已烧入存储主密钥，用途为 `HMAC_UP`，步骤见上文「烧录密钥」。
+- `BLOCK_KEY3` 为空，或已烧入用途为 `HMAC_UP` 的密钥。block 为空时，NVS security provider 在第一次启动时生成并烧写密钥。这个 block 不能已有其他用途。
+
+NVS 加密和存储主密钥不能共用同一个 eFuse block。AES-256 flash encryption 占用两个空闲 key block。`BLOCK_KEY0` 已烧入存储主密钥时，这两个 block 是 `BLOCK_KEY1` 和 `BLOCK_KEY2`，所以 NVS 默认使用 `BLOCK_KEY3`。
 
 `main.cpp` 在 `nvs_flash_init()` 返回 `NO_FREE_PAGES` 或 `NEW_VERSION_FOUND` 时擦除并重试。分区表移动后 NVS 区可能残留旧 app 数据，这个恢复路径让设备能重新建立配对身份。擦除 NVS 会丢失旧配对。`TOOTHBRIDGE_KEYSTORE_NVS` 下 NVS 还存着存储主密钥，擦除后旧 SD 卡需要格式化。叠了 eFuse 主密钥的变体不受影响，只丢配对。
 
@@ -149,6 +158,15 @@ idf.py -B build_16mb_sd_flashenc_efuse \
   build
 ```
 
+release 模式变体把 flash encryption、NVS 加密和 eFuse 主密钥叠在一起：
+
+```bash
+idf.py -B build_16mb_sd_flashenc_release \
+  -D SDKCONFIG=sdkconfig_16mb_sd_flashenc_release \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb_mbedtls_sd;sdkconfig.defaults.16mb_mbedtls_sd_flashenc;sdkconfig.defaults.16mb_mbedtls_sd_flashenc_release" \
+  build
+```
+
 ToothBridge 定制板的最高防护组合保留 ATECC608B 路径，把 `*_atecc_sd` 插在 `*_mbedtls_sd` 之后、flashenc 和 efuse 之前：
 
 ```bash
@@ -160,7 +178,7 @@ idf.py -B build_16mb_atecc_sd_flashenc_efuse \
 
 8 MB 板把 `16mb` 换成 `8mb`。`*_atecc_sd` 必须排在 `*_mbedtls_sd` 后面，否则软件加密会重新打开。
 
-变体默认使用 development 模式，分区表在 `partitions_16mb_storage_flashenc.csv`（8 MB 板是 `partitions_8mb_storage_flashenc.csv`），`storage` 行带 `encrypted`。bootloader 约 0x8160 字节，放不进默认的 0x8000，所以分区表偏移改成 0x9000，nvs 和 app 一起后移。烧录命令由 `idf.py` 自动生成，不要手动套用其他变体的 0x8000 布局。8 MB 板把命令里的 `16mb` 换成 `8mb`。
+`*_flashenc` 变体默认使用 development 模式，`*_flashenc_release` 使用 release 模式。分区表在 `partitions_16mb_storage_flashenc.csv`（8 MB 板是 `partitions_8mb_storage_flashenc.csv`），`storage` 行带 `encrypted`。bootloader 约 0x8160 字节，放不进默认的 0x8000，所以分区表偏移改成 0x9000，nvs 和 app 一起后移。烧录命令由 `idf.py` 自动生成，不要手动套用其他变体的 0x8000 布局。8 MB 板把命令里的 `16mb` 换成 `8mb`。
 
 ### 首次烧录
 
@@ -193,14 +211,19 @@ python -m esptool --chip esp32s3 --port <端口> -b 460800 \
 
 ### 生产 release 模式
 
-确认 development 模式在目标板上完整跑通后，把对应 flash 容量的 `sdkconfig.defaults.*_mbedtls_sd_flashenc`（`16mb` 或 `8mb`）改成：
+确认 development 模式在目标板上完整跑通后，使用 `sdkconfig.defaults.*_mbedtls_sd_flashenc_release` 构建 release 变体（`16mb` 或 `8mb`）。它在 `*_flashenc` 的基础上设置：
 
 ```text
 CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y
 # CONFIG_SECURE_FLASH_ENCRYPTION_MODE_DEVELOPMENT is not set
+CONFIG_NVS_ENCRYPTION=y
+CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y
+CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID=3
+CONFIG_TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC=y
+CONFIG_TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC_KEY_ID=0
 ```
 
-release 模式会烧写 `DIS_DOWNLOAD_MANUAL_ENCRYPT` 等 eFuse。之后：
+第一次启动前先烧好 `BLOCK_KEY0` 的存储主密钥。`BLOCK_KEY3` 留给 NVS，首次启动时由固件生成并烧写。release 模式会烧写 `DIS_DOWNLOAD_MANUAL_ENCRYPT` 等 eFuse。之后：
 
 - 不能再向 ROM 下载模式发送明文镜像。
 - 更新已加密设备用预加密镜像，或通过设备上的 OTA 写入明文镜像。
@@ -254,7 +277,8 @@ flashenc 分区表把 NVS 从 0x9000 移到 0x10000，旧配对身份不在新�
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | 串口反复打印 `invalid header` 或 `flash read err` | flash encryption 已开启，却刷入了明文镜像 | development 模式用 `idf.py encrypted-flash` 或 `write_flash --encrypt` 重刷。release 模式用预加密镜像，或通过 OTA |
-| `NVS unavailable (ESP_ERR_INVALID_ARG)` / `nvs_open failed: NOT_INITIALIZED` | flash encryption 打开了 NVS 加密，但分区表没有 `nvs_keys`，或 NVS 分区被旧数据占用 | flashenc 变体保持 `CONFIG_NVS_ENCRYPTION=n`，或加 `nvs_keys` / HMAC NVS 方案。必要时擦除 `nvs` 分区后重新配对 |
+| `NVS unavailable (ESP_ERR_INVALID_ARG)` / `nvs_open failed: NOT_INITIALIZED` | NVS 加密方案和分区表不匹配：`*_flashenc` 打开了 NVS 加密，或 `*_flashenc_release` 没有使用 HMAC 方案，而分区表没有 `nvs_keys`，或 NVS 分区被旧数据占用 | `*_flashenc` 保持 `CONFIG_NVS_ENCRYPTION=n`。需要 NVS 加密时用 `*_flashenc_release` 的 HMAC 方案，或加 `nvs_keys`。必要时擦除 `nvs` 分区后重新配对 |
+| `Failed to write the HMAC key to eFuse` | `CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID` 指向的 block 已有其他用途 | 换一个空 block，并同步修改配置 |
 | 配对身份丢失 | flashenc 分区表移动了 NVS，或 NVS 被擦除 | 重新配对。`TOOTHBRIDGE_KEYSTORE_NVS` 下主密钥也在 NVS，旧 SD 卷需要格式化。efuse 变体只丢配对，卷不受影响 |
 | `master key unavailable: efuse hmac key unavailable or not HMAC_UP` | eFuse block 没烧、用途不对，或固件 key id 与 block 不一致 | 烧正确的 block，或改固件 key id 后重刷。已有卷可能仍打不开 |
 | SD 卡显示“属于其他设备” | 主密钥变了 | 导出旧数据已不可能。确认后格式化卡 |
@@ -269,7 +293,8 @@ flashenc 分区表把 NVS 从 0x9000 移到 0x10000，旧配对身份不在新�
 - [ ] `hmac_master.key` 由 `openssl rand` 生成，烧录前确认不是全 0。
 - [ ] `espefuse.py summary` 显示目标 block 的用途是 `HMAC_UP`，读写保护已打开。
 - [ ] 如果使用 flashenc 变体，`SPI_BOOT_CRYPT_CNT` 已启用，`check_ciphertext_dump.py --flash-encrypted` PASS。
-- [ ] 如果使用 flashenc 变体，`CONFIG_NVS_ENCRYPTION=n`，串口没有 `NVS unavailable`。
+- [ ] 如果使用 `*_flashenc` 变体，`CONFIG_NVS_ENCRYPTION=n`，串口没有 `NVS unavailable`。
+- [ ] 如果使用 `*_flashenc_release` 变体，存储主密钥 block 0 已烧好，NVS HMAC 使用 block 3，串口没有 `NVS unavailable`。
 - [ ] 串口首次启动出现 `device master key derived from eFuse HMAC key block N`。
 - [ ] 内部卷能挂载，SD 卡格式化后能写入并读回，SHA-256 一致。
 - [ ] 直接读 flash 分区看不到文件名和文件内容。

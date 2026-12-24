@@ -10,9 +10,9 @@
 // Provisioning writes a random KEK into a readable data slot (slots 8-15)
 // while the data zone is still unlocked, then locks the data zone and the KEK
 // slot individually. This module only reads that provisioned KEK at runtime:
-// it requires both zones locked, a usable lockable slot configuration, and a
-// non-empty slot. An unlocked KEK slot is reported as a warning (the KEK is
-// still read). It never generates or overwrites a KEK.
+// it requires both zones locked, a usable lockable slot configuration, a
+// locked slot, and a non-empty slot. An unlocked or unusable KEK slot is
+// refused. It never generates or overwrites a KEK.
 namespace toothpaste {
 
 constexpr size_t kAteccSerialBytes = 9;

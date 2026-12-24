@@ -331,7 +331,7 @@ bool v2Poll(SecureSession* session, uint32_t nowMs)
 bool v2VerifyTranscript(const uint8_t* hash, size_t len)
 {
     return s_state == V2State::kActive && hash != nullptr && len == 32 &&
-           memcmp(hash, s_transcript, 32) == 0;
+           secureEqual(hash, s_transcript, 32);
 }
 
 }  // namespace toothpaste

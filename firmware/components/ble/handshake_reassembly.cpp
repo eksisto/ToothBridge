@@ -1,6 +1,7 @@
 #include "handshake_reassembly.h"
 
 #include <cstring>
+#include "secure_zero.h"
 
 namespace toothpaste {
 
@@ -9,7 +10,7 @@ void HandshakeReassembler::reset()
     // Handshake payloads are public keys and KEM ciphertexts today; batch 2
     // also carries temporary secret material through this buffer, so clear it
     // rather than just dropping the length.
-    memset(buffer_, 0, sizeof(buffer_));
+    secureZero(buffer_, sizeof(buffer_));
     size_ = 0;
     messageType_ = 0;
     fragCount_ = 0;

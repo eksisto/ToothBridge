@@ -289,9 +289,9 @@ static bool appendStage(const uint8_t* data, size_t len, char* err,
   return true;
 }
 
-// Copies the staged bytes into UPLOADS/<name> and verifies the digest over
-// exactly the bytes written to the file. Both digests are checked when the
-// client sent one with BEGIN and one with END.
+// Verifies the staged bytes against the BEGIN/END digests before mounting the
+// FAT volume, then copies them into UPLOADS/<name>. Both digests are checked
+// when the client sent one with BEGIN and one with END.
 static bool storeStaged(const char* name, uint32_t size, const uint8_t* begin_sha,
                         const uint8_t* end_sha, char* err, size_t errlen)
 {
@@ -307,6 +307,39 @@ static bool storeStaged(const char* name, uint32_t size, const uint8_t* begin_sh
   snprintf(tmp_path, sizeof(tmp_path), "%s/UPLOADS/TPART.TMP",
            mscdisk::drive());
 
+  // Verify SHA-256 over the encrypted staging area BEFORE writing any bytes
+  // to the visible FAT filesystem so power loss cannot leave an unverified file.
+  mbedtls_sha256_init(&s_sha);
+  sha_started = true;
+  mbedtls_sha256_starts(&s_sha, 0);
+
+  {
+    uint32_t hashed = 0;
+    uint32_t sector = 0;
+    while (hashed < size) {
+      uint32_t n = size - hashed;
+      if (n > s_stage_buf_size) n = (uint32_t)s_stage_buf_size;
+      const uint32_t sectors =
+          (n + storage::kSectorSize - 1) / storage::kSectorSize;
+      if (s_storage->stagingRead(storage::kStagingFirstDataSector + sector,
+                                 s_stage_buf, sectors) !=
+          storage::kStorageOk) {
+        setErr(err, errlen, "staging read failed");
+        goto done;
+      }
+      mbedtls_sha256_update(&s_sha, s_stage_buf, n);
+      hashed += n;
+      sector += sectors;
+    }
+  }
+
+  mbedtls_sha256_finish(&s_sha, digest);
+  if ((begin_sha != nullptr && memcmp(digest, begin_sha, sizeof(digest)) != 0) ||
+      (end_sha != nullptr && memcmp(digest, end_sha, sizeof(digest)) != 0)) {
+    setErr(err, errlen, "sha256 mismatch");
+    goto done;
+  }
+
   if (!mountFatForWrite(err, errlen)) goto done;
   if (!ensureUploads(err, errlen)) goto done;
 
@@ -316,10 +349,6 @@ static bool storeStaged(const char* name, uint32_t size, const uint8_t* begin_sh
     goto done;
   }
   file_open = true;
-
-  mbedtls_sha256_init(&s_sha);
-  sha_started = true;
-  mbedtls_sha256_starts(&s_sha, 0);
 
   {
     uint32_t copied = 0;
@@ -335,7 +364,6 @@ static bool storeStaged(const char* name, uint32_t size, const uint8_t* begin_sh
         setErr(err, errlen, "staging read failed");
         goto done;
       }
-      mbedtls_sha256_update(&s_sha, s_stage_buf, n);
 
       UINT written = 0;
       if (f_write(&s_upload_fil, s_stage_buf, n, &written) != FR_OK ||
@@ -346,13 +374,6 @@ static bool storeStaged(const char* name, uint32_t size, const uint8_t* begin_sh
       copied += n;
       sector += sectors;
     }
-  }
-
-  mbedtls_sha256_finish(&s_sha, digest);
-  if ((begin_sha != nullptr && memcmp(digest, begin_sha, sizeof(digest)) != 0) ||
-      (end_sha != nullptr && memcmp(digest, end_sha, sizeof(digest)) != 0)) {
-    setErr(err, errlen, "sha256 mismatch");
-    goto done;
   }
 
   if (f_sync(&s_upload_fil) != FR_OK) {

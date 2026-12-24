@@ -51,6 +51,7 @@ enum class NvsLoadState {
     kCorrupt,       // stored identity is present but unreadable/unauthenticated
 };
 
+#if !defined(CONFIG_TOOTHPASTE_ATECC_IDENTITY_WRAP)
 bool savePlainV1()
 {
     Preferences prefs;
@@ -62,6 +63,7 @@ bool savePlainV1()
     prefs.end();
     return ok;
 }
+#endif
 
 #if defined(CONFIG_TOOTHPASTE_ATECC_IDENTITY_WRAP)
 constexpr size_t kWrappedBlobBytes =
@@ -387,14 +389,13 @@ bool pqcIdentityInit()
                 ESP_LOGE(TAG, "Failed to persist wrapped ML-DSA-65 identity");
             }
         } else {
-            ESP_LOGW(TAG,
-                     "ATECC KEK unavailable (%s); storing identity plaintext "
-                     "(ver=1), not bound to chip",
+            ESP_LOGE(TAG,
+                     "ATECC KEK unavailable (%s); refusing plaintext identity fallback",
                      ateccKekStatusName(status));
-            saved = savePlainV1();
-            if (!saved) {
-                ESP_LOGE(TAG, "Failed to persist the ML-DSA-65 identity");
-            }
+            secureZero(&kek, sizeof(kek));
+            secureZero(s_secretKey, sizeof(s_secretKey));
+            secureZero(s_publicKey, sizeof(s_publicKey));
+            return false;
         }
         secureZero(&kek, sizeof(kek));
 #else

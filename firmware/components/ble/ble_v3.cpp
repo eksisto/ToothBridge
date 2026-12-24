@@ -16,6 +16,7 @@
 #include "pqc_identity.h"
 #include "pqc_worker.h"
 #include "toothRng.h"
+#include "secure_zero.h"
 #include "v3_transcript.h"
 
 namespace toothpaste {
@@ -84,12 +85,6 @@ constexpr uint32_t kHandshakeTimeoutMs = 15000;
 // both KEM halves, 7132 B in total). Kept static so the packet task's stack is
 // not consumed by temporary buffers.
 uint8_t s_sigData[kV3TranscriptMaxBytes];
-
-void secureZero(void* p, size_t n)
-{
-    volatile uint8_t* v = static_cast<volatile uint8_t*>(p);
-    while (n--) *v++ = 0;
-}
 
 bool failV3(SecureSession* session)
 {
@@ -492,7 +487,7 @@ bool v3HandleMessage(SecureSession* session, uint8_t type,
 bool v3VerifyTranscript(const uint8_t* hash, size_t len)
 {
     return s_state == V3State::kActive && hash != nullptr && len == 32 &&
-           memcmp(hash, s_transcript, 32) == 0;
+           secureEqual(hash, s_transcript, 32);
 }
 
 bool v3Poll(uint32_t nowMs)

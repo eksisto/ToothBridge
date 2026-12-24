@@ -32,7 +32,9 @@ int randombytes(uint8_t* output, size_t n)
     }
     if (toothRngFill(output, n) != TOOTH_RNG_OK) {
         if (output != NULL && n != 0) {
-            memset(output, 0, n);
+            volatile uint8_t* p = (volatile uint8_t*)output;
+            size_t i = n;
+            while (i--) *p++ = 0;
         }
         s_randombytes_error = 1;
         return -1;

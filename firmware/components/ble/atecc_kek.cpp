@@ -141,8 +141,9 @@ AteccKekStatus ateccKekLoad(AteccKek& out)
     }
     if (!slotLocked) {
         // LockData alone does not prevent writes to an unlocked slot with
-        // WriteConfig allowing them; report the weak provisioning state.
-        ESP_LOGW(TAG, "KEK slot %u is not locked; provision and lock it", (unsigned)kKekSlot);
+        // WriteConfig allowing them; refuse an unlocked KEK slot.
+        ESP_LOGE(TAG, "KEK slot %u is not locked; refusing to use unlocked KEK slot", (unsigned)kKekSlot);
+        return fail(out, AteccKekStatus::kNoSlot);
     }
 
     uint8_t slotData[32] = {};
