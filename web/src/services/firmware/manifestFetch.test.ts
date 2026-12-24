@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 
 import {
@@ -6,7 +6,7 @@ import {
   sha256Hex,
   type FirmwareManifest,
 } from "./manifest";
-import { loadServedManifest } from "./manifestFetch";
+import { loadServedManifest, recordInstalledFirmwareTag } from "./manifestFetch";
 
 // A throwaway signing key: the pinned release key's secret is not in the repo.
 const seed = Uint8Array.from({ length: 32 }, (_, i) => (i * 13 + 5) & 0xff);
@@ -50,7 +50,37 @@ function stubFetch(payload: unknown, init: { ok?: boolean; status?: number } = {
 const load = async (payload: unknown, init?: { ok?: boolean; status?: number }) =>
   loadServedManifest(stubFetch(payload, init), undefined, await testKey());
 
+const signManifest = (doc: FirmwareManifest) =>
+  b64(ml_dsa65.sign(canonicalManifestBytes(doc), keys.secretKey));
+
+async function loadSigned(doc: FirmwareManifest, options?: { allowDowngrade?: boolean }) {
+  return loadServedManifest(
+    stubFetch({ ...doc, signature: signManifest(doc) }),
+    undefined,
+    await testKey(),
+    options,
+  );
+}
+
+function memoryStorage() {
+  const store = new Map<string, string>();
+  return {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => { store.set(key, String(value)); },
+    removeItem: (key: string) => { store.delete(key); },
+    clear: () => store.clear(),
+  };
+}
+
 describe("loadServedManifest", () => {
+  beforeEach(() => {
+    vi.stubGlobal("localStorage", memoryStorage());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("accepts a correctly signed manifest", async () => {
     const result = await load({ ...manifest, signature: goodSignature });
     expect(result.trust).toBe("ok");
@@ -113,5 +143,59 @@ describe("loadServedManifest", () => {
     const edited = { ...manifest, boards: [{ ...manifest.boards[0], size: 4097 }] };
     const result = await load({ ...edited, signature: goodSignature });
     expect(result.trust).toBe("rejected");
+  });
+
+  it("does not raise the installed floor just by loading a manifest", async () => {
+    const result = await loadSigned(manifest);
+    expect(result.trust).toBe("ok");
+    expect(localStorage.getItem("__ToothBridge_InstalledFirmwareTag__")).toBeNull();
+
+    recordInstalledFirmwareTag("not-a-firmware-tag");
+    expect(localStorage.getItem("__ToothBridge_InstalledFirmwareTag__")).toBeNull();
+  });
+
+  it("rejects a signed manifest older than the installed firmware", async () => {
+    recordInstalledFirmwareTag("fw-v1.3.0");
+    const result = await loadSigned(manifest);
+    expect(result).toMatchObject({ trust: "rejected", rollback: true });
+    expect(result).toMatchObject({ error: expect.stringContaining("rollback rejected") });
+  });
+
+  it("allows an explicit downgrade override without changing the floor", async () => {
+    recordInstalledFirmwareTag("fw-v1.3.0");
+    const result = await loadSigned(manifest, { allowDowngrade: true });
+    expect(result.trust).toBe("ok");
+    expect(localStorage.getItem("__ToothBridge_InstalledFirmwareTag__")).toBe("fw-v1.3.0");
+  });
+
+  it("accepts a manifest equal to or newer than the installed firmware", async () => {
+    recordInstalledFirmwareTag("fw-v1.2.3");
+    expect((await loadSigned(manifest)).trust).toBe("ok");
+    expect((await loadSigned({ ...manifest, tag: "fw-v1.2.4" })).trust).toBe("ok");
+  });
+
+  it("orders prerelease tags by semver and ignores build metadata", async () => {
+    recordInstalledFirmwareTag("fw-v1.2.3");
+    expect(await loadSigned({ ...manifest, tag: "fw-v1.2.3-rc1" })).toMatchObject({
+      trust: "rejected",
+      rollback: true,
+    });
+
+    recordInstalledFirmwareTag("fw-v1.2.3-rc.10");
+    expect(await loadSigned({ ...manifest, tag: "fw-v1.2.3-rc.2" })).toMatchObject({
+      trust: "rejected",
+      rollback: true,
+    });
+    expect((await loadSigned({ ...manifest, tag: "fw-v1.2.3-rc.10" })).trust).toBe("ok");
+
+    recordInstalledFirmwareTag("fw-v1.2.3");
+    expect((await loadSigned({ ...manifest, tag: "fw-v1.2.3+build.9" })).trust).toBe("ok");
+  });
+
+  it("lowers the floor when an approved older image is recorded as installed", async () => {
+    recordInstalledFirmwareTag("fw-v1.3.0");
+    recordInstalledFirmwareTag("fw-v1.2.3");
+    expect(localStorage.getItem("__ToothBridge_InstalledFirmwareTag__")).toBe("fw-v1.2.3");
+    expect((await loadSigned(manifest)).trust).toBe("ok");
   });
 });

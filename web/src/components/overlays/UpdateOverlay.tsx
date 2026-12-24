@@ -22,7 +22,11 @@ import {
   type FirmwareBoard,
   type FirmwareManifest,
 } from "../../services/firmware/manifest";
-import { loadServedManifest, type ManifestTrust } from "../../services/firmware/manifestFetch";
+import {
+  loadServedManifest,
+  recordInstalledFirmwareTag,
+  type ManifestTrust,
+} from "../../services/firmware/manifestFetch";
 import {
   formatImageSize,
   inspectLocalImage,
@@ -90,6 +94,10 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
   const [manifestTrust, setManifestTrust] = useState<"pending" | ManifestTrust>("pending");
   // Bumped by the retry button to re-run the manifest load.
   const [manifestAttempt, setManifestAttempt] = useState(0);
+  // Set after the user explicitly accepts a signed manifest older than the
+  // firmware already installed from this app.
+  const [allowDowngrade, setAllowDowngrade] = useState(false);
+  const [rollbackBlocked, setRollbackBlocked] = useState(false);
   // Set when the chip's flash size could not be read, so the board/image match
   // is unverified. Shown rather than swallowed: the flash-size gate is the only
   // thing standing between a wrong pick and a rewritten partition table.
@@ -111,20 +119,23 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
   useEffect(() => {
     let cancelled = false;
     setManifestTrust("pending");
+    setRollbackBlocked(false);
     (async () => {
-      const result = await loadServedManifest(fetch);
+      const result = await loadServedManifest(fetch, undefined, undefined, { allowDowngrade });
       if (cancelled) return;
       if (result.trust === "ok") {
         setManifest(result.manifest);
         setManifestTrust("ok");
+        setError(null);
         return;
       }
       setManifest(null);
       setManifestTrust(result.trust);
+      setRollbackBlocked(result.trust === "rejected" && result.rollback === true);
       setError(result.error);
     })();
     return () => { cancelled = true; };
-  }, [manifestAttempt]);
+  }, [manifestAttempt, allowDowngrade]);
 
   // Connect to ESP32
   const connect = async () => {
@@ -210,6 +221,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
           setProgress(Math.round((written / total) * 100)),
       });
       await esploaderRef.current.after();
+      recordInstalledFirmwareTag(manifest.tag);
 
       setStatus(UpdateStatus.COMPLETE);
       setProgress(100);
@@ -429,7 +441,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
             )}
             {manifestTrust === "rejected" && (
               <span className="rounded-full border border-secondary/50 bg-secondary/10 px-2.5 py-1 font-header text-xs text-secondary">
-                {t('update.signatureBad')}
+                {rollbackBlocked ? t('update.rollbackBlocked') : t('update.signatureBad')}
               </span>
             )}
             {manifestTrust === "unavailable" && (
@@ -497,8 +509,10 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
                     ? t('update.selectBoard')
                     : manifestTrust === "pending"
                       ? t('update.loadingManifest')
-                      : manifestTrust === "unavailable"
-                        ? t('update.manifestUnavailable')
+                    : manifestTrust === "unavailable"
+                      ? t('update.manifestUnavailable')
+                      : rollbackBlocked
+                        ? t('update.manifestOlder')
                         : t('update.manifestUnverified')}
                 </option>
                 {manifest?.boards.map((board) => (
@@ -519,6 +533,16 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
                 className="mt-1.5 rounded-md border border-ash px-2.5 py-1 font-header text-xs text-text transition-colors hover:bg-ash/60 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
               >
                 {t('update.manifestRetry')}
+              </button>
+            )}
+            {rollbackBlocked && (
+              <button
+                type="button"
+                onClick={() => setAllowDowngrade(true)}
+                disabled={busy}
+                className="mt-1.5 rounded-md border border-ash px-2.5 py-1 font-header text-xs text-text transition-colors hover:bg-ash/60 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+              >
+                {t('update.rollbackOverride')}
               </button>
             )}
           </label>

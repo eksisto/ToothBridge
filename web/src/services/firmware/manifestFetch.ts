@@ -35,12 +35,87 @@ export interface ServedManifest extends FirmwareManifest {
 export type ManifestLoadResult =
   | { trust: "ok"; manifest: FirmwareManifest }
   | { trust: "unavailable"; error: string }
-  | { trust: "rejected"; error: string };
+  | { trust: "rejected"; error: string; rollback?: true };
 
 export type ManifestTrust = ManifestLoadResult["trust"];
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+const INSTALLED_FIRMWARE_TAG_STORAGE_KEY = "__ToothBridge_InstalledFirmwareTag__";
+
+interface ParsedFirmwareTag {
+  core: [number, number, number];
+  prerelease: string[] | null;
+}
+
+function parseFirmwareTag(tag: string): ParsedFirmwareTag | null {
+  const m =
+    /^fw-v(\d+)\.(\d+)\.(\d+)(?:[-.]([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(tag);
+  if (!m) return null;
+  return {
+    core: [Number(m[1]), Number(m[2]), Number(m[3])],
+    prerelease: m[4] ? m[4].split(".") : null,
+  };
+}
+
+function comparePrereleaseIdentifiers(a: string, b: string): number {
+  const aNumeric = /^\d+$/.test(a);
+  const bNumeric = /^\d+$/.test(b);
+  if (aNumeric && bNumeric) {
+    const an = a.replace(/^0+(?=\d)/, "");
+    const bn = b.replace(/^0+(?=\d)/, "");
+    if (an.length !== bn.length) return an.length - bn.length;
+    return an < bn ? -1 : an > bn ? 1 : 0;
+  }
+  if (aNumeric) return -1;
+  if (bNumeric) return 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function compareFirmwareTags(a: string, b: string): number | null {
+  const va = parseFirmwareTag(a);
+  const vb = parseFirmwareTag(b);
+  if (!va || !vb) return null;
+  for (let i = 0; i < 3; i++) {
+    if (va.core[i] !== vb.core[i]) return va.core[i] - vb.core[i];
+  }
+  if (!va.prerelease && !vb.prerelease) return 0;
+  if (!va.prerelease) return 1;
+  if (!vb.prerelease) return -1;
+  const len = Math.min(va.prerelease.length, vb.prerelease.length);
+  for (let i = 0; i < len; i++) {
+    const cmp = comparePrereleaseIdentifiers(va.prerelease[i], vb.prerelease[i]);
+    if (cmp !== 0) return cmp;
+  }
+  return va.prerelease.length - vb.prerelease.length;
+}
+
+function readInstalledFirmwareTag(): string | null {
+  try {
+    return typeof localStorage !== "undefined"
+      ? localStorage.getItem(INSTALLED_FIRMWARE_TAG_STORAGE_KEY)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Record the tag of a signed firmware image that was just flashed
+ * successfully. Loading or merely viewing a manifest must not raise the floor:
+ * a later signed rollback would otherwise be rejected forever.
+ */
+export function recordInstalledFirmwareTag(tag: string): void {
+  if (!parseFirmwareTag(tag)) return;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(INSTALLED_FIRMWARE_TAG_STORAGE_KEY, tag);
+    }
+  } catch {
+    // Ignore storage unavailability; rollback protection degrades to off.
+  }
 }
 
 /**
@@ -51,11 +126,14 @@ function describe(error: unknown): string {
  * newer release replaced.
  *
  * `publicKey` defaults to the pinned release key; tests pass their own.
+ * `allowDowngrade` lets the caller accept a signed manifest older than the
+ * installed floor after an explicit user confirmation.
  */
 export async function loadServedManifest(
   fetchImpl: typeof fetch,
   url: string = `/firmware/${MANIFEST_FILE}`,
   publicKey: FirmwarePublicKey = PINNED_FIRMWARE_KEY,
+  options?: { allowDowngrade?: boolean },
 ): Promise<ManifestLoadResult> {
   let response: Response;
   try {
@@ -93,6 +171,19 @@ export async function loadServedManifest(
     await verifyManifestSignature(manifest, signature, publicKey);
   } catch (error) {
     return { trust: "rejected", error: describe(error) };
+  }
+  if (!options?.allowDowngrade) {
+    const floorTag = readInstalledFirmwareTag();
+    if (floorTag) {
+      const cmp = compareFirmwareTags(manifest.tag, floorTag);
+      if (cmp !== null && cmp < 0) {
+        return {
+          trust: "rejected",
+          rollback: true,
+          error: `Firmware rollback rejected: ${manifest.tag} is older than installed floor ${floorTag}`,
+        };
+      }
+    }
   }
   return { trust: "ok", manifest };
 }
