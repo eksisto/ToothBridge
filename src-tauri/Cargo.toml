@@ -31,7 +31,7 @@ rdev = { version = "0.5", features = ["unstable_grab"], optional = true }
 # uses its in-memory mock store (set succeeds, get returns NoEntry after a
 # restart). sync-secret-service is the Linux DBus backend (GNOME Keyring /
 # KWallet), windows-native is the Windows Credential Manager.
-keyring = { version = "3", features = ["sync-secret-service", "windows-native"] }
+keyring = { version = "3", features = ["sync-secret-service", "windows-native", "apple-native"] }
 
 # X11 grab backend: no /dev/input permission needed. dlopen'd at runtime.
 [target.'cfg(target_os = "linux")'.dependencies]
