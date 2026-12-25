@@ -98,7 +98,7 @@ python3 tools/ble_probe.py
 - **桌面端与浏览器共用同一份 UI**。宿主检测在 `web/src/services/transport/index.ts`（Tauri → Rust 传输，浏览器 → Web BLE），改 UI 时两种形态都要测一遍。
 - **协议对包大小有硬限制**，改 `shared/toothpacket.proto` 前先读 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 - **固件有两条加密路径**：软件（mbedTLS PSA）与硬件（ATECC608B），由 `CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO` 切换，`SecureSession.cpp` 用 `USE_SOFTWARE_CRYPTO` 宏区分。改加密相关代码时两条路径都要验证。
-- **固件日志默认不输出原始密钥材料**。`main/log_config.cpp` 当前为 `LOG_BUILD_DEBUG` 模式，但共享密钥与会话盐要打开 menuconfig 的 `CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS` 才会打印。发布前切到 `LOG_BUILD_PROD`。
+- **固件日志默认不输出原始密钥材料**。日志模式由 menuconfig 的 `ToothBridge → Log build mode` 选择，默认 `Production`（只输出 ERROR）。共享密钥与会话盐要打开 `CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS` 才会打印。调试时选 `Debug`。
 - **文件传输从固件 0.17.0 起支持，当前 App 要求固件 0.18.0+**。内部卷仍把整个文件放 PSRAM（SuperMini 约 1.7 MB）。SD 卡把分片写入卷尾暂存区，支持断点续传，64 MB 已实测；PSRAM 占用保持在小缓冲水平。细节和测试步骤见 [docs/FILE_TRANSFER.md](docs/FILE_TRANSFER.md)。
 
 ## 安全模型

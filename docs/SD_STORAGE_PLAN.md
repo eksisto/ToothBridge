@@ -995,7 +995,7 @@ storage,  data, fat,     0x310000, 0x4F0000,
   用时间而不是“每 N 个块”是因为调用方有 4 KB 和 8 KB 两种块大小，按次数计会让实际间隔随调用方变化；
   500 ms 一次在 100 Hz tick 下最多损失约 2% 吞吐，离默认 5 s 看门狗超时很远。
 
-**调试日志会让卡变慢。** `LOG_BUILD_DEBUG` 下 SDMMC 驱动用 `ESP_EARLY_LOGV` 对每个 4 KB 读写打约 30 行日志，115200 波特率下格式化 32 GB 卡要几十秒，主机 udev/udisks 探测也会明显延迟。台架格式化固件用 `CONFIG_LOG_MAXIMUM_LEVEL_INFO` 编译；发布用的 SD 变体需要单独评估这个设置。
+**调试日志会让卡变慢。** Debug 日志模式（`CONFIG_TOOTHPASTE_LOG_DEBUG`）下 SDMMC 驱动用 `ESP_EARLY_LOGV` 对每个 4 KB 读写打约 30 行日志，115200 波特率下格式化 32 GB 卡要几十秒，主机 udev/udisks 探测也会明显延迟。台架格式化固件用 `CONFIG_LOG_MAXIMUM_LEVEL_INFO` 编译；发布用的 SD 变体需要单独评估这个设置。
 
 **INFO 固件的主机侧时间线（2026-12-13 实测）：** 固件从复位到 `MSC ready` 1.1 s，`f_getfree` 3 ms（FSInfo 有效，没有扫 FAT）。插拔 USB 后主机用约 1.3 s 完成复合设备枚举，`sda` 块设备再晚约 3.9 s，`sda1` 分区再晚约 2.8 s，文件系统属性在 0.1 s 后出现。文件管理器在等这段 udev/usb-storage 分区扫描；它不是固件存储路径的问题。32 GB 卷比内部卷明显慢，合计约 8.2 秒才能挂载。阶段 3 没有实现 MSC unit attention；如果实测发现主机保留旧分区表，再补上。启动枚举这段由主机控制。
 

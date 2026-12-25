@@ -23,6 +23,24 @@ menu "ToothBridge"
             the machine. The value lands in the generated sdkconfig_<variant>
             file, which is not tracked, so a local flip cannot be committed.
 
+    choice TOOTHPASTE_LOG_MODE
+        prompt "Log build mode"
+        default TOOTHPASTE_LOG_PROD
+        help
+            Runtime log verbosity. Verbose logging prints several lines per packet over
+            the console UART, which blocks the BLE and packet tasks and adds noticeable
+            input latency. Release builds should use Production. Raw session secrets
+            stay compiled out regardless of this choice unless
+            TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS is enabled.
+
+        config TOOTHPASTE_LOG_DEBUG
+            bool "Debug (verbose, slow)"
+        config TOOTHPASTE_LOG_TESTING
+            bool "Testing (INFO, pairing details suppressed)"
+        config TOOTHPASTE_LOG_PROD
+            bool "Production (errors only)"
+    endchoice
+
     config TOOTHPASTE_RGB_LED_PIN
         int "RGB LED GPIO pin"
         default 12

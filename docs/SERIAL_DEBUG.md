@@ -72,7 +72,9 @@ groups | grep dialout
 
 ### 第 3 步：触发日志（抓包运行期间执行，二选一）
 
-方法 A（推荐，无副作用）：BLE 连接一次，固件会输出连接和状态日志。按固件广播的服务 UUID 找设备，与具体板子无关（UUID 定义在 `components/ble/ble.h`）。bleak 装在 venv 里：
+默认固件使用 `Production` 日志模式，只输出 ERROR。BLE 连接不会产生日志。抓包前先选 `Debug`。运行 `idf.py menuconfig`，进入 `ToothBridge → Log build mode` 选 `Debug`，重新编译并烧录。日志模式说明见 [FIRMWARE.md](FIRMWARE.md) 的「日志级别」一节。
+
+方法 A（推荐，无副作用）：在 `Debug` 日志模式下 BLE 连接一次，固件会输出连接和状态日志。按固件广播的服务 UUID 找设备，与具体板子无关（UUID 定义在 `components/ble/ble.h`）。bleak 装在 venv 里：
 
 ```bash
 python3 -m venv /tmp/bleprobe-venv \
@@ -105,8 +107,9 @@ EOF
 | 现象 | 结论 |
 |---|---|
 | 看到 BLE / STATE / NimBLE 等日志 | 通信正常，可以调试 |
+| 全程 0 字节，且固件是默认 `Production` 构建 | 正常，按第 3 步选 `Debug` 后重新抓包 |
 | 看到 ROM 横幅，之后无输出 | 通信正常，应用日志要等事件 |
-| 全程 0 字节 | 依次查：TX/RX 是否交叉、杜邦线接触、适配器丝印可能印反（对调两根信号线再试） |
+| `Debug` 构建下全程 0 字节 | 依次查：TX/RX 是否交叉、杜邦线接触、适配器丝印可能印反（对调两根信号线再试） |
 
 ## 抓包出错时
 
@@ -154,6 +157,6 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 
 ## 已知问题
 
-- **默认调试日志不再输出原始密钥或用户输入。** `LOG_BUILD_DEBUG` 仍输出包元数据与握手计时，但共享密钥、会话盐需要打开 menuconfig 的 `CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS` 才会打印。键盘包只记长度与 `slow` 标志，文件传输只记 `id`、文件名长度与大小，不记内容。打开该开关后得到的日志不能外传。发布固件仍用 `LOG_BUILD_PROD`。
+- **默认调试日志不再输出原始密钥或用户输入。** 日志模式由 menuconfig 的 `ToothBridge → Log build mode` 选择，默认 `Production`。切到 `Debug` 后输出包元数据与握手计时，但共享密钥、会话盐仍需要打开 `CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS` 才会打印。键盘包只记长度与 `slow` 标志，文件传输只记 `id`、文件名长度与大小，不记内容。打开该开关后得到的日志不能外传。
 - **PSRAM 不可用**：当前构建开了 OPI 模式，SuperMini 的 QSPI PSRAM 初始化失败，固件无 PSRAM 运行（启动日志有 `octal_psram: PSRAM chip is not connected`）。换板卡时需核对 sdkconfig 的 PSRAM 模式与实际存储芯片匹配。
-- **ble_probe.py 副作用**：全量自检会向当前聚焦窗口打入 "TP-TEST-OK"，音量 +1。只想触发串口日志时用上面方法 A。
+- **ble_probe.py 副作用**：全量自检会向当前聚焦窗口打入 "TP-TEST-OK"，音量 +1。只想触发串口日志时用上面方法 A（`Debug` 日志模式下）。

@@ -236,17 +236,19 @@ ATECC 构建在 `SecureSession::init()` 中依次调用 `atcab_init()`、`atcab_
 
 ## 日志级别
 
-`main/log_config.cpp` 顶部三选一（取消注释一行）。改完只需重新编译该文件，不需要 full rebuild：
+日志模式在 `idf.py menuconfig` 的 `ToothBridge → Log build mode` 选择，默认 `Production`。逐包 VERBOSE 日志会在控制台 UART 上阻塞 BLE 与 packet 任务，增加输入延迟，所以发布构建保持默认值：
 
-| 模式 | 行为 |
-|---|---|
-| `LOG_BUILD_DEBUG`（当前默认） | 全量 VERBOSE。输出包元数据、状态迁移与握手计时，不输出原始会话密钥、会话盐或键盘明文 |
-| `LOG_BUILD_TESTING` | INFO。SESSION 与 BLE_AUTH 两个 tag 压到 ERROR，减少配对细节 |
-| `LOG_BUILD_PROD` | 只输出 ERROR |
+| 模式 | 配置项 | 行为 |
+|---|---|---|
+| Debug | `CONFIG_TOOTHPASTE_LOG_DEBUG` | 全量 VERBOSE。输出包元数据、状态迁移与握手计时，不输出原始会话密钥、会话盐或键盘明文 |
+| Testing | `CONFIG_TOOTHPASTE_LOG_TESTING` | INFO。SESSION 与 BLE_AUTH 两个 tag 压到 ERROR，减少配对细节 |
+| Production（默认） | `CONFIG_TOOTHPASTE_LOG_PROD` | 只输出 ERROR |
+
+调试时运行 `idf.py menuconfig`，在 `ToothBridge → Log build mode` 选 `Debug` 后重新编译。
 
 原始共享密钥与会话盐是独立开关，和日志级别无关。默认关闭，需要逐字节比对时用 `idf.py menuconfig` 打开 `ToothBridge → Print raw session secrets`（`CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS`）并重新编译。这个值写入当前构建的 `sdkconfig_<变体>`，那个文件已 gitignore，本机打开不会进版本库。入库的 `firmware/sdkconfig` 与 `sdkconfig.defaults*` 若打开它，`tools/check_crypto_policy.py` 会失败。打开后得到的串口日志不能外传。
 
-`configure_log_levels()` 必须在 `initArduino()` 之后调用——Arduino 初始化会把日志级别重置（`main.cpp` 有注释说明）。发布固件前切到 `LOG_BUILD_PROD`。
+`configure_log_levels()` 必须在 `initArduino()` 之后调用——Arduino 初始化会把日志级别重置（`main.cpp` 有注释说明）。
 
 新增日志放在状态迁移与消息完成点，不要放进分片收发循环。BLE 空口有时间预算，DEBUG 构建下每片一行日志会拖慢握手。
 
