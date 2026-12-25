@@ -154,7 +154,7 @@ ATECC608 数据手册的 Random Command 一节写明：配置区锁定前，RNG 
 只读测试通过后，芯片可以认为硬件正常。要用于 `8MB_ATECC_SD` / `16MB_ATECC_SD` 固件，还需要写入并锁定配置区：
 
 1. 按目标策略生成完整 128 字节配置。固件需要 slot 0–7 为 ECC 私钥槽，`KeyConfig` 包含 `Private=1`、`KeyType=4`（P-256），`SlotConfig` 至少启用 `GEN_KEY`、`ECDH` 和 `IS_SECRET`。
-2. ATECC 发布变体默认启用 `TOOTHPASTE_ATECC_IDENTITY_WRAP`，配置模板必须把 `TOOTHPASTE_ATECC_KEK_SLOT`（默认 15，范围 8–15）配成可读的数据槽：`KeyConfig.Private=0`，`SlotConfig.IsSecret=0`、`EncryptRead=0`、`WriteConfig.Encrypt=0`，`KeyConfig.Lockable=1`。2026-12-20 的新芯片是出厂默认配置：slot 8–14 是 `SlotConfig=0x0000`、`KeyConfig=0x003c` 的普通数据槽，slot 15 是 `SlotConfig=0x8faf`（`IsSecret=1`、`LimitedUse=1`、`WriteConfig=0x8`），不能直接当 KEK 槽，必须在锁定配置区前按模板改写。默认槽位不可用、配置不匹配或槽未锁定时，固件拒绝该 KEK。已有 v1 明文身份时保留原身份并在启动日志打 `WARN`。新身份生成或 `ver=2` 加载失败，日志写明原因，suite 2 不可用。
+2. ATECC 发布变体默认启用 `TOOTHPASTE_ATECC_IDENTITY_WRAP`，配置模板必须把 `TOOTHPASTE_ATECC_KEK_SLOT`（默认 15，范围 8–15）配成可读的数据槽：`KeyConfig.Private=0`，`SlotConfig.IsSecret=0`、`EncryptRead=0`、`WriteConfig.Encrypt=0`，`KeyConfig.Lockable=1`。2026-12-20 的新芯片是出厂默认配置：slot 8–14 是 `SlotConfig=0x0000`、`KeyConfig=0x003c` 的普通数据槽，slot 15 是 `SlotConfig=0x8faf`（`IsSecret=1`、`LimitedUse=1`、`WriteConfig=0x8`），不能直接当 KEK 槽，必须在锁定配置区前按模板改写。默认槽位不可用、配置不匹配或槽未锁定时，固件拒绝该 KEK。已有 v1 明文身份时保留原身份并在启动日志输出 `WARN`。新身份生成或 `ver=2` 加载失败，日志写明原因，suite 2 不可用。
 3. 写入配置区，读回逐字节确认。
 4. 单独锁定配置区。锁定不可逆，锁定前确认模板。
 5. 锁定配置区后重新执行 `atcab_random()`，确认两次输出不同且不是固定测试序列（`FF FF 00 00` 重复）。配置区未锁时不能生成 KEK，否则每块板得到同一把 KEK。
@@ -164,7 +164,7 @@ ATECC608 数据手册的 Random Command 一节写明：配置区锁定前，RNG 
 9. 数据区与 KEK 槽锁定后读回 KEK 逐字节比对，再测 `atcab_ecdh_base()` 和 `atcab_genkey()`，确认槽位路径可用。
 10. 打开 `TOOTHPASTE_ATECC_DIAG` 的构建会在启动时只读打印上述配置区字段、序列号、计数器初值和两次 `atcab_random()` 结果，可用于确认模板和锁定状态。诊断代码不写配置区、不锁槽、不碰数据区。
 
-ATECC 固件启动时先执行诊断（若启用 `TOOTHPASTE_ATECC_DIAG`），再执行 RNG 自检。自检要求配置区已锁，并连续调用两次 `atcab_random()`：两次都必须成功、非全零、不是固定测试序列 `FF FF 00 00` 重复，且两次结果不同。配置区未锁、芯片缺失、I2C 失败或自检失败时，`SecureSession::init()` 失败并停止启动：红灯常亮，不初始化 HID，不广播 BLE，串口日志写明 `toothRngStatusName()` 返回的原因和具体 `atcab` 状态。配置区已锁但数据区未锁或 KEK 槽为空、未锁定时，RNG 可用，固件继续启动。已有 v1 明文身份时保留原身份并打 `WARN`，新身份生成失败且不写明文身份，suite 2 不可用。运行期 `toothRngFill()` 从芯片取样失败（I2C 错误、全零或固定测试序列）时，当前操作失败且整个输出缓冲区清零，不回落到 ESP32 RNG；未初始化或参数错误直接返回错误、不触碰输出缓冲区。所有第一方 `atcab_*` 调用经 `toothRng` 的同一把递归互斥锁串行化。诊断变体在 RNG 门禁之前运行，因此未锁配置区的芯片仍能在 UART 上看到配置区和两次随机数输出。
+ATECC 固件启动时先执行诊断（若启用 `TOOTHPASTE_ATECC_DIAG`），再执行 RNG 自检。自检要求配置区已锁，并连续调用两次 `atcab_random()`：两次都必须成功、非全零、不是固定测试序列 `FF FF 00 00` 重复，且两次结果不同。配置区未锁、芯片缺失、I2C 失败或自检失败时，`SecureSession::init()` 失败并停止启动：红灯常亮，不初始化 HID，不广播 BLE，串口日志写明 `toothRngStatusName()` 返回的原因和具体 `atcab` 状态。配置区已锁但数据区未锁或 KEK 槽为空、未锁定时，RNG 可用，固件继续启动。已有 v1 明文身份时保留原身份并输出 `WARN`，新身份生成失败且不写明文身份，suite 2 不可用。运行期 `toothRngFill()` 从芯片取样失败（I2C 错误、全零或固定测试序列）时，当前操作失败且整个输出缓冲区清零，不回落到 ESP32 RNG；未初始化或参数错误直接返回错误、不触碰输出缓冲区。所有第一方 `atcab_*` 调用经 `toothRng` 的同一把递归互斥锁串行化。诊断变体在 RNG 自检之前运行，因此未锁配置区的芯片仍能在 UART 上看到配置区和两次随机数输出。
 
 自动化工具 `tools/atecc_provision` 固化了第 1–9 步：写入并校验模板、锁定配置区、生成并写入 KEK、锁定数据区和 KEK 槽、读回校验；对已配置芯片只做校验不覆盖。构建、烧录和板型差异处理见该目录的 `README.md`。
 

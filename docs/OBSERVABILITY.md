@@ -1,6 +1,6 @@
 # 诊断日志（客户端与桌面端）
 
-桌面端把 WebView、Rust 和（可选的）串口抓包写进同一行格式，目的是事后读一次完整的会话，而不是重跑一遍。`web/src/lib/diagnostics.ts` 与 `src-tauri/src/logging.rs` 是这套格式的两个实现。
+桌面端把 WebView、Rust 和（可选的）串口抓包写入同一行格式，目的是事后读一次完整的会话，而不是重跑一遍。`web/src/lib/diagnostics.ts` 与 `src-tauri/src/logging.rs` 是这套格式的两个实现。
 
 固件 UART 一侧由 `tools/uart_capture.py` 逐行加宿主机时间戳，默认写入 `.debug/uart_latest.log`，格式与这里相同，前缀是 `[fw]`。`tools/merge_logs.py` 按时间合并两份文件。串口接线见 [SERIAL_DEBUG.md](SERIAL_DEBUG.md)。
 
@@ -54,7 +54,7 @@ grep -F 'device={"object_path":"/org/bluez/hci0/dev_' .debug/latest.log
 
 `<mac>` 是 MAC 特征的 6 个字节按小写十六进制拼接，没有分隔符，和前端 `ConnectedDevice.macAddress` 是同一个值。旧日志没有 `mac=`，按 `device=` 关联的写法不变。
 
-固件不分配编号。AUTH 包带着 `DataPacket.clientSessionId`（见 [PROTOCOL.md](PROTOCOL.md)），固件把它写进本连接后续第一方日志行的 `s=`。规则如下：
+固件不分配编号。AUTH 包带着 `DataPacket.clientSessionId`（见 [PROTOCOL.md](PROTOCOL.md)），固件把它写入本连接后续第一方日志行的 `s=`。规则如下：
 
 - 连接建立到 AUTH 之间是 `s=-`。客户端没提供也是 `s=-`。
 - 断开行保留编号，之后回到 `s=-`。所以一条断链能归到会话。
@@ -105,7 +105,7 @@ grep -F 'device={"object_path":"/org/bluez/hci0/dev_' .debug/latest.log
 
 ## 字段白名单
 
-只有下列名字能进字段位。其余键、对象、`Uint8Array` 一律丢弃，所以页面没法把密钥材料或输入明文塞进日志。
+只有下列名字能进字段位。其余键、对象、`Uint8Array` 一律丢弃，所以页面没法把密钥材料或输入明文写入日志。
 
 `len`、`index`、`count`、`mtu`、`caps`、`label`、`reason`、`step`、`device`、`active_listeners`、`expected_session`、`actual_session`
 

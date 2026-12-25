@@ -75,10 +75,10 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 | `TOOTHPASTE_MSC_SPIKE` | 暴露只读 USB MSC 卷。同时 `select MBEDTLS_HKDF_C`，因为 `storage` 组件用 HKDF-SHA256 派生卷密钥的包装密钥 |
 | `TOOTHPASTE_ATECC_DIAG` | 只在 ATECC 构建可见，默认 n。启动时只读打印配置区、序列号、计数器初值和两次 `atcab_random()` 结果，用于来料与配置区诊断 |
 | `TOOTHPASTE_ATECC_IDENTITY_WRAP` | 只在 ATECC 构建可见，Kconfig 默认 n；`sdkconfig.defaults.8mb_atecc_sd` 和 `sdkconfig.defaults.16mb_atecc_sd` 置 y。把 suite 2 的 ML-DSA-65 身份私钥用 ATECC 数据槽里的 KEK 包装后存 NVS。芯片需按 [ATECC_TEST.md](ATECC_TEST.md) 配置并锁定配置区、数据区和 KEK 槽；配置区未锁时固件在 RNG 自检处拒绝启动 |
-| `TOOTHPASTE_ATECC_KEK_SLOT` | 身份包装使用的数据槽，范围 8–15，默认 15。槽位须由配置模板配成可读数据槽，KEK 在数据区锁定前写入并单独锁槽。槽位不匹配、未写入或未锁定时固件拒绝该 KEK。已有 v1 明文身份保留原身份并打 `WARN`，新身份生成和 `ver=2` 加载失败 |
+| `TOOTHPASTE_ATECC_KEK_SLOT` | 身份包装使用的数据槽，范围 8–15，默认 15。槽位须由配置模板配成可读数据槽，KEK 在数据区锁定前写入并单独锁槽。槽位不匹配、未写入或未锁定时固件拒绝该 KEK。已有 v1 明文身份保留原身份并输出 `WARN`，新身份生成和 `ver=2` 加载失败 |
 | `TOOTHBRIDGE_SD_ENABLE` | 启用 microSD 后端。只在 `TOOTHPASTE_MSC_SPIKE=y` 时出现。引脚、总线宽度、频率和卡检测见其下子选项 |
 | `TOOTHBRIDGE_SD_FORMAT_ON_BOOT` | 台架专用，每次启动格式化 SD 卡，会清卡。发布构建保持 n |
-| `TOOTHBRIDGE_SD_STAGING_MB` | 卷尾暂存区大小，默认 256 MiB。文件传输先写这里再拷进卷，单文件上限由它决定。0 关闭暂存区，回到 PSRAM 整文件路径。它是卡上布局的一部分，改值后旧卡要重新格式化 |
+| `TOOTHBRIDGE_SD_STAGING_MB` | 卷尾暂存区大小，默认 256 MiB。文件传输先写这里再复制到卷，单文件上限由它决定。0 关闭暂存区，回到 PSRAM 整文件路径。它是卡上布局的一部分，改值后旧卡要重新格式化 |
 | `TOOTHBRIDGE_STORAGE_ENCRYPT` | 卷扇区是否经软件 AES-256-XTS 加密，默认 y。关闭后所有卷都以明文落盘，只用于调试。flash encryption 变体保持 y，内部卷按分区表自动跳过 XTS |
 | `TOOTHBRIDGE_KEYSTORE` | 主密钥来源。`TOOTHBRIDGE_KEYSTORE_NVS` 是开发默认，明文存 NVS。`TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC` 从 eFuse HMAC 派生，CPU 读不到 eFuse 密钥 |
 | `TOOTHBRIDGE_KEYSTORE_EFUSE_HMAC_KEY_ID` | eFuse key block 编号，0–5。必须与烧录的 `BLOCK_KEYn` 一致 |
@@ -89,7 +89,7 @@ SuperMini 的完整手工编译与烧录步骤见 [FIRMWARE_BUILD.md](FIRMWARE_B
 
 `TOOTHPASTE_ATECC_IDENTITY_WRAP=y` 时，`ble` 组件编译 `identity_wrap` 与 `atecc_kek`，把 suite 2 的 ML-DSA-65 私钥用 AES-256-GCM 包装后写入 NVS：包装密钥由 ATECC608B 数据槽中的每芯片 KEK 经 HKDF-SHA256 派生，salt 与 AAD 绑定芯片序列号。软件构建和非包装 ATECC 构建不链接这些源文件。`8mb_atecc_sd` 与 `16mb_atecc_sd` 发布变体默认启用；`8mb_mbedtls_sd`、`16mb_mbedtls_sd`、4 MB 和加固变体不启用。启用前按 [ATECC_TEST.md](ATECC_TEST.md) 的配置边界写入模板、锁定配置区、写入 KEK、锁定数据区和 KEK 槽；`tools/atecc_provision` 提供完成这套流程的烧录固件，用法见该目录的 `README.md`。
 
-KEK 在配置区锁定后用 `atcab_random()` 生成并写入 `TOOTHPASTE_ATECC_KEK_SLOT`，然后锁定数据区并单独锁定 KEK 槽（`atcab_lock_data_slot`）。数据区锁定不会锁住未锁的槽，必须单独锁 KEK 槽才能阻止后续 Write 覆盖。固件运行期只读取已写入的 KEK，要求配置区和数据区都已锁定：配置区未锁时固件在启动的 RNG 自检处停止，不进入身份加载；配置区已锁但数据区未锁时 `atcab_read_zone()` 返回 `-12`，`atecc_kek` 记录错误并拒绝该 KEK。KEK 槽未单独锁定或配置不匹配时，`atecc_kek` 也拒绝该 KEK。已有 `ver=1` 身份时 `pqc_identity` 打 `WARN` 并保留明文，不阻塞启动。没有可用身份或加载 `ver=2` 时，身份初始化失败，不写明文回退。数据区锁定后 `GenKey` 只返回已有私钥对应的公钥，不生成新私钥；当前固件的新配对走 suite 2，不调用 `GenKey`。
+KEK 在配置区锁定后用 `atcab_random()` 生成并写入 `TOOTHPASTE_ATECC_KEK_SLOT`，然后锁定数据区并单独锁定 KEK 槽（`atcab_lock_data_slot`）。数据区锁定不会锁住未锁的槽，必须单独锁 KEK 槽才能阻止后续 Write 覆盖。固件运行期只读取已写入的 KEK，要求配置区和数据区都已锁定：配置区未锁时固件在启动的 RNG 自检处停止，不进入身份加载；配置区已锁但数据区未锁时 `atcab_read_zone()` 返回 `-12`，`atecc_kek` 记录错误并拒绝该 KEK。KEK 槽未单独锁定或配置不匹配时，`atecc_kek` 也拒绝该 KEK。已有 `ver=1` 身份时 `pqc_identity` 输出 `WARN` 并保留明文，不阻塞启动。没有可用身份或加载 `ver=2` 时，身份初始化失败，不写明文回退。数据区锁定后 `GenKey` 只返回已有私钥对应的公钥，不生成新私钥；当前固件的新配对走 suite 2，不调用 `GenKey`。
 
 NVS `pqcident` 格式：
 
@@ -101,7 +101,7 @@ NVS `pqcident` 格式：
 加载行为：
 
 - `ver=2` 且有 `skw`：读 KEK 解包并校验公钥。解包失败、公钥不匹配或 KEK 不可用时不生成新身份、不覆盖 NVS，`pqcIdentityReady()` 为 false，运行期 `deviceCaps()` 去掉 `PQC_IDENTITY`，suite 2 被拒，旧 v1 重连不受影响。
-- `ver=1` 且有 `sk`：有可用 KEK 时先写 `skw`、改 `ver=2`、再删 `sk`；任何一步失败保留 v1 下次启动重试。没有可用 KEK 时保留 v1 明文并打 `WARN`，不阻断启动。
+- `ver=1` 且有 `sk`：有可用 KEK 时先写 `skw`、改 `ver=2`、再删 `sk`；任何一步失败保留 v1 下次启动重试。没有可用 KEK 时保留 v1 明文并输出 `WARN`，不阻断启动。
 - 两者都没有：生成新身份。有可用 KEK 时先包装并写入 `ver=2`。没有可用 KEK 时 `pqcIdentityInit()` 返回 false，不写 `pk`、`sk`、`skw` 或 `ver`，suite 2 不可用。
 - 软件变体读到 `ver=2` 时不生成新身份，也不写 `pk`、`sk`、`ver`，日志说明需要 ATECC 固件，suite 2 不可用。
 
@@ -141,7 +141,7 @@ NVS `pqcident` 格式：
 | `PartitionFlashRegion.h/.cpp` | `FlashRegion` 的 esp_partition 实现 | esp_partition |
 | `CryptoVectors.h` | 由 `tools/storage_vectors.py` 生成的测试向量 | 无 |
 
-除 `MbedTlsCrypto`、`StorageCryptoSelfTest`、`PartitionFlashRegion` 和 `StorageConfig.h` 外，其余源文件都能在主机上跑。`SdBackend` 通过 `SdCardOps` 拿卡，主机侧是内存卡，设备侧是 SDMMC。`KeyStore` 的默认分支通过 Arduino 的 `Preferences` 读 NVS、用 `toothRngFill()` 取熵、用 `ESP_LOGx` 打日志，主机侧由 `tools/host_tests/stubs/` 顶掉这三个头。eFuse HMAC 分支直接调用 `esp_hmac_calculate()`，`storage_keystore_efuse_test` 用 `tools/host_tests/stubs_efuse/esp_hmac.h` 编译同一份源码。`tools/test_storage.sh` 用 OpenSSL 替换 crypto 后端、用一块假 NOR flash 替换 esp_partition（假 flash 会拒绝未擦除就写入，所以漏擦会直接失败）、用内存版 `Preferences` 替换 NVS，把同一份源码原生跑一遍（ASan + UBSan）。哪些源文件算“同一份”由 `components/storage/storage_sources.cmake` 定义，固件和主机测试都从它读，所以新增文件只需加一次。
+除 `MbedTlsCrypto`、`StorageCryptoSelfTest`、`PartitionFlashRegion` 和 `StorageConfig.h` 外，其余源文件都能在主机上跑。`SdBackend` 通过 `SdCardOps` 拿卡，主机侧是内存卡，设备侧是 SDMMC。`KeyStore` 的默认分支通过 Arduino 的 `Preferences` 读 NVS、用 `toothRngFill()` 取熵、用 `ESP_LOGx` 输出日志，主机侧由 `tools/host_tests/stubs/` 替换这三个头。eFuse HMAC 分支直接调用 `esp_hmac_calculate()`，`storage_keystore_efuse_test` 用 `tools/host_tests/stubs_efuse/esp_hmac.h` 编译同一份源码。`tools/test_storage.sh` 用 OpenSSL 替换 crypto 后端、用一块假 NOR flash 替换 esp_partition（假 flash 会拒绝未擦除就写入，所以漏擦会直接失败）、用内存版 `Preferences` 替换 NVS，把同一份源码原生跑一遍（ASan + UBSan）。哪些源文件算“同一份”由 `components/storage/storage_sources.cmake` 定义，固件和主机测试都从它读，所以新增文件只需加一次。
 
 `KeyStore` 管全局唯一的设备主密钥：卷头的包装密钥由它经 HKDF 派生，主密钥丢了所有卷都解不开。**读失败时不生成新密钥**，只在确认 NVS 为空盘时才生成。“只生成一次”靠一把进程级互斥锁保证，所以并发调同一实例或多个实例都只会得到同一把密钥。调用方用 `KeyStore::instance()`。存储格式和失败码见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md) 5.8，部署配置见 [STORAGE_PROVISIONING.md](STORAGE_PROVISIONING.md)。
 
@@ -153,13 +153,13 @@ NVS `pqcident` 格式：
 
 `mscSpike` 不再直接碰 `esp_partition`，也不再自带宽带缓存。它按职责分成六个文件：`mscSpike.cpp`（启动流程、事件回调、日志会话前缀、16 KiB 暂存窗口、HID-only 构建的桩）、`mscSpikeStorage.cpp`（打开或重建卷、卡事件、格式化请求）、`mscSpikeTransfer.cpp`（PSRAM 整文件路径、SD 暂存区写入与拷贝、断点续传、`UPLOADS/` 写盘、`FILE_CAPS`）、`mscSpikeMsc.cpp`（TinyUSB MSC 回调）、`mscSpikeDiskio.cpp`（diskio 驱动、pdrv 与盘符、`mscdisk::Path()`）、`mscSpikeTestFiles.cpp`（首次建卷的兼容性测试文件）。共享状态和内部函数声明放在 `mscSpikeInternal.h`。容量、剩余空间和 `max_file` 只向 `StorageManager` 要，没有第二份缓存。
 
-文件传输有两条路径。内部卷把整个文件放进 PSRAM，END 时一次写入，和不启用 SD 时的行为相同。SD 卡把分片按顺序写进卷尾暂存区，每次 FILE_ACK 前落盘并写日志，END 时拷进 `UPLOADS/` 并边拷边算 SHA-256。暂存区、日志格式和续传规则见 [FILE_TRANSFER.md](FILE_TRANSFER.md)「大文件：SD 卡暂存区」。
+文件传输有两条路径。内部卷把整个文件放进 PSRAM，END 时一次写入，和不启用 SD 时的行为相同。SD 卡把分片按顺序写入卷尾暂存区，每次 FILE_ACK 前落盘并写日志，END 时复制到 `UPLOADS/` 并边复制边算 SHA-256。暂存区、日志格式和续传规则见 [FILE_TRANSFER.md](FILE_TRANSFER.md)「大文件：SD 卡暂存区」。
 
 启动顺序不能换：自检 → `mscdisk::bind()` → `open()`（必要时 `format()`）→ `f_mount()`。`format()` 内部同步调用 `f_mkfs`，而 `f_mkfs` 会经 diskio 问 `GET_SECTOR_COUNT`；驱动没注册时 IDF 的 `ff_diskio_*` 会解引用空槽，返回 0 则 `f_mkfs` 直接 `FR_MKFS_ABORTED`。`diskIoctl(GET_SECTOR_COUNT)` 因此直接转发 `StorageManager::volumeSectors()`，不读本地副本。
 
-启用 `TOOTHBRIDGE_SD_ENABLE` 时，`open(kActive)` 先探测 SD 卡：卡检测引脚说有卡（或没配检测引脚）时初始化卡并读卷头。卡可用就用 SD 卷，无卡、卷头无效、卷属于别的设备或卡初始化失败都回退内部卷，卡的结论留在 `StorageStatus::sd_state`。**SD 卷不会被自动格式化：** 卷头有效但 FAT 挂不上时，启动路径改开内部卷并打日志。只有 App 的格式化请求或台架的 `TOOTHBRIDGE_SD_FORMAT_ON_BOOT` 会重建卡。
+启用 `TOOTHBRIDGE_SD_ENABLE` 时，`open(kActive)` 先探测 SD 卡：卡检测引脚说有卡（或没配检测引脚）时初始化卡并读卷头。卡可用就用 SD 卷，无卡、卷头无效、卷属于别的设备或卡初始化失败都回退内部卷，卡的结论留在 `StorageStatus::sd_state`。**SD 卷不会被自动格式化：** 卷头有效但 FAT 挂不上时，启动路径改开内部卷并输出日志。只有 App 的格式化请求或台架的 `TOOTHBRIDGE_SD_FORMAT_ON_BOOT` 会重建卡。
 
-`hidSetup()` 在 `tudsetup()` 之后调用 `mscSpikeStorageInit()`，它只分配一个小队列；`app_main` 的主循环每次调用 `mscSpikeStoragePoll()`。卡事件和格式化请求跑在主任务已有的 16 KiB 内部栈上。单独建一个 6 KiB 的 Storage 任务会和 hwUI 争抢最大内部块，正是 0.15.0 BOOT 键失效那类预算悬崖（见上文「hwUI 任务与内部 RAM 预算」）。BLE、USB 和 hwUI 各有自己的任务，格式化期间照常运行。
+`hidSetup()` 在 `tudsetup()` 之后调用 `mscSpikeStorageInit()`，它只分配一个小队列；`app_main` 的主循环每次调用 `mscSpikeStoragePoll()`。卡事件和格式化请求跑在主任务已有的 16 KiB 内部栈上。单独建一个 6 KiB 的 Storage 任务会和 hwUI 争抢最大内部块，正是 0.15.0 BOOT 键失效那类内部 RAM 预算问题（见上文「hwUI 任务与内部 RAM 预算」）。BLE、USB 和 hwUI 各有自己的任务，格式化期间照常运行。
 
 - 卡检测 GPIO 配成双边沿中断。ISR 只 give 一个二值信号量，去抖和切换都在主任务里做。
 - 主循环每 10 ms 轮询一次，用 `CardWatcher` 确认电平稳定 150 ms 后才报告插入或拔出。GPIO 双边沿中断仍然配置并记录边沿，主循环是它的消费者；10 ms 的轮询就是最长延迟。
@@ -169,7 +169,7 @@ NVS `pqcident` 格式：
 
 格式化请求进入同一个轮询。格式化期间 MSC 回 NOT READY，USB 保持枚举，所以安全擦除跑几分钟也不会让 HID 消失。结束前轮询重新挂载卷并 `tud_disconnect()/tud_connect()`，然后发 `FILE_FORMATTED` 和新的 `FILE_CAPS`。安全擦除先写 FORMATTING 头部，再分两段 `sdmmc_erase_sectors(..., SDMMC_ERASE_ARG)`（数据区、头部区），擦完再 `sdmmc_card_init()`。这样擦除中途断电不会留下一个能挂载的半擦除卷。部分卡只标记块，App 文案写明这是尽力擦除。
 
-`mscSpikeInit()` 在开机时对同一组向量跑一遍 mbedTLS 路径。**自检失败是硬门禁：** 密码学路径与向量不一致时，固件不会挂载或格式化任何卷，USB 卷也不会出现——打印 `storage disabled; not mounting or formatting any volume` 后直接返回。日志里的成功行是 `storage crypto self-test: pass`。
+`mscSpikeInit()` 在开机时对同一组向量跑一遍 mbedTLS 路径。**自检失败是硬性条件：** 密码学路径与向量不一致时，固件不会挂载或格式化任何卷，USB 卷也不会出现——打印 `storage disabled; not mounting or formatting any volume` 后直接返回。日志里的成功行是 `storage crypto self-test: pass`。
 
 **改密码学参数时要一起改。** tweak 构造、AAD 的范围、HKDF 的 info 字符串、字段偏移，任何一处改动都会让已格式化的卷无法解开，同时必须重新生成测试向量：
 
@@ -182,7 +182,7 @@ tools/test_storage.sh                      # 主机侧交叉验证
 
 `TOOTHBRIDGE_STORAGE_ENCRYPT=n` 时 `StorageManager` 对所有后端使用 `PassthroughXtsCipher`，扇区原样读写。`FILE_CAPS` 和串口状态里的“加密”只在软件层开启，或内部卷由 flash encryption 加密时为真。flash encryption 变体不关闭这个选项：`StorageManager` 看到 `storage` 分区标记为 `encrypted` 时只让内部卷跳过 XTS，SD 卡仍走软件加密。单独关闭会让卡和内部卷都以明文落盘。
 
-上板调试时踩过的五个坑，改这几处之前先看一眼：
+上板调试时遇到的五个问题，改这几处之前先看一眼：
 
 - **`f_mkfs()` 不需要挂载，`f_setlabel()` 需要。** `f_setlabel()` 内部调 `mount_volume()`，第一句是 `if (!FatFs[vol]) return FR_NOT_ENABLED;`，而这个工作区只有 `f_mount()` 会建。格式化钩子里两者相邻，很容易想当然 —— 症状是卷建好了但卷标永远为空，日志里 `f_setlabel failed: 12`。
 - **FAT 卷序列号不能当“卷是否重建”的判据。** FatFS 拿 `get_fattime()` 当卷序列号，板子没有 RTC，每次建卷都得到同一个 UUID。判断是否重建看日志里的 `rebuilding` / `formatted`。
@@ -199,7 +199,7 @@ tools/test_storage.sh                      # 主机侧交叉验证
 - 软件构建编译 `toothRng_soft.cpp`，调用 `esp_fill_random()`。它不链接 `esp-cryptoauthlib` 或 ATECC 后端。
 - ATECC 构建编译 `toothRng_atecc.cpp`，每次取数都调用 `atcab_random()`。它不缓存、不扩展，也不回落到 ESP32 RNG。密钥、盐、nonce、IV 和存储卷参数的随机数都走这个接口。
 
-ATECC 构建在 `SecureSession::init()` 中依次调用 `atcab_init()`、`atcab_info()`、只读诊断（启用 `TOOTHPASTE_ATECC_DIAG` 时）和 `toothRngInit()`。诊断在 RNG 门禁之前执行，因此配置区未锁的芯片也能在 UART 上留下配置区、锁定状态和两次随机数输出。`toothRngInit()` 检查配置区已锁，并连续调用两次 `atcab_random()`。两次调用都必须成功、非全零、不是 `FF FF 00 00` 重复测试序列，且两次结果不同。自检通过时打印 `RNG: ATECC608B hardware RNG self-test pass`。自检失败时 `SecureSession::init()` 返回错误，`app_main()` 关闭 SAR ADC 熵源、红灯常亮并返回。此时没有初始化 HID，也不广播 BLE。配置区未锁的芯片必须先按 [ATECC_TEST.md](ATECC_TEST.md) 用 `tools/atecc_provision` 配置并锁定。配置区已锁但数据区未锁或 KEK 槽不可用时，RNG 可用，固件继续启动。已有 v1 明文身份保留原身份并打 `WARN`，新身份生成和 `ver=2` 加载失败。
+ATECC 构建在 `SecureSession::init()` 中依次调用 `atcab_init()`、`atcab_info()`、只读诊断（启用 `TOOTHPASTE_ATECC_DIAG` 时）和 `toothRngInit()`。诊断在 RNG 自检之前执行，因此配置区未锁的芯片也能在 UART 上留下配置区、锁定状态和两次随机数输出。`toothRngInit()` 检查配置区已锁，并连续调用两次 `atcab_random()`。两次调用都必须成功、非全零、不是 `FF FF 00 00` 重复测试序列，且两次结果不同。自检通过时打印 `RNG: ATECC608B hardware RNG self-test pass`。自检失败时 `SecureSession::init()` 返回错误，`app_main()` 关闭 SAR ADC 熵源、红灯常亮并返回。此时没有初始化 HID，也不广播 BLE。配置区未锁的芯片必须先按 [ATECC_TEST.md](ATECC_TEST.md) 用 `tools/atecc_provision` 配置并锁定。配置区已锁但数据区未锁或 KEK 槽不可用时，RNG 可用，固件继续启动。已有 v1 明文身份保留原身份并输出 `WARN`，新身份生成和 `ver=2` 加载失败。
 
 运行期 `toothRngFill()` 按 32 字节分块调用 `atcab_random()`。每块都检查非全零和固定测试序列。任意一块失败或 I2C 调用失败时，整个输出缓冲区清零，调用方立即失败。所有第一方 `atcab_*` 调用持有 `toothRng` 的同一把递归互斥锁（C++ 用 `AteccGuard`）。`computeSharedSecret()` 和 `loadIfEnrolled()` 从 ECDH 命令到 `deriveAESKeyFromSecret()` 的 HKDF 命令整段持锁，避免 TempKey 或 AltKeyBuf 被其他任务覆盖。后续新增 `atcab_*` 调用必须使用这把锁，或走封装接口。
 
@@ -228,7 +228,7 @@ ATECC 构建在 `SecureSession::init()` 中依次调用 `atcab_init()`、`atcab_
 
 | 脚本 | 覆盖 | 依赖 |
 |---|---|---|
-| `tools/test_packet_gate.sh` | `packet_gate.h`：会话密钥/套件门禁、VERIFY 前置、`num_frames` 与 `frames_count` 一致性 | 无（纯 C++，CI 运行） |
+| `tools/test_packet_gate.sh` | `packet_gate.h`：会话密钥/套件检查、VERIFY 前置、`num_frames` 与 `frames_count` 一致性 | 无（纯 C++，CI 运行） |
 | `tools/test_datalen_bound.sh` | 真实 nanopb + 生成的 `toothpacket.pb.c`：`dataLen` 不能当作解码长度，解密不得越界写 | nanopb（`idf.py reconfigure` 拉下来的 `managed_components/`） |
 | `tools/test_file_begin_bounds.sh` | 真实 nanopb + 生成的 `toothpacket.pb.c`：`FileBeginPacket` 的 name/mime 容量必须容得下协议承诺的 120/40 字节，121/41 字节仍被拒 | nanopb（同上） |
 
@@ -244,7 +244,7 @@ ATECC 构建在 `SecureSession::init()` 中依次调用 `atcab_init()`、`atcab_
 | `LOG_BUILD_TESTING` | INFO。SESSION 与 BLE_AUTH 两个 tag 压到 ERROR，减少配对细节 |
 | `LOG_BUILD_PROD` | 只输出 ERROR |
 
-原始共享密钥与会话盐是独立开关，和日志级别无关。默认关闭，需要逐字节比对时用 `idf.py menuconfig` 打开 `ToothBridge → Print raw session secrets`（`CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS`）并重新编译。这个值写进当前构建的 `sdkconfig_<变体>`，那个文件已 gitignore，本机打开不会进版本库。入库的 `firmware/sdkconfig` 与 `sdkconfig.defaults*` 若打开它，`tools/check_crypto_policy.py` 会失败。打开后得到的串口日志不能外传。
+原始共享密钥与会话盐是独立开关，和日志级别无关。默认关闭，需要逐字节比对时用 `idf.py menuconfig` 打开 `ToothBridge → Print raw session secrets`（`CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS`）并重新编译。这个值写入当前构建的 `sdkconfig_<变体>`，那个文件已 gitignore，本机打开不会进版本库。入库的 `firmware/sdkconfig` 与 `sdkconfig.defaults*` 若打开它，`tools/check_crypto_policy.py` 会失败。打开后得到的串口日志不能外传。
 
 `configure_log_levels()` 必须在 `initArduino()` 之后调用——Arduino 初始化会把日志级别重置（`main.cpp` 有注释说明）。发布固件前切到 `LOG_BUILD_PROD`。
 
@@ -260,7 +260,7 @@ ATECC 构建在 `SecureSession::init()` 中依次调用 `atcab_init()`、`atcab_
 
 ## 日志里的会话编号
 
-固件不分配 `s<n>`。发射端把编号放在 AUTH 的 `DataPacket.clientSessionId` 里（见 [PROTOCOL.md](PROTOCOL.md)），固件收到后写进本连接后续第一方日志行：`s=3 conn=1 disconnected`。规则如下：
+固件不分配 `s<n>`。发射端把编号放在 AUTH 的 `DataPacket.clientSessionId` 里（见 [PROTOCOL.md](PROTOCOL.md)），固件收到后写入本连接后续第一方日志行：`s=3 conn=1 disconnected`。规则如下：
 
 - 连接建立到 AUTH 之间，以及客户端没提供时，打印 `s=-`。
 - 断开行保留编号，之后回到 `s=-`。
@@ -276,7 +276,7 @@ BOOT 键（GPIO0）由 `hwUI` 组件自己的 FreeRTOS 任务 `hwUITask` 每 10 
 | 操作 | 行为 |
 |---|---|
 | 单击 | 仅在 PAIRING 状态下有效：经 USB HID 重发一次本机配对码（打字输出可能不完整，这是补发手段） |
-| 长按 10 秒 | 进入配对模式。约 5 秒后，suite-2 配对码（身份承诺）被打进当前聚焦的文本框 |
+| 长按 10 秒 | 进入配对模式。约 5 秒后，suite-2 配对码（身份承诺）被输入到当前聚焦的文本框 |
 | 双击 | `hwUI` 能识别该事件，当前无绑定 |
 
 长按时长等常量在 `hwUI/hwUI.cpp` 顶部。
@@ -300,7 +300,7 @@ BOOT 键（GPIO0）由 `hwUI` 组件自己的 FreeRTOS 任务 `hwUITask` 每 10 
 
 `hidSetup()` 这一行含 TinyUSB 和键盘任务的 13180 B。`mscSpikeInit()` 自己占 5580 B，其中 `bringUpVolume()` 一项 4872 B，加密自检 376 B，其余在 `StorageManager` 构造和 diskio 绑定时分配，部分在退出前已归还。`bleSetup()` 的 PQC 身份和 NimBLE 占约 126.9 KB，是最大的一块。
 
-坏范围落在 `6a3dd80..0f5e80a` 的存储提交里。存储层的 5.6 KB 永久占用把预算压到刚好不够：创建任务时最大连续块 7680 B，比需要的约 8312 B 少 630 B。这不是某一行写错，是一道预算悬崖。`bleSetup()` 之后只剩 16607 B，任何一个几 KB 的新增占用都会踩到。0.15.0 没有存储层，同一位置够一块 8 KiB 栈。
+坏范围落在 `6a3dd80..0f5e80a` 的存储提交里。存储层的 5.6 KB 永久占用把预算压到刚好不够：创建任务时最大连续块 7680 B，比需要的约 8312 B 少 630 B。这不是某一行写错，而是内部 RAM 预算不足。`bleSetup()` 之后只剩 16607 B，任何一个几 KB 的新增占用都会触发问题。0.15.0 没有存储层，同一位置够一块 8 KiB 栈。
 
 **第一次修复：让任务装得下。**
 
@@ -339,7 +339,7 @@ BOOT 键（GPIO0）由 `hwUI` 组件自己的 FreeRTOS 任务 `hwUITask` 每 10 
 
 最后一行来自 `main.cpp` 在 `hwUIBegin()` 之后的常驻日志 `internal heap after boot: free=… largest=…`，不需要重新埋点就能看到余量。8 KiB 的连续请求现在有约 2.8 倍余量。
 
-**验收（最终固件，2026-12-09）。** 三关都过：
+**验收（最终固件，2026-12-09）。** 三项都通过：
 
 1. 不接 BLE 客户端，长按 BOOT 15 秒，LED 黄变紫；日志出现 `Entering pairing mode` 与 `Pairing commitment: …`。
 2. suite-2 重新认证 + VERIFY/PONG + 256 KB 文件传输 PASS，主机侧 SHA-256 一致；吞吐 14.3 KiB/s（0.11.1 基线 14.2 KiB/s，无可测退化）。
@@ -362,7 +362,7 @@ LED 驱动是 `rgbRMT` 组件，状态由 `stateManager` 的回调着色，主�
 |---|---|---|
 | 橙 | NOT_CONNECTED | 广播中，等待连接 |
 | 黄（暗） | UNPAIRED | 已连接，对端未认证 |
-| 紫闪 1 s → 常紫 | PAIRING | 配对模式：闪紫约 5 s 后配对码经 USB 打出，常紫 = 等待对端身份 |
+| 紫闪 1 s → 常紫 | PAIRING | 配对模式：闪紫约 5 s 后配对码经 USB 输出，常紫 = 等待对端身份 |
 | 青（暗） | READY | 认证完成，可接收加密数据 |
 | 红闪 0.5 s | DISCONNECTED | 对端断开（异常断开自动重新广播） |
 | 蓝闪 0.5 s | DROP | 包被丢弃：长度不足 / 队列满 / 解密失败——排障时最有用的信号 |

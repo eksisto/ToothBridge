@@ -90,7 +90,7 @@ idf.py -B build_8mb_atecc_sd \
   build
 ```
 
-烧录前先按 [ATECC_TEST.md](ATECC_TEST.md) 用 `tools/atecc_provision` 配置并锁定 ATECC608B。配置区未锁的芯片无法启动 ATECC 固件：固件在 RNG 自检处停止，红灯常亮，不枚举 HID，也不广播 BLE。要只读查看未配置芯片，先刷带 `TOOTHPASTE_ATECC_DIAG` 的构建；诊断会在 RNG 门禁之前打印配置区、锁定状态和两次随机数结果。16 MB 版使用 `partitions_16mb_storage.csv`，8 MB 版使用 `partitions_8mb_storage.csv`；应用偏移都是 `0x10000`。
+烧录前先按 [ATECC_TEST.md](ATECC_TEST.md) 用 `tools/atecc_provision` 配置并锁定 ATECC608B。配置区未锁的芯片无法启动 ATECC 固件：固件在 RNG 自检处停止，红灯常亮，不枚举 HID，也不广播 BLE。要只读查看未配置芯片，先刷带 `TOOTHPASTE_ATECC_DIAG` 的构建；诊断会在 RNG 自检之前打印配置区、锁定状态和两次随机数结果。16 MB 版使用 `partitions_16mb_storage.csv`，8 MB 版使用 `partitions_8mb_storage.csv`；应用偏移都是 `0x10000`。
 
 ## 编译 SuperMini 固件
 
@@ -150,7 +150,7 @@ idf.py -B build_supermini -p /dev/ttyACM0 flash   # 端口按实际情况替换
 
 烧录约半分钟。esptool 写入三块内容并逐块校验：bootloader（0x0）、分区表（0x8000）、应用（0x10000）。应用约 0.78 MB，应用分区容量 1.5 MB。
 
-不想掐按键时机的话，先挂一个等端口的循环，再去做按键动作：
+不想精确把握按键时机的话，先运行一个等待端口的循环，再去做按键动作：
 
 ```bash
 while [ -z "$port" ]; do port=$(ls /dev/ttyACM* 2>/dev/null | head -1); sleep 1; done
@@ -162,7 +162,7 @@ idf.py -B build_supermini -p "$port" flash
 烧录结束的自动复位可能仍停在下载模式（2026-11-25 实测发生过：设备停在 `Espressif USB JTAG/serial debug unit`，不跑固件）。这些软件手段都无效：`esptool run --after hard_reset` 复位后芯片又弹回下载模式，`--after no_reset` 的 stub 跳转也不行（经 USB 线的 RTS/DTR 复位只会把芯片重新拉进下载模式）。只有物理操作能退出：
 
 - 按一下 RESET 键；
-- 或者把板子 USB 拔掉重插（不用摸板子上的键，同样有效）。
+- 或者把板子 USB 拔掉重插（不用按板子上的键，同样有效）。
 
 烧录纪律的完整版见 `.agents/skills/esp32-flashing/SKILL.md`。
 
@@ -326,7 +326,7 @@ python3 tools/check_firmware_layout.py --assets <目录>
   --public-key web/src/services/firmware/firmwarePublicKey.json
 ```
 
-私钥文件只存 32 字节 seed，权限 600，不要入库，也不要放进 `--out-dir`。公钥文件入库，指纹写进发布说明。私钥一旦丢失就只能换公钥：已发布版本的清单都通不过验证，用户必须更新应用。
+私钥文件只存 32 字节 seed，权限 600，不要入库，也不要放进 `--out-dir`。公钥文件入库，指纹写入发布说明。私钥一旦丢失就只能换公钥：已发布版本的清单都通不过验证，用户必须更新应用。
 
 正式发布由 `.github/workflows/firmware-release.yml` 完成，由 `fw-v*` tag 触发，分 build、sign、release 三个 job。sign job 从 `FIRMWARE_SIGNING_KEY` secret 读私钥，签完用内置公钥验一遍。release job 在上传前再验一遍。tag 构建前必须先配好这个 secret，否则会在 sign job 失败。`fw-v` 前缀与桌面端的 `app-v` 分开，两个 workflow 各自创建自己的 Release，不会抢同一个 Release 对象。
 
@@ -358,4 +358,4 @@ idf.py -B build_4mb flash monitor
 
 **想删掉重来？** 删 `build_supermini/` 和 `sdkconfig_supermini` 都安全，它们都是生成物。重新构建时带全 `-D` 参数。
 
-**`idf.py monitor` 没有输出，还刷出 `waiting for download`？** 正常，别用 monitor 判断固件死活。实测（2026-11-25，ESP32-S3）：烧录后芯片本来就在 ROM 下载模式；esp-idf-monitor 连接时会主动复位目标（源码 `send_reset` 参数，默认开启），串口随之打出 `rst:0x15 (USB_UART_CHIP_RESET)` 和 `waiting for download`。经 USB 线触发的复位并不会让芯片跑进应用——它停在下载模式，直到物理按 RESET 或重新上电。另外固件日志走 UART0（GPIO43/44，115200），原生 USB 上没有控制台，monitor 里永远看不到应用日志。判断固件状态用「烧完怎么确认」一节的命令。
+**`idf.py monitor` 没有输出，还刷出 `waiting for download`？** 正常，别用 monitor 判断固件死活。实测（2026-11-25，ESP32-S3）：烧录后芯片本来就在 ROM 下载模式；esp-idf-monitor 连接时会主动复位目标（源码 `send_reset` 参数，默认开启），串口随之输出 `rst:0x15 (USB_UART_CHIP_RESET)` 和 `waiting for download`。经 USB 线触发的复位并不会让芯片跑进应用——它停在下载模式，直到物理按 RESET 或重新上电。另外固件日志走 UART0（GPIO43/44，115200），原生 USB 上没有控制台，monitor 里永远看不到应用日志。判断固件状态用「烧完怎么确认」一节的命令。

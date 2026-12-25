@@ -39,7 +39,7 @@ UUID 在固件 `ble.h` 与网页 `BLEContext.tsx` 各定义一份，必须同步
 
 **配对标签（固件 ≥ 0.14.0）**：标签是 `SHA-256(base64(对端未压缩公钥))` 的前 16 字节，转成 32 个小写十六进制字符——即对上面那串 88 字符 ASCII 直接做 SHA-256。0.13.0 及更早使用 48 位旧标签，升级后旧登记无法换算，固件会丢弃整张配对表，发射端必须重新配对。`ResponsePacket.caps` 的 `PAIRING_LABEL_SHA256` 位表示设备使用新标签，发射端据此区分「从未配对」和「旧配对已失效」。
 
-**Suite 2 配对（固件 ≥ 0.15.0）**：新配对不再生成或传输 P-256 公钥。板子把 ML-DSA-65 身份包放在只读身份分片里，经 HID 只打出 `base64(SHA-256(身份包))` 的 44 字符承诺值。发射端读分片、自己算哈希、与用户输入的承诺值比对（Caps Lock 导致的大小写翻转仍做反转重试），一致后生成自己的 ML-DSA-65 身份并开始 suite 2 握手。身份包格式与握手见「Suite 2 纯 PQC 身份」。旧发射端仍可按上面的 P-256 流程连接 0.15.0 之前的登记，但 0.15.0 起不再接受 v1/v2 **新配对**。
+**Suite 2 配对（固件 ≥ 0.15.0）**：新配对不再生成或传输 P-256 公钥。板子把 ML-DSA-65 身份包放在只读身份分片里，经 HID 只输出 `base64(SHA-256(身份包))` 的 44 字符承诺值。发射端读分片、自己算哈希、与用户输入的承诺值比对（Caps Lock 导致的大小写翻转仍做反转重试），一致后生成自己的 ML-DSA-65 身份并开始 suite 2 握手。身份包格式与握手见「Suite 2 纯 PQC 身份」。旧发射端仍可按上面的 P-256 流程连接 0.15.0 之前的登记，但 0.15.0 起不再接受 v1/v2 **新配对**。
 
 ### 重连（已配对）
 
@@ -71,7 +71,7 @@ VERIFY 包的明文大小：v1 为 22 字节（`packetID` 之外的 16 字节 no
 | info | ASCII 字符串 `aes-gcm-256` |
 | 输出 | 32 字节 AES-256-GCM 密钥 |
 
-会话密钥每次连接都变。发射端**必须**收到 CHALLENGE 通知才能派生出匹配密钥，收不到就派生不出。连接验证（见上节）把"两侧各算各的"这类静默失败提前到连接时暴露。会话中途仍可能出现解密失败（如密钥中途失效），由 DECRYPT_FAILED 通知兜底（见下文 ResponsePacket）。
+会话密钥每次连接都变。发射端**必须**收到 CHALLENGE 通知才能派生出匹配密钥，收不到就派生不出。连接验证（见上节）把"两侧各算各的"这类静默失败提前到连接时暴露。会话中途仍可能出现解密失败（如密钥中途失效），由 DECRYPT_FAILED 通知处理（见下文 ResponsePacket）。
 
 ## 数据包格式
 
@@ -99,7 +99,7 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 消息由 CHALLENGE 盐和 ML-DSA 签名保护；板子发出的明文分片放在
 `ResponsePacket.handshakeData` 里。
 
-### 数据门禁（DATA_PACKET 的接收条件）
+### 数据接收条件（DATA_PACKET）
 
 固件在接触密文之前先判三件事，任一不满足就丢弃整包（LED 蓝灯，不回加密内容）：
 
@@ -118,7 +118,7 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 既不会引起越界读，也不会被当成明文长度。
 
 `clientSessionId` 同样只在 AUTH 包上有语义，其余报文忽略。它不加密、不签名，也不参与
-任何决定：固件只把十进制值写进自己的日志，用来把 WebView、Rust、固件三层按同一个
+任何决定：固件只把十进制值写入自己的日志，用来把 WebView、Rust、固件三层按同一个
 `s<n>` 过滤（见 [OBSERVABILITY.md](OBSERVABILITY.md)）。它是客户端提供的值，不能当作
 身份。旧固件忽略这个未知字段，新固件收到缺省值打印 `s=-`，两种情况的握手结果都不变。
 
@@ -158,7 +158,7 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
 文本输入（`keyboardPacket`）只承载 US ASCII。固件把每个字节当作 US 布局的字符码查表
 （`IDFHIDKeyboard::press` 与 `keyboardLayout/KeyboardLayout_en_US.cpp`）：`0x80`–`0x87` 被当成单独的
 修饰位，`0x88` 及以上减去 `0x88` 后当作 HID usage 直接按下（`0xE4` → `0x5C`、`0xB0` → Enter），
-所以打出来的是无关按键。可打的字节是可打印 ASCII（`0x20`–`0x7E`）加上 `\b`、`\t`、`\n`
+所以输出的是无关按键。可输出的字节是可打印 ASCII（`0x20`–`0x7E`）加上 `\b`、`\t`、`\n`
 三个编辑控制符。发射端先剔除其余码点并提示用户，再按 UTF-8 字节切块，每包不超过 180 B
 （字段容量 190 B 含结尾 NUL）。`length` 是实际字节数。
 
@@ -206,7 +206,7 @@ suite 2 的 HANDSHAKE_PACKET 例外：`encryptedData` 直接是明文 `Handshake
   而不是截断或回绕：
 
   `maxFile` 还取决于请求里的 `FileCapsRequest.streaming`。固件 0.17.0 起，SD 卡可以把文件
-  先写进暂存区再拷进卷，单文件上限是该区和剩余空间的较小值。只有 `streaming=true` 的请求
+  先写入暂存区再复制到卷，单文件上限是该区和剩余空间的较小值。只有 `streaming=true` 的请求
   拿到这个上限。不带该标志（或整个请求为空，即 0.16.x 的客户端）得到的是不超过 PSRAM 缓冲
   的值，旧 App 的固定超时不会因为卡大而被拉长。
 
@@ -268,7 +268,7 @@ DECRYPT_FAILED 的节流按连接计。密钥不一致时按键连发会让失�
 3. App 按 `maxChunk` 分片发送。内部卷把分片复制进 PSRAM。SD 卡写入卷尾的暂存区，
    主机看到的仍是旧卷。每 8 片（或最后一片）固件先写暂存数据并写暂存日志，再回 FILE_ACK。
    ACK 里的 `received` 是被接受的 offset，App 记录下来作为断点。
-4. App 发 `fileEndPacket{sha256}`。内部卷校验摘要后写盘。SD 卡把暂存区的字节拷进
+4. App 发 `fileEndPacket{sha256}`。内部卷校验摘要后写盘。SD 卡把暂存区的字节复制到
    `UPLOADS/<name>`，边拷贝边算摘要。写完后断开 USB MSC、重新枚举，回 FILE_OK。
 5. App 刷新 FILE_CAPS；目标机打开 ToothBridge 磁盘即可看到 `UPLOADS/` 下的文件。
 
@@ -467,7 +467,7 @@ Suite 2 不再使用 ECDH：身份是 ML-DSA-65（FIPS 204）签名，密钥交�
 | 12 | 1952 | ML-DSA-65 公钥 |
 
 - **配对标签** = `SHA-256(身份包)` 的前 16 字节，32 个小写十六进制字符。与 ECDH 配对标签共用 `SlotManager` 的 32 字符格式。
-- **配对承诺值** = `base64(SHA-256(身份包))`，44 字符（含末尾 `=`）。板子经 HID 打出，用户输入到发射端；发射端读 13 个身份分片、拼接、算同一哈希并比对。Caps Lock 翻转仍做大小写反转重试。
+- **配对承诺值** = `base64(SHA-256(身份包))`，44 字符（含末尾 `=`）。板子经 HID 输出，用户输入到发射端；发射端读 13 个身份分片、拼接、算同一哈希并比对。Caps Lock 翻转仍做大小写反转重试。
 - 板子身份包经只读 GATT 分片读取；发射端的身份包在握手消息 `CLIENT_IDENTITY` 里发送。板子只保存发射端的标签，不保存其公钥。
 
 ### 握手时序
@@ -488,7 +488,7 @@ Suite 2 不再使用 ECDH：身份是 ML-DSA-65（FIPS 204）签名，密钥交�
   |    后续 DATA_PACKET 使用 cryptoSuite=2               |
 ```
 
-顺序是固定的：板子必须收到 `CLIENT_IDENTITY` 才能把客户端身份写进 BOARD_SIG。所有 suite 2 握手分片都是明文 `HandshakePacket`，装在 `HANDSHAKE_PACKET`（发射端 → 板子）或 `HANDSHAKE_FRAGMENT`（板子 → 发射端）里，`cryptoSuite=2`。此时还没有共享密钥，消息由 salt 和签名保护。
+顺序是固定的：板子必须收到 `CLIENT_IDENTITY` 才能把客户端身份写入 BOARD_SIG。所有 suite 2 握手分片都是明文 `HandshakePacket`，装在 `HANDSHAKE_PACKET`（发射端 → 板子）或 `HANDSHAKE_FRAGMENT`（板子 → 发射端）里，`cryptoSuite=2`。此时还没有共享密钥，消息由 salt 和签名保护。
 
 整套 suite 2 握手有 15 秒总时限（固件 `v3Poll`），单条消息仍受 5000 ms 重组超时限制；超时后固件进入失败状态并拒绝数据，断开或新的 AUTH 才能重来。
 
@@ -561,7 +561,7 @@ Suite 2 的握手不依赖任何经典公钥：被动录制的流量在 ML-KEM-1
 
 ## 发布清单
 
-固件发布资产旁边有两个文件，与 `ToothBridgeFirmware_*.bin` 一起挂在 GitHub Release 上。它们不是 BLE 协议的一部分，但网页/桌面端的更新界面按它们判断资产来源。要刷自己编译的固件时走界面里的「本地固件文件」入口，它不读这两个文件，只对镜像本身做结构检查。
+固件发布资产旁边有两个文件，与 `ToothBridgeFirmware_*.bin` 一起放在 GitHub Release 上。它们不是 BLE 协议的一部分，但网页/桌面端的更新界面按它们判断资产来源。要刷自己编译的固件时走界面里的「本地固件文件」入口，它不读这两个文件，只对镜像本身做结构检查。
 
 `manifest.json`：
 
@@ -620,4 +620,4 @@ Suite 2 的握手不依赖任何经典公钥：被动录制的流量在 ML-KEM-1
 
 `tools/ble_latency.py` 只读测量链路往返：按服务 UUID 连接，打印协商后的 ATT MTU，在连接后立即和等待 2 秒后各连续读 10 次 MAC 特征，输出每次耗时与中位数。它不发 AUTH、不改固件状态，用于对比连接参数更新前后的读时延。
 
-不敲键盘的验证模式：`--verify-only` 只做 AUTH → CHALLENGE → VERIFY/PONG 并打印固件版本与 `caps`；`--handshake-dummy N` 发送 N 字节假握手消息验证分片重组；`--handshake-partial` 只发第一片、保持连接 6.5 秒验证超时释放；`--handshake-fault` 发 `合法frag0 → 431 B frag1 → 合法frag1`，验证被拒绝的分片会丢弃整条消息（上面「分片规则与上限」的“不能续传”）；`--test-unsupported-suite` 验证未知 `cryptoSuite` 被明确拒绝；`--test-data-gate` 发 `num_frames` 与 `frames_count` 不一致的鼠标包和弱套件数据包，验证数据门禁拒绝且无 HID 输出。均可和 `--verify-only` 组合，判据在固件 UART 日志（见 [SERIAL_DEBUG.md](SERIAL_DEBUG.md)）。`--handshake-dummy` 与 `--handshake-partial` 只在 v1 模式有效（v2/suite 2 下重组器已用于握手，脚本会跳过并说明）；`--handshake-fault` 相反只在 v2/suite 2 下有效，因为它需要在真实握手序列中插入被拒绝的分片。`--two-connections` 在同一进程内连续完成两次「连接 → VERIFY/PONG → 断开 → 重连」，验证固件清理了上一个连接的握手状态。
+不敲键盘的验证模式：`--verify-only` 只做 AUTH → CHALLENGE → VERIFY/PONG 并打印固件版本与 `caps`；`--handshake-dummy N` 发送 N 字节假握手消息验证分片重组；`--handshake-partial` 只发第一片、保持连接 6.5 秒验证超时释放；`--handshake-fault` 发 `合法frag0 → 431 B frag1 → 合法frag1`，验证被拒绝的分片会丢弃整条消息（上面「分片规则与上限」的“不能续传”）；`--test-unsupported-suite` 验证未知 `cryptoSuite` 被明确拒绝；`--test-data-gate` 发 `num_frames` 与 `frames_count` 不一致的鼠标包和弱套件数据包，验证固件按数据接收条件拒绝且无 HID 输出。均可和 `--verify-only` 组合，判据在固件 UART 日志（见 [SERIAL_DEBUG.md](SERIAL_DEBUG.md)）。`--handshake-dummy` 与 `--handshake-partial` 只在 v1 模式有效（v2/suite 2 下重组器已用于握手，脚本会跳过并说明）；`--handshake-fault` 相反只在 v2/suite 2 下有效，因为它需要在真实握手序列中插入被拒绝的分片。`--two-connections` 在同一进程内连续完成两次「连接 → VERIFY/PONG → 断开 → 重连」，验证固件清理了上一个连接的握手状态。

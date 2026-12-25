@@ -5,7 +5,7 @@
 ## 当前状态
 
 - 唯一暴露在量子风险下的长期密钥是静态 ECDH。AES-256-GCM 与 SHA-256 不需要更换，AES-256 正是 CNSA 2.0 指定的对称算法。
-- 新配对走 suite 2：ML-KEM-1024 密钥建立加 ML-DSA-65 身份签名，握手不含 ECDH。固件 0.15.0 起两种加密构建都支持。
+- 新配对走 suite 2（纯后量子套件）：ML-KEM-1024 密钥建立加 ML-DSA-65 身份签名，握手不含 ECDH。固件 0.15.0 起两种加密构建都支持。
 - 升级前已配对的设备仍可按旧套件重连：suite 1（v2）是 ML-KEM-768 加 P-256 混合密钥交换，v1 是 P-256。兼容窗口关闭后只保留 suite 2。
 - 发布清单用 ML-DSA-65 签名，网页端和命令行工具用内置公钥验证，验证不通过就拒绝刷写。它防的是下载资产被替换，不保护启动过程。
 - ESP32-S3 的 ROM 只认 RSA-3072，本代芯片做不出抗量子的启动根。默认发布固件不启用安全启动与 flash encryption。
@@ -49,9 +49,9 @@ suite 2 的新配对不再生成静态 ECDH 密钥。旧配对在兼容窗口内
 
 现在标签是 `SHA-256(base64(对端未压缩公钥))` 的前 16 字节，输出 32 个小写十六进制字符。截断与格式化抽成纯函数 `firmware/components/SecureSession/pairing_label.{h,cpp}`，主机测试 `tools/test_pairing_label.sh`（ASan + UBSan）覆盖 128 位截断、长度和大小写。
 
-迁移同时修掉一个旧缺陷：AUTH 公钥的 base64 有 88 字符，旧代码把它拷进 70 字节缓冲再算标签，实际只哈希了前 69 字符。配对与重连都截断，所以表面上能用，但标签没有覆盖完整公钥。缓冲改为 96 字节（`BLE_CLIENT_PUBKEY_B64_SIZE`），新标签哈希完整 base64。旧标签本来就随本次迁移全部失效，不影响兼容。
+迁移同时修掉一个旧缺陷：AUTH 公钥的 base64 有 88 字符，旧代码把它复制到 70 字节缓冲再算标签，实际只哈希了前 69 字符。配对与重连都截断，所以表面上能用，但标签没有覆盖完整公钥。缓冲改为 96 字节（`BLE_CLIENT_PUBKEY_B64_SIZE`），新标签哈希完整 base64。旧标签本来就随本次迁移全部失效，不影响兼容。
 
-`SlotManager::LABEL_LEN` 从 12 改为 32，NVS 表加 `labelver=2`。旧表在 `load()` 时整张丢弃，软件模式同时清空 `swpkeys` 命名空间里无法再寻址的私钥。ATECC 芯片里的旧槽位不做批量擦除，旧登记在兼容窗口内仍可重连。软件模式私钥的 NVS 键改为按物理槽位命名（`pk0`…`pk7`）。ESP-IDF 的 NVS 键名上限是 15 字符，32 字符标签本身不能当键，标签仍完整保存在 `SlotManager` 的表里。LRU 容量与淘汰顺序未改：容量是 8 槽（`SlotManager::CAPACITY=8`，对应 ATECC slot 0–7），`SecureSession::MAX_PAIRED_DEVICES=5` 是未被引用的常量。
+`SlotManager::LABEL_LEN` 从 12 改为 32，NVS 表加 `labelver=2`。旧表在 `load()` 时整张丢弃，软件模式同时清空 `swpkeys` 命名空间里无法再寻址的私钥。ATECC 芯片里的旧槽位不做批量擦除，旧登记在兼容窗口内仍可重连。软件模式私钥的 NVS 键改为按物理槽位命名（`pk0`…`pk7`）。ESP-IDF 的 NVS 键名上限是 15 字符，32 字符标签本身不能当键，标签仍完整保存在 `SlotManager` 的表里。LRU（最近最少使用）的容量与淘汰顺序未改：容量是 8 槽（`SlotManager::CAPACITY=8`，对应 ATECC slot 0–7），`SecureSession::MAX_PAIRED_DEVICES=5` 是未被引用的常量。
 
 ### 固件没有签名
 
@@ -64,11 +64,11 @@ suite 2 的新配对不再生成静态 ECDH 密钥。旧配对在兼容窗口内
 | 芯片 | ESP32-S3，8 MB flash，八线 PSRAM | RAM 和 flash 足够跑 ML-KEM-768/1024 与 ML-DSA-65 |
 | ROM 安全启动 | ESP32-S3 只验 RSA-3072（IDF 5.5.4 的 S3 无 ECDSA SBv2 方案） | 这代芯片做不出抗量子的启动根 |
 | 默认构建 | `CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO=y` | 私钥已存在 NVS，PQC 继续走软件 |
-| ATECC608B（可选构建） | 只支持 ECC P-256、AES-128-GCM、SHA-256 | 无法承载 ML-KEM/ML-DSA。ATECC 发布变体默认启用身份包装（`TOOTHPASTE_ATECC_IDENTITY_WRAP=y`）：KEK 存芯片数据槽，AES-256-GCM 包装 NVS 中的 ML-DSA 私钥。芯片须按模板配置并锁定配置区、数据区和 KEK 槽。配置区未锁时 ATECC 固件在 RNG 自检处拒绝启动，配置区已锁但数据区未锁或 KEK 槽不可用时拒绝该 KEK。已有 v1 明文身份保留原身份并打 `WARN`，新身份生成和 `ver=2` 加载失败。所有 ATECC 构建的应用层密钥、盐、nonce、IV 和存储卷参数随机数来自芯片 RNG。ATECC 继续承载旧 ECDH 槽位 |
+| ATECC608B（可选构建） | 只支持 ECC P-256、AES-128-GCM、SHA-256 | 无法承载 ML-KEM/ML-DSA。ATECC 发布变体默认启用身份包装（`TOOTHPASTE_ATECC_IDENTITY_WRAP=y`）：KEK 存芯片数据槽，AES-256-GCM 包装 NVS 中的 ML-DSA 私钥。芯片须按模板配置并锁定配置区、数据区和 KEK 槽。配置区未锁时 ATECC 固件在 RNG 自检处拒绝启动，配置区已锁但数据区未锁或 KEK 槽不可用时拒绝该 KEK。已有 v1 明文身份保留原身份并输出 `WARN`，新身份生成和 `ver=2` 加载失败。所有 ATECC 构建的应用层密钥、盐、nonce、IV 和存储卷参数随机数来自芯片 RNG。ATECC 继续承载旧 ECDH 槽位 |
 | ATT MTU | 固件请求 517，单包载荷 514 字节 | ML-KEM 公钥 1184/1568 字节、ML-DSA 签名 3309 字节，必须分片 |
 | 现有包上限 | `encryptedData` 460 字节，响应 `challengeData` 150 字节 | 握手消息需要新包类型和分片，不能复用数据包 |
 
-ATECC 这一条要写明：采用硬件模式并不等于 PQC 私钥受芯片内算法保护。suite 2 的临时 ML-KEM-1024 私钥会落在 RAM 里（用完擦除）。长期 ML-DSA-65 身份私钥用芯片数据槽 KEK 包装后存 NVS，防的是只拿到 flash 的人，不防能在这块板上运行代码或操作 I2C 的人。配置区未锁时 ATECC 固件拒绝启动。配置区已锁但数据区未锁或 KEK 槽不可用时拒绝该 KEK：已有 v1 明文身份保留原身份并打 `WARN`，新身份生成和 `ver=2` 加载失败。所有 ATECC 构建的应用层随机数来自芯片 RNG，自检失败时拒绝启动，不回落到 ESP32 RNG。
+ATECC 这一条要写明：采用硬件模式并不等于 PQC 私钥受芯片内算法保护。suite 2 的临时 ML-KEM-1024 私钥会落在 RAM 里（用完擦除）。长期 ML-DSA-65 身份私钥用芯片数据槽 KEK 包装后存 NVS，防的是只拿到 flash 的人，不防能在这块板上运行代码或操作 I2C 的人。配置区未锁时 ATECC 固件拒绝启动。配置区已锁但数据区未锁或 KEK 槽不可用时拒绝该 KEK：已有 v1 明文身份保留原身份并输出 `WARN`，新身份生成和 `ver=2` 加载失败。所有 ATECC 构建的应用层随机数来自芯片 RNG，自检失败时拒绝启动，不回落到 ESP32 RNG。
 
 ## 密钥建立与握手
 
@@ -135,7 +135,7 @@ K_sess = HKDF-SHA256(
 
 与 v1 相比只多了两步：板子下发临时 KEM 公钥，发射端回封装密文。AUTH 与 CHALLENGE 完全复用。对端是旧固件时，CHALLENGE 里没有 `caps`，发射端按 v1 继续，不发新消息。
 
-KEM_PUB 用 K0 加密，目的是让主动攻击者无法替换它。没有这个绑定，中间人可以塞入自己的公钥，让双方各算各的。
+KEM_PUB 用 K0 加密，目的是让主动攻击者无法替换它。没有这个绑定，中间人可以插入自己的公钥，让双方各算各的。
 
 v2 只在软件加密构建提供。ATECC 构建不启用 v2：`ss_static` 留在 TempKey，组合器需要它在 RAM，caps 只声明分片传输位。硬件模式仍是 v1，直到评估导出共享秘密或换支持 PQC 的安全芯片。
 
@@ -150,8 +150,8 @@ v1 是原始 P-256 静态 ECDH 流程，只服务升级前已配对的设备。
 Suite 2 的配对使用承诺制：
 
 1. 板子生成身份密钥包，放进新增的只读 GATT 特征值。
-2. 板子把 `SHA-256(公钥包)` 的 base64（44 字符）经 HID 打出。
-3. 发射端读特征值，自己算哈希，与打出来的值比对。一致才接受。
+2. 板子把 `SHA-256(公钥包)` 的 base64（44 字符）经 HID 输出。
+3. 发射端读特征值，自己算哈希，与设备输出的值比对。一致才接受。
 
 带外信道的带宽从此与密钥长度无关。用户的动作从「复制粘贴 44 个字符」变成「确认」，少一步出错机会。Caps Lock 导致的大小写翻转在 base64 承诺值上仍会出现，保留现有的反转重试逻辑。
 
@@ -163,7 +163,7 @@ P-256 公钥粘贴流程只存在于 0.15.0 之前的固件配对。发射端按
 
 临时 KEM 只保护会话内容，不保护身份。静态私钥泄露后，攻击者仍能冒充该主机向板子注入按键，只是解不开过去的会话。身份的抗量子由 suite 2 提供。
 
-Suite 2 的握手不依赖任何经典公钥：被动录制的流量在 ML-KEM-1024 被破前不可解，身份替换由 ML-DSA-65 签名阻止。它仍不保护「配对时被完全冒充」的场景。发射端只有板子的 HID 承诺值作为带外锚点。如果用户跳过承诺值比对，安全性退化为 TOFU。UI 必须把承诺值比对做成配对流程的必经步骤。
+Suite 2 的握手不依赖任何经典公钥：被动录制的流量在 ML-KEM-1024 被破前不可解，身份替换由 ML-DSA-65 签名阻止。它仍不保护「配对时被完全冒充」的场景。发射端只有板子的 HID 承诺值作为带外锚点。如果用户跳过承诺值比对，安全性退化为 TOFU（首次使用即信任）。UI 必须把承诺值比对做成配对流程的必经步骤。
 
 BLE 链路层不作为安全边界。`CONFIG_BT_NIMBLE_SM_LVL=0` 保持不变，安全仍在应用层。
 
@@ -218,7 +218,7 @@ BLE 链路层不作为安全边界。`CONFIG_BT_NIMBLE_SM_LVL=0` 保持不变，
 - `tools/sign_firmware.py sign` 读发布二进制，生成 `manifest.json`（`version`、`tag`、每个板型的 `board`/`file`/`label`/`flashSize`/`size`/`sha256`）与 `manifest.json.sig`（ML-DSA-65，base64，3309 B）。
 - 被签字节是清单的规范化形式：键排序、无空白、字段限可打印 ASCII。`tools/sign_firmware.py` 与 `web/src/services/firmware/manifest.ts` 各实现一份，`tools/test_firmware_manifest.sh` 逐字节比对两侧输出。签名前先自检一次，签完再验一次，两次都用内置公钥。非 ASCII 字符串与未知字段两侧都直接拒绝：前者会因 `ensure_ascii` 与 `JSON.stringify` 的转义规则不同而算出不同字节，后者会在丢弃字段后改变规范化结果。
 - `tools/sign_firmware.py verify` 检查签名、文件列表、长度与 SHA-256。公钥默认取仓库内 pinned 文件（漏参数不会变成「跳过签名验证」），`--expected-fingerprint` 可再锁定指纹。同一命令可用于发布产物和用户手里的下载目录。
-- `tools/firmware_signing_key.py init` 生成 ML-DSA-65 密钥对。私钥文件只存 32 字节 seed（ML-DSA 的密钥生成对该 seed 是确定性的，备份 seed 即备份签名身份），权限 600，不入库。公钥连同其 SHA-256 指纹写进 `web/src/services/firmware/firmwarePublicKey.json`，随应用发布。发布用私钥放在仓库外（本机为 `~/.config/toothbridge/firmware-signing.json`），CI 从 `FIRMWARE_SIGNING_KEY` secret 读取。公钥指纹写进发布说明。
+- `tools/firmware_signing_key.py init` 生成 ML-DSA-65 密钥对。私钥文件只存 32 字节 seed（ML-DSA 的密钥生成对该 seed 是确定性的，备份 seed 即备份签名身份），权限 600，不入库。公钥连同其 SHA-256 指纹写入 `web/src/services/firmware/firmwarePublicKey.json`，随应用发布。发布用私钥放在仓库外（本机为 `~/.config/toothbridge/firmware-signing.json`），CI 从 `FIRMWARE_SIGNING_KEY` secret 读取。公钥指纹写入发布说明。
 - `web/scripts/fetch-firmware.mjs` 在构建期取最新的 `fw-v*` Release，先验 `manifest.json` 的签名，再逐个下载二进制并比对 SHA-256。签名或哈希不通过就整轮失败，不回退到旧清单：回退会让被篡改的发布源更容易绕过检查。离线开发用 `FIRMWARE_SOURCE_DIR=<dir>` 读本地目录，走同一套校验。校验用内置公钥，所以本地目录里的清单也得由对应私钥签，没有发布私钥的贡献者要换成自己的密钥对（[WEBAPP.md](WEBAPP.md)「用自己的密钥离线联调」）。
 - `UpdateOverlay` 在加载时再验一次签名（`/firmware/manifest.json` 里带 `signature` 字段），刷写前对下载到的字节再验一次哈希。签名验证不通过时板型列表为空，无法选中任何镜像。
 - `UpdateOverlay` 另有一个「本地固件文件」来源，给自建固件用。它和 Release 镜像只能选一个，不共享状态，写入后清空选择，所以不会留下「关了校验忘了开」的状态。本地文件没有签名可验，只做结构检查（`web/src/services/firmware/image.ts`：镜像头、分区表魔数、头部声明的 flash 容量、文件大小），Release 镜像的验证强度不变。
@@ -242,7 +242,7 @@ BLE 链路层不作为安全边界。`CONFIG_BT_NIMBLE_SM_LVL=0` 保持不变，
 **信任链与容量预算**
 
 - 当前启动链是 ROM → IDF 二级 bootloader（Secure Boot V2，下称 SBv2，RSA-3072）→ app。ROM 不认 ML-DSA/LMS，PQ 签名验证只能从应用层开始。
-- IDF 二级 bootloader 默认分区表偏移 0x8000，空间上限 32 KB。当前 8 MB 构建的 bootloader 为 22,272 B，开 SBv2 后只剩约 6 KB。放不下签名验证代码时，先把分区表挪到 0x11000（上限 64 KB）。仍不够再做第三级 boot manager，不要硬塞。
+- IDF 二级 bootloader 默认分区表偏移 0x8000，空间上限 32 KB。当前 8 MB 构建的 bootloader 为 22,272 B，开 SBv2 后只剩约 6 KB。放不下签名验证代码时，先把分区表挪到 0x11000（上限 64 KB）。仍不够再做第三级 boot manager，不要强行放入。
 - 第三级 boot manager 要自己完成镜像加载、MMU/cache 配置和跳转，工作量大。只有需要 A/B 或 ML-DSA-65 时才采用。
 - ESP32-S3 的 SBv2 只有 RSA-3072，不要按 ECDSA 设计。
 

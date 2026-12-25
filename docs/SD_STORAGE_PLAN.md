@@ -189,7 +189,7 @@ mscSpike / BLE → FatFS → diskio.read/write → SecureBlockDevice
 | `StorageManagerDevice.h/.cpp` | 设备版平台注入：`storage` 分区、mbedTLS、KeyStore、SDMMC 与卡检测引脚 | 已实现 |
 | `StorageConfig.h` | 从 sdkconfig 读取引脚和选项，编译期校验 | 已实现 |
 
-`BlockDevice`、`StorageCrypto`、`VolumeHeader`、`SecureBlockDevice`、`InternalBackend`、`SdBackend` 都不依赖 IDF，可以在主机上编译测试。`SdBackend` 通过 `SdCardOps` 的函数指针拿卡，设备侧由 `StorageManagerDevice.cpp` 填 SDMMC 实现，主机侧由内存卡替换。`KeyStore` 的逻辑也是平台中立的，但它经 Arduino 的 `Preferences` 读 NVS、用 `toothRngFill()` 取熵、用 `ESP_LOGx` 打日志，所以主机侧靠 `tools/host_tests/stubs/` 里的内存实现顶掉这三个头，跑的是同一份 `KeyStore.cpp`。`tools/test_storage.sh` 用 OpenSSL、一块假 NOR flash 和内存版 `Preferences` 实现同一组接口，把同一份核心源码原生跑一遍。只有 `MbedTlsCrypto`、`PartitionFlashRegion` 与 `StorageCryptoSelfTest` 是设备专用（无主机替代）。
+`BlockDevice`、`StorageCrypto`、`VolumeHeader`、`SecureBlockDevice`、`InternalBackend`、`SdBackend` 都不依赖 IDF，可以在主机上编译测试。`SdBackend` 通过 `SdCardOps` 的函数指针拿卡，设备侧由 `StorageManagerDevice.cpp` 填 SDMMC 实现，主机侧由内存卡替换。`KeyStore` 的逻辑也是平台中立的，但它经 Arduino 的 `Preferences` 读 NVS、用 `toothRngFill()` 取熵、用 `ESP_LOGx` 输出日志，所以主机侧靠 `tools/host_tests/stubs/` 里的内存实现替换这三个头，跑的是同一份 `KeyStore.cpp`。`tools/test_storage.sh` 用 OpenSSL、一块假 NOR flash 和内存版 `Preferences` 实现同一组接口，把同一份核心源码原生跑一遍。只有 `MbedTlsCrypto`、`PartitionFlashRegion` 与 `StorageCryptoSelfTest` 是设备专用（无主机替代）。
 
 `mscSpike` 保留：
 
@@ -260,7 +260,7 @@ class StorageManager {
 
 阶段 2 已实现 `open` / `close` / `status` / `readSectors` / `writeSectors` / `flush` / `format`。阶段 3 没有把任务放进 `StorageManager`：卡电平、去抖和切换策略依赖传输状态和 USB，这些只有 `mscSpike` 知道。manager 只增加 `hasCardDetect()`、`cardPresent()`、`waitForCardEvent()`、`noteCardPresence()`、`noteSdState()`、`supportsSecureErase()`、`tryStatus()`（不阻塞的 `status()`，格式化期间供 FILE_CAPS 使用），以及 `format(..., secure_erase)`；`StorageStatus` 多一个 `supports_secure_erase` 字段，免得调用方为能力位再取一次锁。
 
-`SecureBlockDevice` 只暴露 `readSectors/writeSectors`。头部读写不经过 SBD，直接落在 backend 上。目前 `VolumeHeaderStore` 用的是普通 `read/write/sync`：每个副本写一个 512 B 扇区，走 `InternalBackend` 的 4 KB 缓存。`rawRead/rawWrite` 已经提供（由 `StorageManager` 的格式化、重建路径使用），把头部也改成裸接口是后续步骤。裸写入在动任何块之前先 flush 4 KB 数据缓存并失效缓存，避免丢掉还没写进介质的卷扇区，也避免失败后用陈旧缓存重建块。
+`SecureBlockDevice` 只暴露 `readSectors/writeSectors`。头部读写不经过 SBD，直接落在 backend 上。目前 `VolumeHeaderStore` 用的是普通 `read/write/sync`：每个副本写一个 512 B 扇区，走 `InternalBackend` 的 4 KB 缓存。`rawRead/rawWrite` 已经提供（由 `StorageManager` 的格式化、重建路径使用），把头部也改成裸接口是后续步骤。裸写入在动任何块之前先 flush 4 KB 数据缓存并失效缓存，避免丢掉还没写入介质的卷扇区，也避免失败后用陈旧缓存重建块。
 
 ### 4.4 读、写、格式化、切换
 
@@ -285,7 +285,7 @@ tudsetup() 枚举 USB
 ```
 自检 runCryptoSelfTest()            → 失败则整机不挂载、不格式化
 mscdisk::bind(manager)              → ff_diskio_get_drive + setDrive + register
-[TOOTHBRIDGE_SD_FORMAT_ON_BOOT] format(kSd)  → 台架建卷，失败只打日志
+[TOOTHBRIDGE_SD_FORMAT_ON_BOOT] format(kSd)  → 台架建卷，失败只输出日志
 bringUpVolume()                     → open(kActive)，必要时 format 内部卷，然后挂载
 createTestFiles() / UPLOADS/        → 测试文件只写内部卷
 updateFreeBytes() → setFreeBytes()  → 供 FILE_CAPS 与 max_file
@@ -295,7 +295,7 @@ tudsetup() 枚举 USB
 
 `open(kActive)` 先试 SD：卡检测引脚说有卡（或没配检测引脚）时调用 `SdBackend::init()`，卷头能读且能解开就用卡。无卡、卷头缺失、卷属于别的设备、初始化失败都回退内部卷，卡的结论留在 `status().sd_state`。
 
-`bringUpVolume()` 是唯一决定"要不要重建"的地方：`kNoVolume` / `kNeedsFormat` / `kForeign` 且后端是内部卷时重建，`kNoMedium` / `kIo` / `kCrypto` 只报告并停在 not-ready。**SD 卷从不在这里格式化**，包括卷头有效但 FAT 挂不上的情况：启动路径改开内部卷并打日志，格式化必须等 App 确认。
+`bringUpVolume()` 是唯一决定"要不要重建"的地方：`kNoVolume` / `kNeedsFormat` / `kForeign` 且后端是内部卷时重建，`kNoMedium` / `kIo` / `kCrypto` 只报告并停在 not-ready。**SD 卷从不在这里格式化**，包括卷头有效但 FAT 挂不上的情况：启动路径改开内部卷并输出日志，格式化必须等 App 确认。
 
 卡检测在阶段 3 实现，见 `mscSpikeStorageInit()` 和 `mscSpikeStoragePoll()`。数据路径上的 `open()` 仍然每次读一次 CD 电平，所以轮询和启动路径对“卡在不在”的结论一致。
 
@@ -316,7 +316,7 @@ END → 校验 SHA → tud_disconnect()
 ```
 READ(10) → s_ready? → range check against volume_sectors
          → storage.tryReadSectors(lba, buf, count)
-         → SBD: 读密文到内部 bounce → XTS 解密 → 拷给 TinyUSB
+         → SBD: 读密文到内部 bounce → XTS 解密 → 复制给 TinyUSB
 ```
 
 `offset != 0` 或 `bufsize` 不是 512 的整数倍时，先读整扇区到 bounce，再按 offset 切片。保留当前 `tud_msc_read10_cb` 的这个安全路径。
@@ -371,8 +371,8 @@ MSC 报告的容量是 `volume_sectors`，所以主机看不到头部。FatFS �
 
 实现注意：
 
-- 读：密文读到内部 bounce 缓冲，XTS 解密后拷给调用方。MSC 的 4 KB 缓冲可以直接作为输出。
-- 写：调用方缓冲先拷到 bounce 缓冲再加密，不修改 FatFS 的缓冲区。
+- 读：密文读到内部 bounce 缓冲，XTS 解密后复制给调用方。MSC 的 4 KB 缓冲可以直接作为输出。
+- 写：调用方缓冲先复制到 bounce 缓冲再加密，不修改 FatFS 的缓冲区。
 - bounce 缓冲为 8 个扇区（4 KB），多扇区读写按 8 扇区分批。
 - 所有 SBD 操作加互斥锁。卡切换时先拿锁，避免 MSC 回调和 FatFS 同时访问。
 - 卸载时清掉卷密钥、bounce 缓冲和 XTS 上下文。
@@ -516,7 +516,7 @@ AES-XTS 只提供机密性，不提供数据认证。攻击者可以：
 
 本计划第一阶段实现方案 A。方案 B 放到第五阶段的可选加固。
 
-**写放大与擦除次数。** InternalBackend 要把 512 B 扇区写进 4 KB 擦除块，只能"读整块 → 改 → 擦 → 编程"。写满整块时跳过那次读；写不满一块时该块留在缓存里，直到下一个块被载入或调用 `sync()`。代价取决于工作负载：
+**写放大与擦除次数。** InternalBackend 要把 512 B 扇区写入 4 KB 擦除块，只能"读整块 → 改 → 擦 → 编程"。写满整块时跳过那次读；写不满一块时该块留在缓存里，直到下一个块被载入或调用 `sync()`。代价取决于工作负载：
 
 - 顺序写整块（MSC 一次写 4 KB 就是这种）：每 8 个扇区一次擦除 + 一次编程。
 - 交错写两个块（FatFS 每次写文件都先改 FAT 扇区再写数据扇区）：**每写 512 B 就要一次擦除**，8 倍写放大。
@@ -985,7 +985,7 @@ storage,  data, fat,     0x310000, 0x4F0000,
 | 插卡启动 | 串口 `SD volume ready: 62333936 sectors`（32 GB 卡减去 16 个头部扇区）；主机看到 29.7 GiB、FAT32、卷标 `TOOTHBRIDGE`、RO=1，根目录有 `UPLOADS/` |
 | 主机只读 | `udisksctl` 以 `ro` 挂载，写文件报“只读文件系统” |
 | 拔卡启动 | 回退内部卷 26,480 扇区（12.9 MiB），`tools/verify_msc.sh` 全部 PASS |
-| 台架格式化 | `TOOTHBRIDGE_SD_FORMAT_ON_BOOT=y` 的固件打出 `SD volume formatted: 62333936 sectors`；随后正常固件直接打开同一张卡，不再格式化 |
+| 台架格式化 | `TOOTHBRIDGE_SD_FORMAT_ON_BOOT=y` 的固件输出 `SD volume formatted: 62333936 sectors`；随后正常固件直接打开同一张卡，不再格式化 |
 | MSC 容量 | 62,333,936 × 512 B，与卡容量减 8 KB 头部区一致 |
 
 上板时发现并修复两处实现问题：
@@ -1047,7 +1047,7 @@ storage,  data, fat,     0x310000, 0x4F0000,
 - **格式化期间保留 USB 枚举，只让 MSC 返回 NOT READY。** 计划里的“临时 pdrv + 不打扰活动卷”没有实现：活动卷在格式化开始时被释放，主机在格式化结束前读不到它。HID 一直可用，安全擦除跑几分钟也不会让键盘消失。格式结束后 `tud_disconnect()/tud_connect()` 让主机看到新容量。
 - **卡轮询和格式化放在主任务，不新建 6 KiB 的 Storage 任务。** 计划要求格式化不阻塞 BLE 包任务，主任务本来就有 16 KiB 内部栈，满足这一点。单独建任务会和 hwUI 争最大内部块，重演 0.15.0 BOOT 键失效的预算问题。
 - **没有检测引脚时不跟踪热插拔。** 存储轮询仍然存在并处理格式化请求，但插拔只在下次 `open()` 时被发现。计划 §6.2 的 `sdmmc_get_status` 轮询没有做。TF-123 有 CD 引脚，这条不影响参考板。
-- **安全擦除只发 CMD38 `SDMMC_ERASE_ARG`，并分两段擦。** 顺序是：写 FORMATTING 头部 → 擦数据区 → 擦头部区 → 重新初始化卡 → 写新卷。计划里的单段全卡擦除在擦除中途断电时，头部区可能还是旧卷头，下次启动会挂载一个半擦除的卷。分两段后，任何时刻断电都只会看到 FORMATTING 标记或没有头部，下次要求重新格式化。没有全卡覆写兜底，App 文案写明“部分卡只标记块”。
+- **安全擦除只发 CMD38 `SDMMC_ERASE_ARG`，并分两段擦。** 顺序是：写 FORMATTING 头部 → 擦数据区 → 擦头部区 → 重新初始化卡 → 写新卷。计划里的单段全卡擦除在擦除中途断电时，头部区可能还是旧卷头，下次启动会挂载一个半擦除的卷。分两段后，任何时刻断电都只会看到 FORMATTING 标记或没有头部，下次要求重新格式化。没有全卡覆写作为备用手段，App 文案写明“部分卡只标记块”。
 - **`flags` 多出两位。** 计划里的位 1–3 只有“存在 / 需要格式化 / 外来卷”：bit 6（SD 文件系统错误）用来区分“卡刚插入、正在等切换”和“卡头可读但 FAT 挂不上”；bit 7（本构建允许格式化）让禁用了 `TOOTHBRIDGE_STORAGE_ALLOW_FORMAT_SD` 的 kiosk 构建不显示一个永远被拒的入口。
 
 验收：拔卡后 5 s 内主机看到内部卷，插回后恢复 SD 卷。卡上无明文。格式化需要确认。
@@ -1084,7 +1084,7 @@ storage,  data, fat,     0x310000, 0x4F0000,
 | 续传判定（无日志 / 不匹配 / offset 超前 / 接受） | `storage::CheckResume` | `storage_sd_test.cpp` |
 | XTS 视图可绑定任意物理扇区段 | `SecureBlockDevice::begin(..., first_sector, sector_count)` | `storage_sbd_test.cpp` |
 | 暂存区读写（AES-XTS，tweak 用物理 LBA） | `StorageManager::stagingRead/stagingWrite/stagingSync` | 同上 |
-| 流式接收、END 拷贝并边拷边校验 SHA-256 | `mscSpikeTransfer.cpp` | 设备侧，见下表 |
+| 流式接收、END 复制并同时校验 SHA-256 | `mscSpikeTransfer.cpp` | 设备侧，见下表 |
 | 断点续传（BEGIN 带 offset，日志校验 id/大小/文件名哈希） | `mscSpikeBeginTransfer`、`mscSpikeCheckpointTransfer` | 设备侧 |
 | App 侧分块读取、增量 SHA-256、自动续传 | `web/src/services/fileTransfer/sha256.ts`、`BLEContext.tsx` | `npm test` + `npx vite build` |
 | 协议：BEGIN 可省 sha，END 带 sha，BEGIN 带 offset，Caps 请求带 streaming | `shared/toothpacket.proto` | 固件/前端生成代码 + 设备侧 |
@@ -1110,7 +1110,7 @@ storage,  data, fat,     0x310000, 0x4F0000,
 
 **实现细节与计划的差异**
 
-- **暂存区大小写进卷头（头部 version 2）并纳入 AAD。** 换 `CONFIG_TOOTHBRIDGE_SD_STAGING_MB`（包括 0 与非 0 互换）后旧卷挂不上：固件在挂载前比对卷头记录的 `volume_sectors` / `staging_sectors`，不等就报“需要格式化”，不自动改写。旧固件写的 v1 头部在解码阶段就被拒绝，表现相同。默认 256 MiB，超过卡容量一半时按一半算。
+- **暂存区大小写入卷头（头部 version 2）并纳入 AAD。** 换 `CONFIG_TOOTHBRIDGE_SD_STAGING_MB`（包括 0 与非 0 互换）后旧卷挂不上：固件在挂载前比对卷头记录的 `volume_sectors` / `staging_sectors`，不等就报“需要格式化”，不自动改写。旧固件写的 v1 头部在解码阶段就被拒绝，表现相同。默认 256 MiB，超过卡容量一半时按一半算。
 - **暂存日志用 CRC-32，不用 HMAC。** 日志和暂存数据都在 XTS 范围内，卡上只有密文。改动 offset/size 只能让续传落到错误的字节上，最终 SHA-256 会拒绝，不会泄漏明文。XTS 本身不提供数据完整性（5.6 节），单独给日志加 HMAC 不改变这个边界。
 - **续传 offset 放在 `FileBeginPacket.offset`，没有新增 `FILE_RESUME`。** 计划里两种做法二选一。
 - **吞吐靠连接参数，不靠加大写窗口。** 分片必须按 offset 顺序到达，加大在途写窗口会让并发写乱序。实测把连接间隔从 45 ms 降到 15 ms 就达到 53.3 KiB/s。ACK 仍是每 8 片一次。
@@ -1259,7 +1259,7 @@ storage,  data, fat,     0x310000, 0x4F0000,
 | 主机只读 | `lsblk RO`、挂载选项 | RO=1，写入被拒 |
 | 拔出回退 | 运行中拔卡 | 5 s 内看到内部卷，HID 恢复 |
 | 插入切换 | 运行中插卡 | 有效卷自动切到 SD，主机重新枚举 |
-| 传输中拔卡 | BEGIN 后拔卡 | FILE_ERROR，不挂死，重插后可继续 |
+| 传输中拔卡 | BEGIN 后拔卡 | FILE_ERROR，不会无响应，重插后可继续 |
 | 格式化 | App 确认后格式化 | 旧数据不可恢复，新卷可写 |
 | 格式化中断电 | 格式中断电 | 下次启动要求重新格式化，不挂载半成品 |
 | 掉电恢复 | 写文件中断电 | 卷可挂载或明确要求格式化，无明文 |

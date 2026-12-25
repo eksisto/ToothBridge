@@ -59,7 +59,7 @@ toothRng      → esp-cryptoauthlib（仅 ATECC 构建）
 | 组件 | 职责 |
 |---|---|
 | `ble` | NimBLE 服务端：GATT 服务与特征、收包队列、认证与分发。`ble.h` 定义固件版本号、GATT UUID 与包长上限。`ble_auth.cpp` 处理配对与认证，`ble_taskexec.cpp` 解密并分发 |
-| `SecureSession` | ECDH 密钥协商、HKDF 派生、AES-256-GCM 加解密、设备名存取。`SlotManager` 用 LRU 维护「对端身份 → 密钥槽」映射 |
+| `SecureSession` | ECDH 密钥协商、HKDF 派生、AES-256-GCM 加解密、设备名存取。`SlotManager` 用 LRU（最近最少使用）维护「对端身份 → 密钥槽」映射 |
 | `stateManager` | 全局设备状态机（见下文），状态变化驱动 LED |
 | `espHID` | TinyUSB HID 描述符（BOOT 键盘 + BOOT 鼠标 + 消费控制）、字符串/键码/鼠标输出、slowMode 延时 |
 | `IDF_USB` | 改自 Espressif 官方代码的 USB HID 类库：键盘（含多种键盘布局）、鼠标、消费控制、系统控制、Gamepad、Vendor |
@@ -82,7 +82,7 @@ toothRng      → esp-cryptoauthlib（仅 ATECC 构建）
 | NOT_CONNECTED | 广播中，无客户端 |
 | UNPAIRED | 已连接，对端未认证 |
 | PAIRING | 配对模式，等待对端公钥 |
-| READY | 握手/认证完成，LED 显示可用。**数据是否接收不取决于此状态**，而是取决于 PROTOCOL.md「数据门禁」里的三条 |
+| READY | 握手/认证完成，LED 显示可用。**数据是否接收不取决于此状态**，而是取决于 PROTOCOL.md「数据接收条件」里的三条 |
 | DISCONNECTED | 对端断开，自动重新广播；会话密钥同时清空 |
 | DROP | 包被丢弃（长度不足、队列满、无会话密钥、套件不符、解密失败）后的瞬时提示，随后回到正常状态 |
 | ERROR | 处理出错，LED 常亮数秒后复位 |
@@ -113,7 +113,7 @@ toothRng      → esp-cryptoauthlib（仅 ATECC 构建）
 
 `SlotManager` 在两条路径下都工作：把配对标签（SHA-256 截断 128 位，固件 ≥ 0.14.0；suite 2 起标签来自 ML-DSA 身份包，格式相同）映射到 ATECC key slot 或 NVS 条目，容量满时按 LRU 淘汰。标签表带 `labelver` 版本，升级后旧表整张丢弃，旧配对必须重配。容量与常量见 `SlotManager.h`。
 
-Suite 2 不依赖 ATECC 的 ECDH：板子 ML-DSA-65 私钥存 NVS `pqcident`，会话密钥用 ML-KEM-1024 临时密钥派生，两种构建都能运行。ATECC 构建仍不支持 v2（v2 的组合器需要 ECDH 共享秘密在 RAM）。ATECC 发布变体默认启用身份包装（`TOOTHPASTE_ATECC_IDENTITY_WRAP=y`），用数据槽 KEK 经 AES-256-GCM 包装身份私钥；芯片需要按 [ATECC_TEST.md](ATECC_TEST.md) 配置并锁定。配置区未锁时固件在 RNG 自检处拒绝启动。配置区已锁但数据区未锁或 KEK 槽不可用时，固件拒绝该 KEK。已有 v1 明文身份保留原身份并打 `WARN`，新身份生成和 `ver=2` 加载失败。
+Suite 2 不依赖 ATECC 的 ECDH：板子 ML-DSA-65 私钥存 NVS `pqcident`，会话密钥用 ML-KEM-1024 临时密钥派生，两种构建都能运行。ATECC 构建仍不支持 v2（v2 的组合器需要 ECDH 共享秘密在 RAM）。ATECC 发布变体默认启用身份包装（`TOOTHPASTE_ATECC_IDENTITY_WRAP=y`），用数据槽 KEK 经 AES-256-GCM 包装身份私钥；芯片需要按 [ATECC_TEST.md](ATECC_TEST.md) 配置并锁定。配置区未锁时固件在 RNG 自检处拒绝启动。配置区已锁但数据区未锁或 KEK 槽不可用时，固件拒绝该 KEK。已有 v1 明文身份保留原身份并输出 `WARN`，新身份生成和 `ver=2` 加载失败。
 
 改 `SecureSession` 时两条路径都要验证，没有硬件 ATECC 时至少要保证软件路径可编译可运行。
 
@@ -133,11 +133,11 @@ Suite 2 不依赖 ATECC 的 ECDH：板子 ML-DSA-65 私钥存 NVS `pqcident`，�
 | 存储 | 内容 | 保护 |
 |---|---|---|
 | 浏览器 IndexedDB | 每设备的 SelfPublicKey、PeerPublicKey、sharedSecret，以及保存的宏与 Duckyscript | 可选：密码 + Argon2id 派生密钥加密（`localSecurity/EncryptedStorage.ts`） |
-| 固件 NVS | 对端身份登记，软件路径下还有对端绑定的私钥。默认还包括设备主密钥 | 未加密，依赖物理安全。eFuse HMAC 变体不把主密钥写进 NVS |
+| 固件 NVS | 对端身份登记，软件路径下还有对端绑定的私钥。默认还包括设备主密钥 | 未加密，依赖物理安全。eFuse HMAC 变体不把主密钥写入 NVS |
 | 内部 `storage` 分区 | MSC 卷 `UPLOADS/` 与兼容性测试文件 | AES-256-XTS 软件加密，或 flash encryption 硬件加密 |
 | microSD 卡 | MSC 卷 `UPLOADS/` 与暂存区 | AES-256-XTS 软件加密，卷密钥由设备主密钥包装 |
 | ATECC608B（仅 V2.0） | v1/v2 ECDH 私钥（仅兼容窗口） | 芯片内生成与保存，总线只出会话密钥 |
-| 固件 NVS（`pqcident`） | suite 2 的 ML-DSA-65 身份私钥（`sk` 或包装后的 `skw`） | ATECC 发布变体启用身份包装：KEK 在 ATECC608B 数据槽，配置区、数据区和 KEK 槽锁定后读取，`skw` 用 AES-256-GCM 保护。配置区未锁时固件拒绝启动，配置区已锁但数据区未锁或 KEK 槽不可用时拒绝该 KEK。已有 v1 明文身份保留原身份并打 `WARN`，新身份生成和 `ver=2` 加载失败。软件变体仍为明文，读到 `ver=2` 不覆盖 |
+| 固件 NVS（`pqcident`） | suite 2 的 ML-DSA-65 身份私钥（`sk` 或包装后的 `skw`） | ATECC 发布变体启用身份包装：KEK 在 ATECC608B 数据槽，配置区、数据区和 KEK 槽锁定后读取，`skw` 用 AES-256-GCM 保护。配置区未锁时固件拒绝启动，配置区已锁但数据区未锁或 KEK 槽不可用时拒绝该 KEK。已有 v1 明文身份保留原身份并输出 `WARN`，新身份生成和 `ver=2` 加载失败。软件变体仍为明文，读到 `ver=2` 不覆盖 |
 
 Web BLE 上报的 MAC 是混淆过的，固件提供 MAC 读取特征返回真实 MAC，存储键用真实 MAC（`BLEContext.tsx`）。
 

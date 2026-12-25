@@ -20,7 +20,7 @@
 | `npm run dev` | 开发服务器，监听 0.0.0.0:1420（端口必须与 `src-tauri/tauri.conf.json` 的 `devUrl` 一致） |
 | `npm run build` | 生产构建，产物在 `dist/`（Tauri 打包经 `beforeBuildCommand` 调用） |
 | `npm run typecheck` | 对 `tsconfig.json` 与 `tsconfig.node.json` 各跑一次 `tsc --noEmit` |
-| `npm test` | vitest 单测（协议解包、版本门控） |
+| `npm test` | vitest 单测（协议解包、版本检查） |
 | `npm run protoc` | 从 `shared/toothpacket.proto` 重新生成 TS 协议代码（protoc-gen-es） |
 
 浏览器只在 secure context（HTTPS 或 localhost）暴露 Web Bluetooth。Firefox 不支持。Brave 桌面版默认关闭 Web Bluetooth，需在设置中开启（`navigator.bluetooth` 为 undefined 时会报 `Cannot read properties of undefined`）。
@@ -37,7 +37,7 @@ UpdateOverlay 加载时用同一套逻辑再验一次签名，刷写前对下载
 
 之所以在构建期做：Release 下载域名没有 CORS 头，浏览器拿不到文件内容。tag 在文件路径里，保证 PWA 运行时缓存不会用旧版本二进制冒充新版本。清单与二进制不预缓存（`vite.config.ts` 的 `globIgnores` 含 `firmware/**`），否则应用更新后会拿到旧签名清单。`index.html` 同样不进预缓存，理由见下一节。
 
-清单与二进制在构建时打进应用包，所以**每个 app 版本只提供它构建时最新的那个 `fw-v*` Release 的固件**。要让用户通过应用内通道拿到新固件，必须重建并发布 app，只发固件不够。手动烧录不受这个限制：`idf.py flash`、esptool 和「本地固件文件」都不读这份清单。
+清单与二进制在构建时打包进应用，所以**每个 app 版本只提供它构建时最新的那个 `fw-v*` Release 的固件**。要让用户通过应用内更新拿到新固件，必须重建并发布 app，只发固件不够。手动烧录不受这个限制：`idf.py flash`、esptool 和「本地固件文件」都不读这份清单。
 
 签名只保护下载路径：ESP32-S3 的 ROM 只验 RSA-3072，设备被物理改写 flash 后仍能启动。UI 和发布说明都不把这件事说成启动保护。
 
@@ -67,7 +67,7 @@ UpdateOverlay 加载时用同一套逻辑再验一次签名，刷写前对下载
 3. 镜像头第 4 字节的高半字节是合并时的 `--flash_size`（`0x00`=1MB … `0x40`=16MB），与芯片实测容量比对；
 4. 文件大小不超过实测容量。
 
-也可以不用网页，直接 `idf.py flash` 或 esptool 写入，见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)。固件本身不验证签名（安全启动与 flash encryption 都未启用），三种方式写进去的固件行为相同。
+也可以不用网页，直接 `idf.py flash` 或 esptool 写入，见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)。固件本身不验证签名（安全启动与 flash encryption 都未启用），三种方式写入的固件行为相同。
 
 ### 用自己的密钥离线联调
 
@@ -89,11 +89,11 @@ python3 tools/firmware_signing_key.py init \
 
 浏览器版仍注册 worker，但：
 
-- `index.html` 不进预缓存（`vite.config.ts` 的 `globIgnores`）。它按构建产物的 chunk 哈希引用资源，预缓存副本会比它引用的 chunk 活得久；旧副本一旦被拿来回导航，chunk 404，React 挂不上，窗口白屏且没有报错。
+- `index.html` 不进预缓存（`vite.config.ts` 的 `globIgnores`）。它按构建产物的 chunk 哈希引用资源，预缓存副本会比它引用的 chunk 活得久；旧副本一旦被拿来回导航，chunk 404，React 无法挂载，窗口显示空白页且没有报错。
 - `navigateFallback` 显式置为 `null`。`vite-plugin-pwa` 默认会注入 `index.html`，而 Workbox 把这条 fallback 路由注册在 `runtimeCaching` 之前、先匹配先赢，NetworkFirst 会被完全绕过，stale index 又回来了。
-- 导航走 NetworkFirst，缓存副本只作离线兜底。
+- 导航走 NetworkFirst，缓存副本只在离线时使用。
 
-`index.html` 里的内联横幅把「加载失败」说出来（新的 `index.html` 引用了不存在的 chunk），而不是留白屏；它覆盖不了「文档本身就是旧的」——那份 HTML 里还没有这段脚本。
+`index.html` 里的内联横幅把「加载失败」说出来（新的 `index.html` 引用了不存在的 chunk），而不是留下空白页；它覆盖不了「文档本身就是旧的」——那份 HTML 里还没有这段脚本。
 
 将来若发布 Windows 桌面版（源是 `http://tauri.localhost`，HTTP 允许注册 worker），这条结论要重新审视：宿主判断仍然正确，但「桌面端永远没有 worker」不再成立。
 
@@ -174,7 +174,7 @@ Web 侧生成物是 `src/services/packetService/toothpacket/toothpacket_pb.js`�
 - 生命周期、状态迁移与不变量事件走 `src/lib/diagnostics.ts` 的 `diag(level, tag, message, fields)`。它同时写 devtools 和（桌面端）Rust 日志文件，不受 `localStorage.debugLog` 影响：失败发生前用户来不及打开这个开关。
 - 普通 `console.*` 保持原策略：`warn` / `error` 转发，`console.log` 只在 `debugLog=1` 时转发，避免输入路径的明文进终端。
 - `diag()` 已经把行给了 `diag_log`，`main.tsx` 的 console 桥用 `isDiagnosticLine()` 认出这类行并跳过，否则每个事件都会在文件里出现两次。
-- 加新事件时只用白名单字段（长度、数量、MTU、caps、公开标签、reason、step、device），不要把对象、`Uint8Array` 或用户文本塞进去。
+- 加新事件时只用白名单字段（长度、数量、MTU、caps、公开标签、reason、step、device），不要把对象、`Uint8Array` 或用户文本写入日志。
 - 失败后链路若立即断开，导航栏保留「上次连接失败」条，显示分类、`step` 与设备名。它只提供重新连接和关闭，规则见 `src/services/connection/lastFailure.ts`。
 - 桌面版导航栏的「复制诊断」把环形缓冲（最近 200 行）写到剪贴板，供贴进工单。复制前按同一套字段白名单重新过滤，规则在 `src/lib/copyDiagnostics.ts`，测试在 `copyDiagnostics.test.ts`。菜单项只在桌面版出现。
 
@@ -210,4 +210,4 @@ Web 侧生成物是 `src/services/packetService/toothpacket/toothpacket_pb.js`�
 - 为什么是 0.18.0：文件传输依赖 `FileBeginPacket.offset`、`FileEndPacket.sha256` 和 `FileCapsRequest.streaming`（0.17.0 新增），握手依赖 `ResponsePacket.maxHandshakeFragmentBytes`（0.18.0 新增）。低于最低版本的固件不具备这些能力，App 在握手阶段就拒绝连接。
 - 不兼容时：连接状态置 `ConnectionStatus.unsupported`，导航栏标签是「固件版本过低」。文件页横幅显示设备上报的版本号和需要达到的最低版本，发送按钮禁用。
 - 升级要求：固件 0.17.0 改了卷头布局（version 2，见 [SD_STORAGE_PLAN.md](SD_STORAGE_PLAN.md) 5.3）。从低于 0.17.0 的固件升级后，**现有 SD 卡需要在 App 里格式化一次**，卡上原有文件会丢失。内部卷会在启动时自动重建。升级步骤见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)。
-- 连接验证（VERIFY/PONG）另有版本门控 `supportsVerify`，固件低于 0.10.0 不发 VERIFY。最低版本已经是 0.18.0，这个门控只剩探针和旧版本兼容测试在用。单测在 `packetFunctions.test.ts`（`npm test`）。
+- 连接验证（VERIFY/PONG）另有版本检查 `supportsVerify`，固件低于 0.10.0 不发 VERIFY。最低版本已经是 0.18.0，这项检查只剩探针和旧版本兼容测试在用。单测在 `packetFunctions.test.ts`（`npm test`）。

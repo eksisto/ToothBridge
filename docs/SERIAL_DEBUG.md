@@ -48,7 +48,7 @@ groups | grep dialout
 
 ### 第 2 步：抓包 30 秒
 
-空闲时 UART 没有输出，这是正常的：ESP-IDF 只在事件时打日志。不要把没有输出当成通信失败。
+空闲时 UART 没有输出，这是正常的：ESP-IDF 只在事件时输出日志。不要把没有输出当成通信失败。
 
 `tools/uart_capture.py` 给每一行加上宿主机时间戳，并默认写入仓库根目录的 `.debug/uart_latest.log`。抓包期间可以用 `tail -f` 看文件。
 
@@ -72,7 +72,7 @@ groups | grep dialout
 
 ### 第 3 步：触发日志（抓包运行期间执行，二选一）
 
-方法 A（推荐，无副作用）：BLE 连接一次，固件会打出连接和状态日志。按固件广播的服务 UUID 找设备，与具体板子无关（UUID 定义在 `components/ble/ble.h`）。bleak 装在 venv 里：
+方法 A（推荐，无副作用）：BLE 连接一次，固件会输出连接和状态日志。按固件广播的服务 UUID 找设备，与具体板子无关（UUID 定义在 `components/ble/ble.h`）。bleak 装在 venv 里：
 
 ```bash
 python3 -m venv /tmp/bleprobe-venv \
@@ -90,7 +90,7 @@ async def main():
         print("未找到广播 ToothBridge 服务的设备（板子不在广播中？先拔插一次板子 USB）")
         return
     async with BleakClient(dev) as client:
-        print(f"已连接 {dev.address}，挂 4 秒")
+        print(f"已连接 {dev.address}，保持连接 4 秒")
         await asyncio.sleep(4)
     print("已断开")
 

@@ -40,7 +40,7 @@
 ## 明确禁忌
 
 - 不读取、打印、修改或提交 `.env*`、签名私钥、设备密钥、配对材料。
-- 不把机器相关值写进提交里的文档、脚本默认值或测试判据。
+- 不把机器相关值写入提交里的文档、脚本默认值或测试判据。
 - 不手改生成或拉取的目录：`web/src/services/packetService/toothpacket/`、`firmware/components/toothPacket/*.pb.*`、`firmware/managed_components/`。
 
 ## 交付前检查
@@ -52,4 +52,4 @@
 - 固件改动：至少编译受影响的变体。动密码学时跑 `python3 tools/check_crypto_policy.py`。
 - 核心逻辑变更补测试。只改文档时不补测试。
 - 改文档前读 `.agents/skills/tech-writing` 与 `.agents/skills/portable-docs`，提交前读 `.agents/skills/commit-messages`。交付说明写改了什么、为什么、验证了什么，不写排查流水账。
-- 完整门禁以 `.github/workflows/ci.yml` 为准，本地至少跑上面与改动相关的项。
+- 完整检查以 `.github/workflows/ci.yml` 为准，本地至少跑上面与改动相关的项。

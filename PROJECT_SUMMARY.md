@@ -6,7 +6,7 @@
 
 ToothBridge 是一个硬件级 BLE 剪贴板，解决「在不装任何软件的设备上输入密码」的问题。它是 Brisk4t 的 ToothPaste 的大幅修改分支；本仓库继续开发 ESP32-S3 固件，并提供 ToothBrush 桌面客户端。用户在 ToothBrush 客户端（本仓库的 Tauri 桌面应用）里打字或控制鼠标，输入经 BLE 传给一个 ESP32-S3 小设备。设备以 USB 键盘和鼠标的身份，把内容「敲」进目标主机。BIOS、物理隔离（air-gapped）系统、公用电脑等只有键盘可用的场景都能用。
 
-数据全程用 AES-256-GCM 加密。密钥经 ECDH（P-256）与带外公钥交换协商，公钥不经 BLE 明文传输。V2.0 硬件把旧 ECDH 私钥放进 ATECC608B 安全芯片，私钥不写进 ESP32 的 flash；suite 2 的 ML-DSA-65 身份私钥在 NVS 中以 ATECC 数据槽 KEK 包装（`TOOTHPASTE_ATECC_IDENTITY_WRAP=y`）。配置区未锁的芯片无法启动 ATECC 固件，配置区已锁但数据区或 KEK 不可用时保留 v1 明文并打 `WARN`。ATECC 构建的应用层随机数来自芯片 RNG。
+数据全程用 AES-256-GCM 加密。密钥经 ECDH（P-256）与带外公钥交换协商，公钥不经 BLE 明文传输。V2.0 硬件把旧 ECDH 私钥放进 ATECC608B 安全芯片，私钥不写入 ESP32 的 flash；suite 2（纯后量子套件）的 ML-DSA-65 身份私钥在 NVS（ESP32 非易失存储）中以 ATECC 数据槽 KEK（密钥加密密钥）包装（`TOOTHPASTE_ATECC_IDENTITY_WRAP=y`）。配置区未锁的芯片无法启动 ATECC 固件，配置区已锁但数据区或 KEK 不可用时保留 v1 明文并输出 `WARN`。ATECC 构建的应用层随机数来自芯片 RNG（随机数发生器）。
 
 系统完全本地运行：无服务器、无账号、无云同步。风险边界见下文「安全模型」。
 
@@ -55,7 +55,7 @@ ESP32-S3 固件（接收端）：解密，按包类型分发
 | `npm run dev` | 启动开发服务器（0.0.0.0:1420，端口与 `src-tauri/tauri.conf.json` 的 `devUrl` 绑定）。前置脚本先从最新的 `fw-v*` GitHub Release 拉取固件二进制 |
 | `npm run build` | 生产构建，产物在 `dist/`（同样先拉固件；Tauri 打包时自动调用） |
 | `npm run typecheck` | TypeScript 类型检查（两个 tsconfig 各跑一次） |
-| `npm test` | vitest 单测（协议解包、版本门控） |
+| `npm test` | vitest 单测（协议解包、版本检查） |
 | `npm run protoc` | 从 `shared/toothpacket.proto` 重新生成 TS 协议代码 |
 
 ### ToothBrush 桌面客户端（在仓库根目录）
@@ -99,15 +99,15 @@ python3 tools/ble_probe.py
 - **协议对包大小有硬限制**，改 `shared/toothpacket.proto` 前先读 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 - **固件有两条加密路径**：软件（mbedTLS PSA）与硬件（ATECC608B），由 `CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO` 切换，`SecureSession.cpp` 用 `USE_SOFTWARE_CRYPTO` 宏区分。改加密相关代码时两条路径都要验证。
 - **固件日志默认不输出原始密钥材料**。`main/log_config.cpp` 当前为 `LOG_BUILD_DEBUG` 模式，但共享密钥与会话盐要打开 menuconfig 的 `CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS` 才会打印。发布前切到 `LOG_BUILD_PROD`。
-- **文件传输从固件 0.17.0 起支持，当前 App 要求固件 0.18.0+**。内部卷仍把整个文件放 PSRAM（SuperMini 约 1.7 MB）。SD 卡把分片写进卷尾暂存区，支持断点续传，64 MB 已实测；PSRAM 占用保持在小缓冲水平。细节和测试步骤见 [docs/FILE_TRANSFER.md](docs/FILE_TRANSFER.md)。
+- **文件传输从固件 0.17.0 起支持，当前 App 要求固件 0.18.0+**。内部卷仍把整个文件放 PSRAM（SuperMini 约 1.7 MB）。SD 卡把分片写入卷尾暂存区，支持断点续传，64 MB 已实测；PSRAM 占用保持在小缓冲水平。细节和测试步骤见 [docs/FILE_TRANSFER.md](docs/FILE_TRANSFER.md)。
 
 ## 安全模型
 
 - 发射端与接收端配对后，输入数据以 AES-256-GCM 加密传输。会话密钥每次连接重新派生。
-- V2.0 硬件：旧 ECDH 私钥只在 ATECC608B 内生成与保存，I2C 总线上只出现会话级密钥。suite 2 的 ML-DSA-65 身份私钥由 ATECC608B 数据槽中的每芯片 KEK 经 AES-256-GCM 包装后存 NVS；需要按 [docs/ATECC_TEST.md](docs/ATECC_TEST.md) 配置并锁定芯片。配置区未锁时固件拒绝启动，配置区已锁但 KEK 不可用时保留 v1 明文并打 `WARN`。所有 ATECC 构建的应用层随机数来自芯片 RNG。
+- V2.0 硬件：旧 ECDH 私钥只在 ATECC608B 内生成与保存，I2C 总线上只出现会话级密钥。suite 2 的 ML-DSA-65 身份私钥由 ATECC608B 数据槽中的每芯片 KEK 经 AES-256-GCM 包装后存 NVS；需要按 [docs/ATECC_TEST.md](docs/ATECC_TEST.md) 配置并锁定芯片。配置区未锁时固件拒绝启动，配置区已锁但 KEK 不可用时保留 v1 明文并输出 `WARN`。所有 ATECC 构建的应用层随机数来自芯片 RNG（随机数发生器）。
 - V1 / 开发板（软件路径）：私钥导出后存 NVS，物理攻击者可提取。
 - UI 端把密钥材料存 IndexedDB，可用密码 + Argon2id 派生密钥加密（与带扩展的密码管理器同做法）。若本地数据被 dump，密钥即泄漏。README「More Security / 更多安全机制」一节有讨论。桌面客户端另有 OS 钥匙串路径（`src-tauri/src/secrets.rs`）。
-- 发布清单用 ML-DSA-65 签名，二进制哈希写进清单。构建期（`web/scripts/fetch-firmware.mjs`）与刷写前（`UpdateOverlay`）各验一次，验证不通过就拒绝。签名只覆盖下载路径：ESP32-S3 的 ROM 只验 RSA-3072。默认发布固件不启用安全启动与 flash encryption，仓库另带不发布的 flash encryption 加固变体。
+- 发布清单用 ML-DSA-65 签名，二进制哈希写入清单。构建期（`web/scripts/fetch-firmware.mjs`）与刷写前（`UpdateOverlay`）各验一次，验证不通过就拒绝。签名只覆盖下载路径：ESP32-S3 的 ROM 只验 RSA-3072。默认发布固件不启用安全启动与 flash encryption，仓库另带不发布的 flash encryption 加固变体。
 - 存储卷用 AES-256-XTS 按扇区加密。默认主密钥存 NVS 明文，部署用 eFuse HMAC 变体，配置与恢复见 [docs/STORAGE_PROVISIONING.md](docs/STORAGE_PROVISIONING.md)。
 
 ## 文档索引
@@ -130,4 +130,4 @@ python3 tools/ble_probe.py
 
 - `firmware-release.yml`：`fw-v*` tag 推送时构建六个固件变体，把每个变体的三部分合并成一个镜像，检查布局，用 ML-DSA-65 对 `manifest.json` 签名，然后发布 Release。`web/scripts/fetch-firmware.mjs` 从最新的 `fw-v*` Release 拉取并验证签名。
 - `desktop-release.yml`：`app-v*` tag 推送时分别构建 ToothBrush 的 Linux 包（deb / rpm）和 Windows 包（NSIS `.exe`），再由 release job 统一发布到 Release。
-- `ci.yml`：密码策略检查、握手与 PQC 主机测试、Python 探针自检、网页类型检查与单测、Rust 桌面壳在 Linux 和 Windows 上的检查与单测、发布清单签名往返与篡改检测（`tools/test_firmware_manifest.sh`）。
+- `ci.yml`：密码策略检查、握手与 PQC（后量子密码）主机测试、Python 探针自检、网页类型检查与单测、Rust 桌面壳在 Linux 和 Windows 上的检查与单测、发布清单签名往返与篡改检测（`tools/test_firmware_manifest.sh`）。

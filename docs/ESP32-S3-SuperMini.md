@@ -85,7 +85,7 @@ WS2812 RGB LED 的 DIN 接 GP48。
 - **最安全 18 脚**：GP1、GP2、GP4、GP5、GP6、GP7、GP8、GP15、GP16、GP17、GP18、GP21、GP33、GP34、GP35、GP36、GP37、GP38 —— 按钮/传感器/LED 首选
 - **JTAG 四脚** GP39/40/41/42：不用 JTAG 调试时可当普通 GPIO
 - **FSPI 六脚** GP9–14：板上未接 SPI 外设时可自由使用（片内 flash 不走这几根线）
-- **strapping 三脚** GP3 / GP45 / GP46：上电复位瞬间需保持有效电平，勿接会拉死电平的外设
+- **strapping 三脚** GP3 / GP45 / GP46：上电复位瞬间需保持有效电平，勿接会把电平拉低的外设
 - **模拟采集**优先用 ADC1（GP1–10）；ADC2（GP11–18）在 WiFi 开启时不可用
 
 ## 板载 LED、USB 与电池

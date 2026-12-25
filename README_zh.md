@@ -27,19 +27,19 @@
 
 ## ToothBridge 是什么
 
-ToothBridge 让一台可信设备扮演无线键盘、鼠标和文件源，向只接受 USB 输入的目标主机发送内容。中间是一块 ESP32-S3：它通过 BLE 接收 AES-256-GCM 加密的 Protobuf 包，解密后转成普通 USB HID 报文。目标机看到的只是一个键盘和鼠标，带存储的固件还会多出一个只读 U 盘。目标端不需要安装任何软件。
+ToothBridge 让一台可信设备扮演无线键盘、鼠标和文件源，向只接受 USB 输入的目标主机发送内容。中间是一块 ESP32-S3：它通过 BLE（低功耗蓝牙）接收 AES-256-GCM 加密的 Protobuf 包，解密后转成普通 USB HID（人机接口设备）报文。目标机看到的只是一个键盘和鼠标，带存储的固件还会多出一个只读 U 盘。目标端不需要安装任何软件。
 
 典型场景：BIOS/UEFI 设置、物理隔离（air-gapped）机器、恢复控制台、借来的电脑、自助终端——凡是只有键盘可用、或者不允许安装软件的地方。
 
 ## 功能
 
-- **传输加密**：AES-256-GCM，会话密钥经 HKDF-SHA256 派生，每次连接使用新盐。配对是带外的：设备通过 USB HID 把身份材料打出来。
-- **后量子路径**：suite-2 握手使用 ML-KEM-1024 密钥建立和 ML-DSA-65 身份（固件 ≥ 0.15.0）；新配对只走 suite 2。迁移前已配对的设备仍可走混合 ML-KEM-768 + P-256 或旧 P-256 套件。
-- **硬件密钥存储**：ATECC608B 构建保护旧 ECDH 槽位，私钥保存在安全元件内；同时用芯片数据槽中的每芯片 KEK 对 suite 2 的 ML-DSA-65 身份做 AES-256-GCM 包装（芯片需按 [docs/ATECC_TEST.md](docs/ATECC_TEST.md) 配置并锁定），固件取的所有随机数来自芯片 RNG。配置区未锁的芯片无法启动 ATECC 固件，固件会在 RNG 自检处停止。配置区已锁但 KEK 或数据区不可用时，固件打 `WARN` 并保留 v1 明文身份。软件构建走 mbedTLS PSA 和 NVS。
-- **USB HID 输出**：BOOT 键盘、鼠标、消费控制；可选只读 MSC 卷。
+- **传输加密**：AES-256-GCM，会话密钥经 HKDF-SHA256 派生，每次连接使用新盐。配对是带外的（不经过 BLE）：设备通过 USB HID 输出身份材料。
+- **后量子路径**：suite 2（纯后量子套件）的握手使用 ML-KEM-1024 密钥建立和 ML-DSA-65 身份签名（固件 ≥ 0.15.0）；新配对只走 suite 2。迁移前已配对的设备仍可走混合 ML-KEM-768 + P-256 或旧 P-256 套件。
+- **硬件密钥存储**：ATECC608B 构建保护旧 ECDH 槽位，私钥保存在安全元件内；同时用芯片数据槽中的每芯片 KEK（密钥加密密钥）对 suite 2 的 ML-DSA-65 身份做 AES-256-GCM 包装（芯片需按 [docs/ATECC_TEST.md](docs/ATECC_TEST.md) 配置并锁定），固件用到的所有随机数来自芯片 RNG（随机数发生器）。配置区未锁的芯片无法启动 ATECC 固件，固件会在 RNG 自检处停止。配置区已锁但 KEK 或数据区不可用时，固件输出 `WARN` 并保留 v1 明文身份。软件构建走 mbedTLS PSA 和 NVS（ESP32 非易失存储）。
+- **USB HID 输出**：BOOT 键盘、鼠标、消费控制；可选只读 MSC（USB 大容量存储）卷。
 - **文件传输**：从 ToothBrush 经加密 BLE 链路发送文件，落到设备只读 FAT 卷的 `UPLOADS/`，目标机看到的就是普通 U 盘。
 - **ToothBrush 桌面客户端**：Tauri 2 + Rust（btleplug 访问 BLE），操作系统钥匙串存储，可选全局输入捕获（Linux X11 / Windows 低级钩子），应用内固件更新，中英双语界面。
-- **浏览器 UI**：同一套 React UI 可在 Chromium 浏览器里通过 Web Bluetooth 运行，并支持 PWA 安装。
+- **浏览器 UI**：同一套 React UI 可在 Chromium 浏览器里通过 Web Bluetooth 运行，并支持 PWA（可安装的网页应用）安装。
 - **完全本地**：无服务器、无账号、无云同步。本地 DuckyScript 脚本库可选择用密码派生的 Argon2id 密钥加密。
 
 ## 仓库结构
@@ -66,7 +66,7 @@ ToothBrush 桌面客户端 / 浏览器 UI
 目标主机（BIOS、PC、iPad、Linux……）
 ```
 
-首次使用需要配对。长按 BOOT 键 10 秒进入配对模式，设备通过 USB HID 打出公钥或身份承诺值，用户在客户端里粘贴回去。之后每次连接都会用设备生成的新盐派生会话密钥，并通过加密的 VERIFY/PONG 交换验证这条连接，验证通过后才进入可用状态。GATT 布局、包格式和握手套件见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
+首次使用需要配对。长按 BOOT 键 10 秒进入配对模式，设备通过 USB HID 输出公钥或身份承诺值，用户在客户端里粘贴回去。之后每次连接都会用设备生成的新盐派生会话密钥，并通过加密的 VERIFY/PONG 交换验证这条连接，验证通过后才进入可用状态。GATT（BLE 通用属性配置文件）布局、包格式和握手套件见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 
 客户端要求固件 **0.18.0 或更新**。固件 0.18.0 通过 `ResponsePacket.maxHandshakeFragmentBytes` 协商握手分片大小，并建立在 0.17.0 的文件传输路径之上（续传偏移、END 摘要和暂存区容量查询都在 0.17.0 引入）；更旧的固件在握手阶段就被判为不兼容，文件页会提示升级而不是半途失败。从低于 0.17.0 的固件升级还会改动 TF 卡的卷头布局，升级后 SD 卡需要在本 App 里重新格式化一次。清单与迁移步骤见 [docs/WEBAPP.md](docs/WEBAPP.md)「固件版本兼容」。
 
@@ -115,7 +115,7 @@ idf.py -B build_16mb_atecc_sd flash
 
 - 会话密钥每次连接重新派生，不复用；AES-256-GCM 为每个包提供机密性和完整性。
 - 配对是带外的，被动 BLE 监听者看不到长期身份材料。suite 2 的新配对完全不含静态 ECDH。
-- ATECC608B 硬件上，旧 ECDH 私钥在安全元件内生成和保存。ATECC608B 构建把 suite 2 的 ML-DSA-65 身份用 AES-256-GCM 包装，包装密钥来自芯片内已锁定的数据槽 KEK；这能防止只拿到 flash 的人恢复身份私钥，不防能在这块板上运行代码或操作 I2C 的人。配置区未锁的芯片无法启动 ATECC 固件；配置区已锁但 KEK 不可用时固件打 `WARN` 并保留 v1 明文身份。ATECC 构建的应用层随机数全部来自芯片 RNG。软件加密构建在物理接触板子时也可能被读出 NVS 中的密钥。
+- ATECC608B 硬件上，旧 ECDH 私钥在安全元件内生成和保存。ATECC608B 构建把 suite 2 的 ML-DSA-65 身份用 AES-256-GCM 包装，包装密钥来自芯片内已锁定的数据槽 KEK；这能防止只拿到 flash 的人恢复身份私钥，不防能在这块板上运行代码或操作 I2C 的人。配置区未锁的芯片无法启动 ATECC 固件；配置区已锁但 KEK 不可用时固件输出 `WARN` 并保留 v1 明文身份。ATECC 构建的应用层随机数全部来自芯片 RNG。软件加密构建在物理接触板子时也可能被读出 NVS 中的密钥。
 - 存储卷默认按 512 B 扇区做 AES-256-XTS。卡上只有密文，卷密钥由设备主密钥包装。开发变体把主密钥存 NVS 明文；部署用 `8mb_mbedtls_sd_efuse` / `16mb_mbedtls_sd_efuse` 从 eFuse HMAC 派生，CPU 读不到 eFuse 密钥。另有可选的 flash encryption 变体，步骤见 [docs/STORAGE_PROVISIONING.md](docs/STORAGE_PROVISIONING.md)。
 - ToothBrush 把密钥放在操作系统钥匙串里。本地脚本库可选择用 Argon2id 加密；免密模式有意不加密本地数据。
 - 发布清单用 ML-DSA-65 签名，网页端和命令行工具都用内置公钥验证签名。验证不通过的清单或二进制不会被应用内更新界面刷进设备。这道检查防的是下载内容被替换，不保护启动过程：ESP32-S3 的 ROM 只验 RSA-3072。默认发布固件不启用安全启动与 flash encryption，仓库另带不发布的 flash encryption 加固变体。自己编译的固件用 `idf.py flash` 或 esptool 直接写，不经过这道检查。

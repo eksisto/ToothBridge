@@ -116,7 +116,7 @@ python3 tools/firmware_signing_key.py show \
    gh release view app-v0.2.0
    ```
 
-安装包也挂在这次运行的 Artifacts 里（`bundles-linux` 与 `bundles-windows`）。`release` job 出问题时从 Artifacts 取。
+安装包也放在这次运行的 Artifacts 里（`bundles-linux` 与 `bundles-windows`）。`release` job 出问题时从 Artifacts 取。
 
 桌面端没有手动触发。工作流只在 `app-v*` tag 推送时运行。要在本地出安装包，见下一节。
 

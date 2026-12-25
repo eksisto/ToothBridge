@@ -50,7 +50,7 @@ ToothBrush Files 视图
 ESP32-S3
   ├─ 内部卷：分片复制到 PSRAM 整文件缓冲
   ├─ SD 卡：分片写入卷尾暂存区，每 8 片写一次日志
-  ├─ END：摘要校验 → 断开 USB → 拷进 UPLOADS/<name> → 重新枚举
+  ├─ END：摘要校验 → 断开 USB → 复制到 UPLOADS/<name> → 重新枚举
   └─ 回 FILE_OK
   ▼
 目标机：ToothBridge 磁盘 / UPLOADS/<name>
@@ -150,7 +150,7 @@ ACK 往返限制，后续调优方向是加大在途窗口（`WRITE_WINDOW`）�
 物理 LBA，所以扇区不能在两者之间搬运。
 
 传输期间主机继续看到旧卷：MSC 读的是 FAT 卷，暂存区的写入不经过它。`FILE_END` 时固件断开
-USB、把暂存区拷进 `UPLOADS/<name>`、重新枚举。拷贝时按写入的字节重新计算 SHA-256，
+USB、把暂存区复制到 `UPLOADS/<name>`、重新枚举。拷贝时按写入的字节重新计算 SHA-256，
 所以暂存区读错或写错都会被摘要发现。
 
 暂存区大小由 `CONFIG_TOOTHBRIDGE_SD_STAGING_MB` 决定，默认 256 MiB。它是卡上布局的一部分：
@@ -214,7 +214,7 @@ App 本体的 64 MB 计时仍待补。
 | 卷几何 | 卡 62,333,952 扇区 − 16 头部 − 524,288 暂存 = 61,809,648 扇区（29.47 GiB） |
 | 连接间隔 | 45 ms → 15 ms（连接后 1.5 s 请求，第 1 次接受） |
 | 64 MB 发送 | 1228.9 s，53.3 KiB/s |
-| 64 MB 落盘 | 365 s（暂存区拷进 FAT，边拷边校验） |
+| 64 MB 落盘 | 365 s（暂存区复制到 FAT，边复制边校验） |
 | 64 MB SHA-256 | PASS（`f7213b1f…`） |
 | 16 MB 发送 / 落盘 | 306.5 s，53.5 KiB/s / 107.7 s |
 | 断点续传 | 发到 8,386,560 B 断开，重连后从该 offset 续完，SHA PASS |
@@ -265,7 +265,7 @@ App 本体的 64 MB 计时仍待补。
 - 取消是正常结果。`Files.tsx` 用中性提示 `files.cancelled` 显示，不进入红色失败条。
 - 本地在发出 FILE_BEGIN 前就能判定的失败由 `FileTransferError` 携带 code：设备未就绪、
   未连接、空文件、设备不支持、链路 MTU 过小、超过单文件上限。界面按
-  `files.errors.<code>` 翻译，`files.error` 模板只给没有 code 的传输或固件错误兜底。
+  `files.errors.<code>` 翻译，`files.error` 模板只用于没有 code 的传输或固件错误。
 - 固件的 FILE_ERROR 按 `transferId` 归因。别的传输 id 和 `0x11` 不会 reject 当前传输的
   等待者，避免取消后残留分片的 `0x03` 覆盖真正的 `0x10`。
 
