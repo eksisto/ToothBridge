@@ -360,7 +360,7 @@ export default function LiveCapture() {
                 </div>
 
                 <div
-                    className="hidden group-focus-within:flex items-center justify-center gap-2.5 pointer-events-none select-none text-primary p-4 whitespace-pre-wrap absolute inset-0 z-0"
+                    className="hidden group-focus-within:flex items-center justify-center gap-2.5 pointer-events-none select-none text-success p-4 whitespace-pre-wrap absolute inset-0 z-0"
                     aria-hidden="true"
                 >
                     <StatusDot status={status} pulse />

@@ -130,8 +130,8 @@ python3 tools/firmware_signing_key.py init \
 
 - 变量存空格分隔的 RGB 通道（`59 130 246`），不是现成的颜色。Tailwind 的透明度修饰符（`bg-ash/60`）靠这个格式拼出 `rgb(var(--c-ash) / 0.6)`。
 - 新增一个颜色：在 index.css 两个主题块里各加一行 `--c-<name>`，再在 colors.ts 加同名映射。`ThemeContext.test.ts` 会校验两个块的键集一致、`--c-*` 与 colors.ts 一一对应，漏一处测试就红。
-- 状态色的底色上不要写 `text-text`。`--c-text` 跟着主题翻（暗色近白、亮色近黑），而四个状态色是按**白色前景**调的：亮色版压暗到 `text-white` 有 5.3–6.7:1，换成 `text-text` 只剩 2.7–3.4:1。写 `bg-primary` 就配 `text-white`，与其余状态色按钮保持一致。
-- 四个状态色（primary / secondary / orange / blueish）在两种主题下含义相同，对应固件 LED 的语义。亮色版是压暗的同色相，作为正文压在白色面板上也不低于 4.5:1。
+- 状态色的底色上不要写 `text-text`。`--c-text` 跟着主题翻（暗色近白、亮色近黑），而状态色是按**白色前景**调的：亮色版压暗到 `text-white` 有 5.3–6.7:1，换成 `text-text` 只剩 2.7–3.4:1。写 `bg-primary` 或 `bg-success` 就配 `text-white`，与其余状态色按钮保持一致。
+- 品牌强调色是 `primary`（蓝色，用于按钮、焦点、选中态），状态色是 `success`（绿色，就绪/成功）、`secondary`（红）、`orange`、`blueish`（青）。状态色在两种主题下含义相同，对应固件 LED 的语义；亮色版是压暗的同色相，作为正文压在白色面板上也不低于 4.5:1。
 - 状态点光晕（`--glow-*`）和连接进度条（`--progress-fill`）是辅助 token：只写在 index.css 两个块里，不进 colors.ts（它们自带透明度，做不成 Tailwind 色板项）。亮色下 alpha 更低，否则在白色面板上看着像污渍。
 - 子树可以单独锁一套配色：根元素加 `data-theme="dark"` 或 `"light"` 即可，变量按 DOM 继承。关于页演示区的「已配对设备」固定在暗色，它画的是目标主机的桌面，不是客户端自己的界面。
 - 两个主题块的先后顺序不影响结果：暗色选择器写成 `:root:not([data-theme="light"])`，不会和 `<html data-theme="light">` 同时命中。别把两条变回普通 `:root` + `[data-theme="light"]`，那样谁在前谁生效。

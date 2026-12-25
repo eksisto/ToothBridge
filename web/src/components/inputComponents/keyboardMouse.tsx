@@ -200,7 +200,7 @@ export default function KeyboardMouse({
         return "todo";
     };
     const statusRingClass = {
-        ready: "border-primary/40 bg-primary/10 text-primary",
+        ready: "border-success/40 bg-success/10 text-success",
         verifying: "border-blueish/40 bg-blueish/10 text-blueish",
         caution: "border-orange/40 bg-orange/10 text-orange",
         mismatch: "border-secondary/40 bg-secondary/10 text-secondary",
@@ -311,7 +311,7 @@ export default function KeyboardMouse({
                                     <li key={i} className={`flex items-start gap-2.5 ${rowClass}`}>
                                         <span className={`mt-px flex h-4 w-4 shrink-0 items-center justify-center ${
                                             state === "done"
-                                                ? "text-primary"
+                                                ? "text-success"
                                                 : state === "active"
                                                     ? "font-semibold text-primary"
                                                     : state === "error"
@@ -352,7 +352,7 @@ export default function KeyboardMouse({
                     <div className="absolute inset-0 z-0 flex flex-col items-center justify-center gap-3 px-24 py-10 text-center pointer-events-none select-none">
                         <div className="flex items-center gap-2.5">
                             <StatusDot status={status} pulse />
-                            <span className="capture-hint font-display text-base font-medium text-primary">
+                            <span className="capture-hint font-display text-base font-medium text-success">
                                 {t('liveCapture.capturing')}
                             </span>
                         </div>

@@ -37,8 +37,10 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* Deep blue brand accent, also the link ready / verified status hue. */
+  /* Brand accent for buttons, focus and selection. Status hues are separate:
+     green = ready/success, red = mismatch, orange = attention, cyan = verifying. */
   --c-primary: 59 130 246;
+  --c-success: 0 168 120; /* link ready / verified, success feedback */
   --c-secondary: 221 64 88; /* error, key mismatch, destructive actions */
   --c-text: 231 237 244;
   --c-background: 11 14 18; /* app well behind the panels */
@@ -63,6 +65,7 @@
      because they need their own alpha, and the alpha differs per theme: a halo
      that reads as a hint on a dark well glares on a white panel. */
   --glow-primary: rgba(59 130 246 / 0.8);
+  --glow-success: rgba(0 168 120 / 0.8);
   --glow-secondary: rgba(221 64 88 / 0.75);
   --glow-orange: rgba(222 98 64 / 0.75);
   --glow-blueish: rgba(34 211 238 / 0.75);
@@ -76,6 +79,7 @@
   color-scheme: light;
 
   --c-primary: 29 78 216;
+  --c-success: 0 112 76;
   --c-secondary: 188 47 71;
   --c-text: 15 23 32;
   /* Light surfaces are layered hard on purpose: the app well is a cool grey,
@@ -103,6 +107,7 @@
   /* Same halos at a lower alpha: on a light panel the dark-status hue at the
      dark theme's alpha reads as a stain rather than a glow. */
   --glow-primary: rgba(29 78 216 / 0.45);
+  --glow-success: rgba(0 112 76 / 0.45);
   --glow-secondary: rgba(188 47 71 / 0.45);
   --glow-orange: rgba(169 66 25 / 0.45);
   --glow-blueish: rgba(14 116 144 / 0.45);

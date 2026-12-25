@@ -62,9 +62,9 @@ export function useLinkLabel(status: ConnectionStatus): string {
 
 const TONE_CLASS = {
     ready: {
-        dot: "bg-primary shadow-[0_0_8px_var(--glow-primary)]",
-        label: "text-primary",
-        edge: "border-primary/35",
+        dot: "bg-success shadow-[0_0_8px_var(--glow-success)]",
+        label: "text-success",
+        edge: "border-success/35",
     },
     caution: {
         dot: "bg-orange shadow-[0_0_8px_var(--glow-orange)]",
@@ -166,12 +166,12 @@ export function LinkRail({ status, className = "" }: LinkRailProps) {
         return () => window.removeEventListener(PACKET_SENT_EVENT, onPacketSent);
     }, [flowing]);
     const lineClass = flowing
-        ? tone === "verifying" ? "bg-blueish/35" : "bg-primary/35"
+        ? tone === "verifying" ? "bg-blueish/35" : "bg-success/35"
         : tone === "offline"
             ? "border-t border-dashed border-graphite/70"
             : `border-t border-dashed ${tone === "mismatch" ? "border-secondary/50" : "border-orange/50"}`;
     const chipClass = {
-        ready: "border-primary/35 bg-primary/5 text-primary",
+        ready: "border-success/35 bg-success/5 text-success",
         verifying: "border-blueish/35 bg-blueish/5 text-blueish",
         caution: "border-orange/35 bg-orange/5 text-orange",
         mismatch: "border-secondary/35 bg-secondary/5 text-secondary",
@@ -179,7 +179,7 @@ export function LinkRail({ status, className = "" }: LinkRailProps) {
     }[tone];
     const pulseColor = tone === "verifying"
         ? "bg-blueish shadow-[0_0_6px_var(--glow-blueish)]"
-        : "bg-primary shadow-[0_0_6px_var(--glow-primary)]";
+        : "bg-success shadow-[0_0_6px_var(--glow-success)]";
 
     return (
         <div className={`flex items-center gap-3 ${className}`} aria-hidden="true">

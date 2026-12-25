@@ -246,8 +246,8 @@ const DuckyscriptEditor = ({ onScriptSelected }: DuckyscriptEditorProps) => {
                                     </>
                                 ) : (
                                     <>
-                                        <CheckIcon className="h-4 w-4 text-primary flex-shrink-0" />
-                                        <Typography type="small" className="text-primary font-semibold">
+                                        <CheckIcon className="h-4 w-4 text-success flex-shrink-0" />
+                                        <Typography type="small" className="text-success font-semibold">
                                             {t('editor.valid')}
                                         </Typography>
                                     </>

@@ -33,7 +33,7 @@ export default function MockNavbar() {
                 </span>
             </div>
 
-            <div className="flex items-center gap-2 border border-primary rounded px-2.5 py-1 flex-shrink-0">
+            <div className="flex items-center gap-2 border border-success rounded px-2.5 py-1 flex-shrink-0">
                 <span className="font-header text-text text-xs truncate">ToothBridge</span>
                 <SignalIcon className="h-3.5 w-3.5 text-text flex-shrink-0" />
             </div>

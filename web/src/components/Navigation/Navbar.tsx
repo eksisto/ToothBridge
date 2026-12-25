@@ -129,7 +129,7 @@ function statusBorderClass(status: ConnectionStatus): string {
     return (
         {
             [ConnectionStatus.disconnected]: "border-ash",
-            [ConnectionStatus.ready]: "border-primary",
+            [ConnectionStatus.ready]: "border-success",
             [ConnectionStatus.connected]: "border-orange",
             [ConnectionStatus.unsupported]: "border-orange",
             [ConnectionStatus.verifying]: "border-blueish animate-pulse",

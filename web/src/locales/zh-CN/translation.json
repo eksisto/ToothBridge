@@ -293,7 +293,7 @@
         "connectTitle": "连接按钮",
         "connectDesc1": "点击即可通过 BLE 连接 ToothBridge 设备。",
         "connectDescColors": "边框颜色指示当前连接状态：",
-        "colorPrimary": "蓝色",
+        "colorGreen": "绿色",
         "colorOrange": "橙色",
         "colorRed": "红色",
         "colorGray": "灰色",

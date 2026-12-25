@@ -368,7 +368,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
   const toneClass = shownError
     ? "bg-secondary shadow-[0_0_8px_var(--glow-secondary)]"
     : complete || connected
-      ? "bg-primary shadow-[0_0_8px_var(--glow-primary)]"
+      ? "bg-success shadow-[0_0_8px_var(--glow-success)]"
       : busy
         ? "bg-blueish shadow-[0_0_8px_var(--glow-blueish)]"
         : "bg-graphite";
@@ -432,7 +432,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
             )}
             {manifestTrust === "ok" && (
               <span
-                className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-2.5 py-1 font-header text-xs text-primary"
+                className="inline-flex items-center gap-1 rounded-full border border-success/40 bg-success/10 px-2.5 py-1 font-header text-xs text-success"
                 title={t('update.signatureKey', { fingerprint: formatPublicKeyFingerprint(PINNED_FIRMWARE_KEY) })}
               >
                 <CheckBadgeIcon className="h-3.5 w-3.5" />
@@ -473,12 +473,12 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
                   step.current ? "text-text" : step.done ? "text-dust" : "text-graphite"
                 }`}
               >
-                <span className={`font-display text-xs ${step.done ? "text-primary" : "text-graphite"}`}>
+                <span className={`font-display text-xs ${step.done ? "text-success" : "text-graphite"}`}>
                   0{i + 1}
                 </span>
                 <span className="truncate font-header text-xs">{step.label}</span>
                 {step.done ? (
-                  <CheckCircleIcon className="ml-auto h-3.5 w-3.5 shrink-0 text-primary" />
+                  <CheckCircleIcon className="ml-auto h-3.5 w-3.5 shrink-0 text-success" />
                 ) : step.current ? (
                   <span className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-primary animate-statusBreathe" />
                 ) : null}
@@ -651,7 +651,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
           )}
 
           {complete && (
-            <div className="flex items-start gap-2.5 rounded-lg border border-primary/40 bg-primary/10 px-3.5 py-3 text-primary">
+            <div className="flex items-start gap-2.5 rounded-lg border border-success/40 bg-success/10 px-3.5 py-3 text-success">
               <CheckCircleIcon className="mt-px h-4 w-4 shrink-0" />
               <span className="text-xs leading-relaxed">{t('update.success')}</span>
             </div>

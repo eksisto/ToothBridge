@@ -19,7 +19,7 @@ const TONE = {
         iconClass: "text-orange",
     },
     success: {
-        frame: "border-primary/40 bg-primary/10 text-primary",
+        frame: "border-success/40 bg-success/10 text-success",
         icon: CheckCircleIcon,
         iconClass: "",
     },

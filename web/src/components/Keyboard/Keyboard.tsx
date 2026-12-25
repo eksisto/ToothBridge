@@ -359,7 +359,7 @@ const Keyboard = ({
                 setBackgroundColor("bg-secondary");
                 break;
             case 1:
-                setBackgroundColor("bg-primary");
+                setBackgroundColor("bg-success");
                 break;
             case 2:
                 setBackgroundColor("bg-orange");

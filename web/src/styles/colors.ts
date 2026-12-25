@@ -11,7 +11,8 @@
 // Names, not values, are the contract: adding a token means adding a
 // --c-<name> line to both theme blocks in index.css and a row here.
 export const appColors = {
-    primary: 'rgb(var(--c-primary) / <alpha-value>)', // link ready / verified
+    primary: 'rgb(var(--c-primary) / <alpha-value>)', // brand accent: buttons, focus, selection
+    success: 'rgb(var(--c-success) / <alpha-value>)', // link ready / verified, success feedback
     secondary: 'rgb(var(--c-secondary) / <alpha-value>)', // error, key mismatch, destructive actions
     text: 'rgb(var(--c-text) / <alpha-value>)',
     background: 'rgb(var(--c-background) / <alpha-value>)', // app well behind the panels

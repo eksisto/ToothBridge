@@ -122,7 +122,7 @@ function buildStepsMap(t: (key: string) => string): Record<string, TourStep[]> {
                 <div className="">
                     <Typography className="text-lg font-body mb-2">{t('quickStart.connectDescColors')}</Typography>
                     <ul className="list-disc list-inside space-y-1 text-sm">
-                        <Typography className="font-body"><span className="text-primary font-body font-semibold">{t('quickStart.colorPrimary')}</span> - {t('quickStart.statusConnected')}</Typography>
+                        <Typography className="font-body"><span className="text-success font-body font-semibold">{t('quickStart.colorGreen')}</span> - {t('quickStart.statusConnected')}</Typography>
                         <Typography className="font-body"><span className="text-orange font-body font-semibold">{t('quickStart.colorOrange')}</span> - {t('quickStart.statusConnectedNotPaired')}</Typography>
                         <Typography className="font-body"><span className="text-secondary font-body font-semibold">{t('quickStart.colorRed')}</span> - {t('quickStart.statusMismatch')}</Typography>
                         <Typography className="font-body"><span className="text-dust font-body font-semibold">{t('quickStart.colorGray')}</span> - {t('quickStart.statusDisconnected')}</Typography>

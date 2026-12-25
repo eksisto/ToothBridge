@@ -294,7 +294,7 @@
         "connectTitle": "Connect Button",
         "connectDesc1": "Click to connect to a ToothBridge device via BLE.",
         "connectDescColors": "Different border colors indicate connection status:",
-        "colorPrimary": "Blue",
+        "colorGreen": "Green",
         "colorOrange": "Orange",
         "colorRed": "Red",
         "colorGray": "Gray",
