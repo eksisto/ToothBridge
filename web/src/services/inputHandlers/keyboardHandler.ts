@@ -1,4 +1,5 @@
 import { createKeyboardStream, createKeyCodePacket, createConsumerControlPacket } from '../packetService/packetFunctions';
+import { hidChunks } from '../../lib/hidText';
 import { HIDMap } from './HIDMap';
 import type { SendEncrypted } from './mouseHandler';
 
@@ -96,12 +97,36 @@ export const keyboardHandler = {
             }
         }
 
-        // Send each key with the collected modifiers
-        for (const key of keys) {
-            this.sendKeyCode(key, modifiers, sendEncrypted);
+        // Only modifiers (e.g. Win on its own): press them together, the last one as the key
+        if (keys.length === 0) {
+            return this.sendKeyCode(modifiers[modifiers.length - 1], modifiers.slice(0, -1), sendEncrypted);
         }
 
-        return true;
+        // Unmodified single characters travel as text; everything else (modifiers,
+        // named keys) travels as keycodes. The firmware runs the text path
+        // asynchronously on a queue and keycodes immediately, so a mixed sequence
+        // must stay on one path or its keys arrive out of order.
+        if (modifiers.length === 0 && keys.every((key) => key.length === 1)) {
+            let sent = true;
+            for (const key of keys) {
+                if (hidChunks(key).length === 0) {
+                    sent = false;
+                    continue;
+                }
+                this.sendKeyboardString(key, sendEncrypted);
+            }
+            return sent;
+        }
+
+        // Send each key with the collected modifiers
+        let sent = true;
+        for (const key of keys) {
+            if (!this.sendKeyCode(key, modifiers, sendEncrypted)) {
+                sent = false;
+            }
+        }
+
+        return sent;
     },
 
     /**
