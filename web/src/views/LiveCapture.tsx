@@ -13,7 +13,8 @@ import { Notice } from "../components/shared/Notice";
 import { StatusDot } from "../components/shared/console";
 import { useInputController } from "../services/inputHandlers/liveCaptureHooks";
 
-import { mouseHandler } from "../services/inputHandlers/mouseHandler";
+import { MouseHandler, BUTTON_PRESS, BUTTON_RELEASE } from "../services/inputHandlers/mouseHandler";
+import { TouchpadGesture } from "../services/inputHandlers/touchpadGesture";
 import { keyboardHandler } from "../services/inputHandlers/keyboardHandler";
 import { captureModeLabelKey, captureModeSupported, useGlobalCapture } from "../services/inputHandlers/globalCapture";
 
@@ -56,41 +57,36 @@ export default function LiveCapture() {
     // dropping must not leave the target stuck mid-drag. The firmware also
     // releases on disconnect; both paths are idempotent.
     const releaseMouseButtons = () => {
-        mouseHandler.sendMouseClick(2, 2, 2, sendEncrypted);
+        mouseHandler.setButtons(BUTTON_RELEASE, BUTTON_RELEASE, BUTTON_RELEASE);
     };
+
+    // Streams motion, scroll and clicks to the device; reads sendEncrypted through a ref
+    // so the streamer (and its pacing state) survives re-renders
+    const sendEncryptedRef = useRef(sendEncrypted);
+    sendEncryptedRef.current = sendEncrypted;
+    const mouseHandlerRef = useRef<MouseHandler | null>(null);
+    if (!mouseHandlerRef.current) {
+        mouseHandlerRef.current = new MouseHandler(() => sendEncryptedRef.current);
+    }
+    const mouseHandler = mouseHandlerRef.current;
+
+    const touchGestureRef = useRef<TouchpadGesture | null>(null);
+    if (!touchGestureRef.current) {
+        touchGestureRef.current = new TouchpadGesture(mouseHandler);
+    }
+    const touchGesture = touchGestureRef.current;
 
     // Mouse Vars
     const mouseStartPos = useRef<Point | null>(null);
     const isMouseTracking = useRef(false);
-    const REPORT_INTERVAL_MS = 100;
     const [captureMouse, setCaptureMouse] = useState(false);
 
-    // Touch Vars
-    const touchStartPos = useRef<Point | null>(null);
-    const isTouching = useRef(false);
-    const gestureStartPos = useRef<Point | null>(null); // Where the finger first landed
-    const gestureStartTime = useRef(0);
-    const gestureMoved = useRef(false); // Finger travelled past TAP_MOVE_TOLERANCE, so it's a drag
-    const gestureMultiTouch = useRef(false); // A second finger joined, so it's a scroll
-    const TAP_MAX_DURATION = 250; // ms - longer presses aren't taps
-    const TAP_MOVE_TOLERANCE = 10; // pixels - finger jitter within this still counts as a tap
-
-
-
-    const displacementList = useRef<Point[]>([]);
-
-    // Mouse polling logic - wrapped in useEffect to prevent memory leaks in React 19
-    useEffect(() => {
-        const intervalId = setInterval(() => {
-            //if (captureMouse && (tDisplacement.current.x !== 0 || tDisplacement.current.y !== 0)) {
-            if (displacementList.current.length > 0) {
-                //sendMouseReport(tDisplacement.current.x, tDisplacement.current.y, false, false);
-                sendMouseReport(0, 0);
-            }
-        }, REPORT_INTERVAL_MS);
-
-        return () => clearInterval(intervalId);
-    }, [captureMouse, sendMouseReport]);
+    // Drop any pending mouse input when leaving the page; reset() also sends a
+    // button release if this handler sent anything, so nothing stays held
+    useEffect(() => () => {
+        touchGesture.dispose();
+        mouseHandler.reset();
+    }, [mouseHandler, touchGesture]);
 
     // On click logic
     function onMouseDown(e: MouseEvent<HTMLInputElement>) {
@@ -99,28 +95,28 @@ export default function LiveCapture() {
         isMouseTracking.current = true;
 
         if (captureMouse) {
-            if (e.button == 0) mouseHandler.sendMouseClick(1, 0, 0, sendEncrypted); // Send left click
+            if (e.button == 0) mouseHandler.setButtons(BUTTON_PRESS, 0, 0); // Left press
             if (e.button == 1) {
                 e.preventDefault();
-                mouseHandler.sendMouseClick(0, 0, 1, sendEncrypted);
+                mouseHandler.setButtons(0, 0, BUTTON_PRESS); // Middle press
             }
             if (e.button == 2) {
                 e.preventDefault();
-                mouseHandler.sendMouseClick(0, 1, 0, sendEncrypted);
+                mouseHandler.setButtons(0, BUTTON_PRESS, 0); // Right press
             }
         }
     }
 
     function onMouseUp(e: MouseEvent<HTMLInputElement>) {
         if (!isFocused) return; // Only capture when focused
-        if (e.button == 0) mouseHandler.sendMouseClick(2, 0, 0, sendEncrypted); // Send left click
+        if (e.button == 0) mouseHandler.setButtons(BUTTON_RELEASE, 0, 0); // Left release
         if (e.button == 1) {
             e.preventDefault();
-            mouseHandler.sendMouseClick(0, 0, 2, sendEncrypted);
+            mouseHandler.setButtons(0, 0, BUTTON_RELEASE); // Middle release
         }
         if (e.button == 2) {
             e.preventDefault();
-            mouseHandler.sendMouseClick(0, 2, 0, sendEncrypted);
+            mouseHandler.setButtons(0, BUTTON_RELEASE, 0); // Right release
         }
     }
 
@@ -150,10 +146,10 @@ export default function LiveCapture() {
             return;
         }
 
-        // Calculate displacement and add to list
+        // Calculate displacement and hand it to the streamer
         const displacementX = e.clientX - mouseStartPos.current!.x;
         const displacementY = e.clientY - mouseStartPos.current!.y;
-        displacementList.current.push({ x: displacementX, y: displacementY });
+        mouseHandler.addMotion(displacementX, displacementY);
 
         // Update start position for next calculation
         mouseStartPos.current = { x: e.clientX, y: e.clientY };
@@ -161,86 +157,35 @@ export default function LiveCapture() {
 
 
     function onWheel(e: WheelEvent<HTMLInputElement>) {
-        if (!isFocused || !captureMouse) return; // Only capture when focused and enabled  
+        if (!isFocused || !captureMouse) return; // Only capture when focused and enabled
         e.preventDefault(); // Prevent page scrolling
 
-        var reportDelta = -e.deltaY * 0.01; // Scale down the scroll delta
-        mouseHandler.sendMouseScroll(reportDelta, sendEncrypted);
+        // Scale down the scroll delta; fractions accumulate in the streamer
+        mouseHandler.addScroll(-e.deltaY * 0.01);
     }
 
     // Handle scroll from touch pinch gesture
     function onTouchScroll(scrollAmount: number) {
         if (!captureMouse) return;
         const reportDelta = scrollAmount * 0.01; // Scale touch scroll amount to report delta
-        mouseHandler.sendMouseScroll(reportDelta, sendEncrypted);
+        mouseHandler.addScroll(reportDelta);
     }
 
-    // Touch event handlers for mobile touchpad.
-    // Works like a laptop touchpad: each tap sends one click, so two quick taps reach the
-    // host as a double click. A tap is one finger, lifted quickly, that barely moved.
+    // Touch event handlers for mobile touchpad; the gesture state machine lives
+    // in TouchpadGesture so tap, double tap, tap-and-drag and scroll are testable.
     function onTouchStart(e: TouchEvent) {
-        if (e.touches.length > 1) {
-            gestureMultiTouch.current = true; // Second finger down: a scroll, never a tap
-            return;
-        }
-
-        const touch = e.touches[0];
-        const currentPos = { x: touch.clientX, y: touch.clientY };
-        touchStartPos.current = currentPos;
-        gestureStartPos.current = currentPos;
-        gestureStartTime.current = Date.now();
-        gestureMoved.current = false;
-        gestureMultiTouch.current = false;
-        isTouching.current = true;
+        touchGesture.onTouchStart(e.touches.length, e.touches[0] ?? null, captureMouse);
     }
 
     function onTouchMove(e: TouchEvent) {
-        if (!captureMouse || !isTouching.current || !touchStartPos.current) return;
-        e.preventDefault();
-
         const touch = e.touches[0];
-
-        // Hold the cursor still until the finger clearly leaves its landing spot, so jitter
-        // during a tap doesn't nudge the cursor (which would also break double-click detection)
-        if (!gestureMoved.current) {
-            const distanceFromStart = Math.hypot(
-                touch.clientX - gestureStartPos.current!.x,
-                touch.clientY - gestureStartPos.current!.y
-            );
-            if (distanceFromStart < TAP_MOVE_TOLERANCE) return;
-            gestureMoved.current = true;
-        }
-
-        // touchStartPos is still the landing spot on the first move past the tolerance,
-        // so the held-back distance is sent here in one go
-        const displacementX = touch.clientX - touchStartPos.current.x;
-        const displacementY = touch.clientY - touchStartPos.current.y;
-
-        // Add displacement to list for batched reporting
-        displacementList.current.push({ x: displacementX, y: displacementY });
-
-        // Update position for next calculation
-        touchStartPos.current = { x: touch.clientX, y: touch.clientY };
+        if (!touch) return;
+        if (!touchGesture.onTouchMove(touch, captureMouse)) return;
+        e.preventDefault();
     }
 
     function onTouchEnd(e: TouchEvent) {
-        if (e.touches.length > 0) return; // Wait until every finger is lifted
-
-        const isTap =
-            e.type === "touchend" && // A cancelled touch is never a tap
-            isTouching.current &&
-            !gestureMoved.current &&
-            !gestureMultiTouch.current &&
-            Date.now() - gestureStartTime.current <= TAP_MAX_DURATION;
-
-        isTouching.current = false;
-        touchStartPos.current = null;
-        gestureStartPos.current = null;
-
-        if (isTap && captureMouse) {
-            mouseHandler.sendMouseClick(1, 0, 0, sendEncrypted); // Left click down
-            setTimeout(() => mouseHandler.sendMouseClick(2, 0, 0, sendEncrypted), 50); // Left click up
-        }
+        touchGesture.onTouchEnd(e.touches.length, e.type !== "touchend", captureMouse);
     }
 
     // Release held buttons when the capture toggle goes off or the link stops
@@ -279,11 +224,10 @@ export default function LiveCapture() {
         };
     }, [captureMouse, sendEncrypted]);
 
-    // Make a mouse packet and send it
+    // Button/scroll report from the on-screen mouse buttons
     function sendMouseReport(LClick: number, RClick: number, middleClick = 0, scrollDelta = 0) {
-        const mouseFrames = displacementList.current.slice(0, 8);
-        mouseHandler.sendMouseReport(mouseFrames, LClick, RClick, middleClick, scrollDelta, sendEncrypted);
-        displacementList.current = []; // reset list
+        mouseHandler.setButtons(LClick, RClick, middleClick);
+        if (scrollDelta) mouseHandler.addScroll(scrollDelta);
     }
 
     // Helper function to send keyboard shortcuts

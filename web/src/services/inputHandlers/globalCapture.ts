@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { keyboardHandler } from "./keyboardHandler";
-import { mouseHandler } from "./mouseHandler";
+import { createMouseStream, MAX_MOUSE_FRAMES_PER_PACKET } from "../packetService/packetFunctions";
 import { HIDMap } from "./HIDMap";
 import type { SendEncrypted } from "./mouseHandler";
 import { isTauriHost } from "../transport";
@@ -63,21 +63,23 @@ export function dispatchInputEvent(e: InputEventPayload, send: SendEncrypted): v
         }
         case "mouse_frames":
             if (e.frames && e.frames.length > 0) {
-                mouseHandler.sendMouseReport(e.frames, 0, 0, 0, 0, send);
+                for (let i = 0; i < e.frames.length; i += MAX_MOUSE_FRAMES_PER_PACKET) {
+                    send(createMouseStream(e.frames.slice(i, i + MAX_MOUSE_FRAMES_PER_PACKET), 0, 0, 0, 0));
+                }
             }
             break;
         case "mouse_down":
         case "mouse_up": {
             // Click reports use 1 = down, 2 = release (matches the DOM path)
             const v = e.kind === "mouse_down" ? 1 : 2;
-            if (e.button === 1) mouseHandler.sendMouseClick(v, 0, 0, send);
-            else if (e.button === 2) mouseHandler.sendMouseClick(0, v, 0, send);
-            else if (e.button === 3) mouseHandler.sendMouseClick(0, 0, v, send);
+            if (e.button === 1) send(createMouseStream([], v, 0, 0, 0));
+            else if (e.button === 2) send(createMouseStream([], 0, v, 0, 0));
+            else if (e.button === 3) send(createMouseStream([], 0, 0, v, 0));
             break;
         }
         case "wheel":
             if (typeof e.deltaY === "number" && e.deltaY !== 0) {
-                mouseHandler.sendMouseScroll(e.deltaY > 0 ? -1 : 1, send);
+                send(createMouseStream([], 0, 0, 0, e.deltaY > 0 ? -1 : 1));
             }
             break;
     }
