@@ -1,4 +1,5 @@
 #include <espHID.h>
+#include <algorithm>
 #include "esp_log.h"
 #include "esp_timer.h"
 
@@ -10,12 +11,6 @@
 #include "IDFHIDConsumerControl.h"
 #include "IDFHIDSystemControl.h"
 #include "mscSpike.h"
-
-// TODO: tud_hid_report_complete_cb is commented out below. Without it, SendReport
-// holds the semaphore indefinitely if the host never ACKs — the lock() loop in
-// IDFHID compensates by spinning on tud_task(), but wiring up the callback and
-// calling unlock() there would be cleaner.
-
 
 // Needed to enable CDC if defined
 #if ARDUINO_USB_CDC_ON_BOOT
@@ -170,6 +165,34 @@ void sendKeycode(uint8_t* encodedKeys, bool slowMode, bool autoRelease) {
   keyboard0.releaseAll();
 }
 
+namespace {
+constexpr int32_t kMouseMaxStepPx = 127;
+constexpr int32_t kMouseMaxFrameSteps = 16; // 2032 px per frame
+constexpr int32_t kMouseMaxPacketSteps = 20; // shared by all frames in one MousePacket
+
+// Move by up to the remaining report budget. Returns false when a report could
+// not be queued (host suspended or not mounted); the caller must stop rather
+// than wait out one 100 ms timeout per remaining step.
+bool moveMouseDelta(int32_t x, int32_t y, int32_t wheel, int32_t &stepsLeft) {
+  constexpr int32_t kMaxDelta = kMouseMaxStepPx * kMouseMaxFrameSteps;
+  x = std::clamp<int32_t>(x, -kMaxDelta, kMaxDelta);
+  y = std::clamp<int32_t>(y, -kMaxDelta, kMaxDelta);
+  int32_t wheelLeft = std::clamp<int32_t>(wheel, -127, 127);
+  do {
+    if (stepsLeft <= 0) return true; // Budget exhausted: drop the remainder.
+    int8_t stepX = (int8_t)std::clamp<int32_t>(x, -kMouseMaxStepPx, kMouseMaxStepPx);
+    int8_t stepY = (int8_t)std::clamp<int32_t>(y, -kMouseMaxStepPx, kMouseMaxStepPx);
+    --stepsLeft;
+    const bool sent = mouse.move(stepX, stepY, (int8_t)wheelLeft, 0);
+    x -= stepX;
+    y -= stepY;
+    wheelLeft = 0; // Wheel goes out once, with the first report
+    if (!sent) return false;
+  } while (x != 0 || y != 0);
+  return true;
+}
+} // namespace
+
 // Move the mouse by dx and dy, with optional left/middle/right click states
 void moveMouse(int32_t x, int32_t y, int32_t LClick, int32_t RClick, int32_t MClick, int32_t wheel){
   
@@ -187,7 +210,10 @@ void moveMouse(int32_t x, int32_t y, int32_t LClick, int32_t RClick, int32_t MCl
   
   // vTaskDelay(pdMS_TO_TICKS(5));
   //smoothMoveMouse(x, y, 20, 5); // Move the mouse by dx and dy over 20 steps and SLOWMODE_DELAY_MS ms between each step
-  mouse.move(x, y, wheel, 0);
+  // A relative HID report carries int8 deltas: split larger moves into several
+  // reports instead of letting the cast wrap (200 would become -56).
+  int32_t stepsLeft = kMouseMaxFrameSteps;
+  (void)moveMouseDelta(x, y, wheel, stepsLeft);
   // vTaskDelay(pdMS_TO_TICKS(5));
 
   // Release after moving the mouse
@@ -236,10 +262,17 @@ void moveMouse(toothpaste_MousePacket& mousePacket) {
     const size_t numFrames = mousePacket.frames_count < kFrameCapacity
                                  ? mousePacket.frames_count
                                  : kFrameCapacity;
-    for(size_t i = 0; i < numFrames; i++){
+    // The per-frame split below can turn a frame into up to 16 reports. Share
+    // one budget across the whole packet (20 = the frame count limit) so a
+    // peer cannot multiply 20 frames into 320 reports, and stop early when the
+    // host stops accepting them.
+    int32_t stepsLeft = kMouseMaxPacketSteps;
+    for(size_t i = 0; i < numFrames && stepsLeft > 0; i++){
         int32_t x = mousePacket.frames[i].x;
         int32_t y = mousePacket.frames[i].y;
-        moveMouse(x, y, 0, 0, 0, 0);
+        if (!moveMouseDelta(x, y, 0, stepsLeft)) {
+            return; // Host suspended or not mounted; skip the rest of the packet.
+        }
     }
 
     // Left/middle/right click states come after the frames
@@ -368,32 +401,3 @@ void sendStringDelay(void *arg, int delayms){
     esp_timer_create(&timer_args, &oneShotTimer);
     esp_timer_start_once(oneShotTimer, delayms*1000); // Delay uses ms
 }
-
-//------------------------TINYUSB Callbacks------------------------------//
-
-// Callback triggered by TinyUSB once the HOST consumes the current report
-// TODO: Actually use this callback to manage report sending state, for now this blocks forever if the host is not ready
-
-
-// void tud_hid_report_complete_cb(uint8_t instance, uint8_t const *report, uint16_t len) {
-//   ESP_LOGD(TAG, "Report complete callback entered");
-//   switch(instance){
-//     case 0:
-//       // keyboard0.unlock();
-//       ESP_LOGI("HID", "Interface 0 report complete");
-//       break;
-
-//     case 1:
-//       // keyboard0.unlock();
-//       ESP_LOGI("HID", "Interface 1 report complete");
-//       break;
-
-//     case 2:
-//       // control.unlock();
-//       ESP_LOGI("HID", "Interface 2 report complete");
-//       break;
-
-//     default:
-//       break;
-//   }
-// }

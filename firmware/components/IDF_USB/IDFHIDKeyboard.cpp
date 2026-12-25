@@ -29,7 +29,6 @@ IDFHIDKeyboard::IDFHIDKeyboard(uint8_t itf) : IDFHID(itf), _asciimap(KeyboardLay
 
 void IDFHIDKeyboard::begin(const uint8_t *layout) {
   _asciimap = layout;
-  IDFHID::begin();
 }
 
 

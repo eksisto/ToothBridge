@@ -46,15 +46,11 @@ typedef struct {
 } arduino_usb_hid_event_data_t;
 
 // Base class for all HID device types.
-// Provides USB transport (begin/end/lock/unlock/SendReport) and virtual hooks
-// for TinyUSB descriptor and feature callbacks. Subclass and override as needed.
+// Provides USB transport (ready/waitReady/SendReport) and virtual hooks for
+// TinyUSB descriptor and feature callbacks. Subclass and override as needed.
 class IDFHID {
 public:
   IDFHID(uint8_t itf = 0);
-  void begin(void);
-  void end(void);
-  bool lock();
-  bool unlock();
   bool ready(void);
   bool SendReport(uint8_t report_id, const void *data, size_t len, uint32_t timeout_ms = 100);
 
@@ -67,7 +63,7 @@ protected:
   uint8_t itf;
 
 private:
-  static SemaphoreHandle_t tinyusb_hid_device_input_sem;
+  bool waitReady(uint32_t timeout_ms);
 };
 
 // Legacy pure-virtual interface retained for USBHIDGamepad and USBHIDVendor which

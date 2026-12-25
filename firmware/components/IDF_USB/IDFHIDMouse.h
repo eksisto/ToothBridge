@@ -67,7 +67,7 @@ public:
 class USBHIDRelativeMouse : public IDFHIDMouseBase {
 public:
   USBHIDRelativeMouse(uint8_t itf) : IDFHIDMouseBase(&HIDMouseRel, itf) {}
-  void move(int8_t x, int8_t y, int8_t wheel = 0, int8_t pan = 0);
+  bool move(int8_t x, int8_t y, int8_t wheel = 0, int8_t pan = 0);
   void click(uint8_t b = MOUSE_LEFT) override;
   void buttons(uint8_t b) override;
 };

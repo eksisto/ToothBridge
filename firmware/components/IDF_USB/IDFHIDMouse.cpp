@@ -83,9 +83,9 @@ static const uint8_t rel_mouse_report_descriptor[] = {TUD_HID_REPORT_DESC_MOUSE(
 
 HIDMouseType_t HIDMouseRel = {HID_MOUSE_RELATIVE, rel_mouse_report_descriptor, sizeof(rel_mouse_report_descriptor), sizeof(hid_mouse_report_t)};
 
-void USBHIDRelativeMouse::move(int8_t x, int8_t y, int8_t wheel, int8_t pan) {
+bool USBHIDRelativeMouse::move(int8_t x, int8_t y, int8_t wheel, int8_t pan) {
   hid_mouse_report_t report = {.buttons = _buttons, .x = x, .y = y, .wheel = wheel, .pan = pan};
-  sendReport(report);
+  return sendReport(report);
 }
 
 void USBHIDRelativeMouse::click(uint8_t b) {
