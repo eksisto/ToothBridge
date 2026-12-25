@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # PQC_PLAN.md batch 0: no new MD5 / SHA-1 / RSA < 2048 in first-party code.
+      # docs/PQC.md: no new MD5 / SHA-1 / RSA < 2048 in first-party code.
       # Existing uses are grandfathered in .github/crypto-policy-allowlist.json.
       - name: Check weak cryptography
         run: python3 tools/check_crypto_policy.py
@@ -54,7 +54,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      # ML-DSA-65 signing and verification (PQC_PLAN.md batch 4).
+      # ML-DSA-65 signing and verification (docs/PQC.md "发布资产签名").
       - name: Install signing dependencies
         run: pip install -r tools/firmware-signing-requirements.txt
       - name: Install web dependencies (noble ML-DSA verifier)

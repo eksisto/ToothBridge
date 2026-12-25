@@ -1,4 +1,4 @@
-# Pairing label vectors (PQC_PLAN.md batch 3).
+# Pairing label vectors (docs/PQC.md "配对身份标签").
 #
 # One vector per line: <AUTH payload> <label>
 #

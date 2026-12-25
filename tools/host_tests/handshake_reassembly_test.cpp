@@ -1,4 +1,4 @@
-// Host-side tests for the firmware handshake reassembler (PQC_PLAN.md batch 1).
+// Host-side tests for the firmware handshake reassembler (docs/PQC.md "协议字段").
 //
 // Compiled and run by tools/test_handshake_reassembly.sh with ASan + UBSan.
 // The reassembler is deliberately free of ESP-IDF dependencies so the same

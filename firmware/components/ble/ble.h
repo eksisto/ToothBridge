@@ -198,11 +198,11 @@ bool notifyHandshakeFragment(const uint8_t* iv, const uint8_t* ciphertext, size_
 // link. Every caller that gives up because of the link budget uses this.
 void reportMtuTooSmall(uint16_t mtu);
 
-// One plaintext HandshakePacket fragment (suite 2, PQC_PLAN.md batch 5).
+// One plaintext HandshakePacket fragment (suite 2, docs/PQC.md "Suite 2").
 bool notifyHandshakePlain(const uint8_t* fragment, size_t fragmentLen);
 void fileTransferReset();
 
-// Handshake fragment reassembly (PQC_PLAN.md batch 1). Init before the packet
+// Handshake fragment reassembly (docs/PQC.md "协议字段"). Init before the packet
 // task can receive fragments; reset on connect/disconnect so no partial
 // message (or its buffer) survives a connection.
 void handshakeTransportInit();

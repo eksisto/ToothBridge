@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 
-// Pairing identity labels (PQC_PLAN.md batch 3).
+// Pairing identity labels (docs/PQC.md "配对身份标签").
 //
 // A transmitter is registered under the first 128 bits of
 // SHA-256(base64(static P-256 public key)), rendered as 32 lowercase hex

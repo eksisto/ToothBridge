@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 
-// Dedicated ML-DSA worker (PQC_PLAN.md batch 5).
+// Dedicated ML-DSA worker (docs/PQC.md "Suite 2").
 //
 // PQClean's ML-DSA-65 implementation needs ~59.7 KiB for keygen, ~78.3 KiB
 // for signing and ~56.4 KiB for verification (measured with -fstack-usage).

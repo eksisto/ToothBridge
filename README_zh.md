@@ -121,7 +121,7 @@ idf.py -B build_16mb_atecc_sd flash
 - 发布清单用 ML-DSA-65 签名，网页端和命令行工具都用内置公钥验证签名。验证不通过的清单或二进制不会被应用内更新界面刷进设备。这道检查防的是下载内容被替换，不保护启动过程：ESP32-S3 的 ROM 只验 RSA-3072。默认发布固件不启用安全启动与 flash encryption，仓库另带不发布的 flash encryption 加固变体。自己编译的固件用 `idf.py flash` 或 esptool 直接写，不经过这道检查。
 - 设备同一时间只接受一个 BLE 客户端。USB MSC 是只读的，文件只能通过加密 BLE 链路写入。
 
-完整威胁模型和后量子迁移计划见 [docs/PQC_PLAN.md](docs/PQC_PLAN.md) 与 [PROJECT_SUMMARY.md](PROJECT_SUMMARY.md)。
+完整威胁模型和后量子密码说明见 [docs/PQC.md](docs/PQC.md) 与 [PROJECT_SUMMARY.md](PROJECT_SUMMARY.md)。
 
 ## 文档
 
@@ -138,7 +138,7 @@ idf.py -B build_16mb_atecc_sd flash
 | [docs/HARDWARE_SD.md](docs/HARDWARE_SD.md) | microSD 板级接线与评审 |
 | [docs/SERIAL_DEBUG.md](docs/SERIAL_DEBUG.md) | UART 日志与 USB 身份 |
 | [docs/ATECC_TEST.md](docs/ATECC_TEST.md) | ATECC608B 来料核验与故障排查 |
-| [docs/PQC_PLAN.md](docs/PQC_PLAN.md) | 后量子迁移计划与威胁模型 |
+| [docs/PQC.md](docs/PQC.md) | 后量子密码与威胁模型 |
 
 ## 许可证
 

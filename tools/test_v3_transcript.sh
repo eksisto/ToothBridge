@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Host checks for the suite-2 identity package and transcript encoders
-# (PQC_PLAN.md batch 5).
+# (docs/PQC.md "Suite 2").
 #
 # The transcript hashes are cross-checked against Python/TypeScript vectors so
 # a field-order change on one side cannot pass unnoticed.

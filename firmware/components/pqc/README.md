@@ -1,7 +1,7 @@
 # pqc — ML-KEM and ML-DSA (FIPS 203/204)
 
 Vendored reference implementations for the v2 hybrid key exchange and the
-suite-2 pure-PQC handshake (`docs/PQC_PLAN.md`, batches 2 and 5). Only the
+suite-2 pure-PQC handshake (`docs/PQC.md`, "旧套件（兼容窗口）" and "Suite 2"). Only the
 primitives live here; the handshake state machines are in `components/ble`.
 
 ## Source and provenance

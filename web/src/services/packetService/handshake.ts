@@ -3,7 +3,7 @@ import { create } from "@bufbuild/protobuf";
 import * as ToothPacketPB from "./toothpacket/toothpacket_pb.js";
 import type { HandshakePacket } from "./toothpacket/toothpacket_pb.js";
 
-// Handshake fragmentation transport (PQC_PLAN.md batch 1).
+// Handshake fragmentation transport (docs/PQC.md "协议字段").
 //
 // Mirrors the firmware reassembler in
 // firmware/components/ble/handshake_reassembly.{h,cpp}. Constants must stay in
@@ -22,8 +22,7 @@ export const HANDSHAKE_TRANSPORT = {
     timeoutMs: 5000,
 } as const;
 
-// HandshakePacket.type values. Batch 1 defines the transport only; batch 2
-// fills in the payloads.
+// HandshakePacket.type values for the v2 hybrid handshake.
 export const HANDSHAKE_TYPE = {
     KEM_PUB: 1,
     KEM_CT: 2,
@@ -31,16 +30,16 @@ export const HANDSHAKE_TYPE = {
 
 // ResponsePacket.caps bits. Keep in sync with ble.h / PROTOCOL.md.
 export const CAPS = {
-    /** Receiver accepts HANDSHAKE_PACKET fragments (transport, batch 1). */
+    /** Receiver accepts HANDSHAKE_PACKET fragments (handshake transport). */
     HANDSHAKE_FRAGMENT: 1 << 0,
-    /** Receiver supports the v2 hybrid key exchange handshake (batch 2). */
+    /** Receiver supports the v2 hybrid key exchange handshake. */
     HANDSHAKE_V2: 1 << 1,
     /**
      * Receiver registers transmitters under a 128-bit SHA-256 pairing label
-     * instead of the retired 48-bit legacy label (batch 3, firmware >= 0.14.0).
+     * instead of the retired 48-bit legacy label (firmware >= 0.14.0).
      */
     PAIRING_LABEL_SHA256: 1 << 2,
-    /** Receiver supports suite 2: ML-DSA-65 identity + ML-KEM-1024 (batch 5). */
+    /** Receiver supports suite 2: ML-DSA-65 identity + ML-KEM-1024. */
     PQC_IDENTITY: 1 << 3,
 } as const;
 

@@ -1,4 +1,4 @@
-// ML-KEM-1024 wrapper (PQC_PLAN.md batch 5).
+// ML-KEM-1024 wrapper (docs/PQC.md "Suite 2").
 //
 // PQClean's ML-KEM-768 and ML-KEM-1024 trees define the same KYBER_* macro
 // names, so they cannot share a translation unit. Each parameter set has its

@@ -235,7 +235,7 @@ int SecureSession::generateKeypair(uint8_t outPublicKey[PUBKEY_SIZE], size_t& ou
 
 // Send the pairing code over HID and mark the device as waiting for a
 // transmitter. The code is the SHA-256 commitment over the suite-2 identity
-// package (PQC_PLAN.md batch 5).
+// package (docs/PQC.md "Suite 2").
 static void sendPublicKey(void* arg) {
   SecureSession* session = static_cast<SecureSession*>(arg);
   ESP_LOGI("SESSION", "Sending pairing commitment: %s", session->base64pubKey);
@@ -1085,7 +1085,7 @@ int SecureSession::hkdf_sha256(const uint8_t* salt, size_t salt_len,
 }
 
 // Pairing identity label: SHA-256(base64 public key), truncated to 128 bits.
-// Matches pairing_label.h and PQC_PLAN.md batch 3. The previous 48-bit
+// Matches pairing_label.h and docs/PQC.md "配对身份标签". The previous 48-bit
 // label is retired; old registrations require re-pairing.
 String SecureSession::hashKey(const char* longKey) {
   if (longKey == nullptr) return "";

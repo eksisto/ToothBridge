@@ -1,4 +1,4 @@
-// Host test for the suite-2 identity package format (PQC_PLAN.md batch 5).
+// Host test for the suite-2 identity package format (docs/PQC.md "Suite 2").
 
 #include "identity_package.h"
 

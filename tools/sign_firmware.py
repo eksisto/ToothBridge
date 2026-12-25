@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Signed firmware manifest for ToothBridge (PQC_PLAN.md batch 4).
+"""Signed firmware manifest for ToothBridge (docs/PQC.md "发布资产签名").
 
 Two subcommands:
 
@@ -14,7 +14,7 @@ UTF-8 JSON with sorted keys, no whitespace, no trailing newline. The same bytes
 are produced by web/src/services/firmware/manifest.ts, so the browser can verify
 without re-serializing.
 
-Trust model (see docs/PQC_PLAN.md, "固件真实性"):
+Trust model (see docs/PQC.md, "固件真实性"):
 
 - The signing key never leaves the release environment. Only the public key is
   committed (web/src/services/firmware/firmwarePublicKey.json) and documented.

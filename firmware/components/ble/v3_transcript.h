@@ -5,7 +5,7 @@
 #include <cstdint>
 
 // Transcript and signature-payload encoding for the suite-2 pure-PQC
-// handshake (PQC_PLAN.md batch 5).
+// handshake (docs/PQC.md "Suite 2").
 //
 // All integers are little-endian. The same layout is implemented in
 // web/src/services/packetService/v3.ts, tools/ble_probe.py and

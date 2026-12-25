@@ -4,13 +4,13 @@
 #include <cstddef>
 #include <cstdint>
 
-// Suite-2 identity package (PQC_PLAN.md batch 5).
+// Suite-2 identity package (docs/PQC.md "Suite 2").
 //
 // The package is the out-of-band-authenticated object: the board prints
 // base64(SHA-256(package)) over HID, and the transmitter compares it with the
 // bytes read from the read-only GATT chunks. The pairing label is
 // SHA-256(package) truncated to 128 bits and rendered as 32 lowercase hex
-// characters (same SlotManager format as batch 3).
+// characters (same SlotManager format as the ECDH pairing label).
 //
 // Wire layout (little-endian):
 //   0..3    magic "TPQ1"

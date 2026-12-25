@@ -121,7 +121,7 @@ describe("suite-2 crypto", () => {
 describe("active quantum attacker substitution tests", () => {
     // A board signature authenticates the ephemeral KEM public key. Replacing
     // either the key or the signature must make verification fail, which is
-    // the property batch 5 requires against an on-path attacker.
+    // the property suite 2 requires against an on-path attacker.
     const boardIdentity = generateIdentity(fill(32, 0x33));
     const clientIdentity = generateIdentity(fill(32, 0x55));
     const goodSig = signClientData(

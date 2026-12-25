@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# NIST KAT check for the vendored ML-KEM-1024 implementation (batch 5).
+# NIST KAT check for the vendored ML-KEM-1024 implementation (docs/PQC.md "Suite 2").
 
 set -euo pipefail
 

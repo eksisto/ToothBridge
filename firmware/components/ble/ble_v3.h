@@ -6,7 +6,7 @@
 
 class SecureSession;
 
-// Suite 2: pure-PQC identity and key exchange (PQC_PLAN.md batch 5).
+// Suite 2: pure-PQC identity and key exchange (docs/PQC.md "Suite 2").
 //
 // Flow after AUTH (cryptoSuite=2, payload = 32-hex identity label):
 //

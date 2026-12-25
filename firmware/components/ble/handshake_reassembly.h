@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 
-// Reassembly state for one handshake message (PQC_PLAN.md batch 1).
+// Reassembly state for one handshake message (docs/PQC.md "协议字段").
 //
 // Each message arrives as an ordered sequence of encrypted HandshakePacket
 // fragments. This class is pure state + bounds checking: no ESP-IDF, no

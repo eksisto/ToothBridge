@@ -49,7 +49,7 @@ export interface ECDHContextValue {
         slowMode?: boolean,
         packetPrefix?: number
     ) => AsyncGenerator<DataPacket>;
-    // Handshake transport (PQC_PLAN.md batch 1): one encrypted
+    // Handshake transport (docs/PQC.md "协议字段"): one encrypted
     // HANDSHAKE_PACKET per fragment, in order. Batch 2 supplies the payloads.
     createHandshakePackets: (
         type: number,
@@ -59,13 +59,13 @@ export interface ECDHContextValue {
     // Decrypt an iv(12) || ciphertext || tag(16) blob (ResponsePacket.handshakeData).
     decryptBytes: (payload: Uint8Array) => Promise<Uint8Array>;
 
-    // --- v2 hybrid key exchange (PQC_PLAN.md batch 2) ---
+    // --- v2 hybrid key exchange (docs/PQC.md "旧套件（兼容窗口）") ---
     /** 0 = legacy session, 1 = hybrid ML-KEM-768 session, 2 = suite 2. */
     sessionSuite: () => number;
     /** Drop all session secrets (disconnect). */
     resetSession: () => void;
 
-    // --- suite 2: pure-PQC identity (PQC_PLAN.md batch 5) ---
+    // --- suite 2: pure-PQC identity (docs/PQC.md "Suite 2") ---
     /** True when a stored ML-DSA identity exists for this device. */
     hasPqcIdentity: (clientID: string) => Promise<boolean>;
     /** Generate a fresh ML-DSA identity and persist it with the board package. */
@@ -583,7 +583,7 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
         return transcriptHash;
     };
 
-    // --- suite 2: pure-PQC identity (PQC_PLAN.md batch 5) ---
+    // --- suite 2: pure-PQC identity (docs/PQC.md "Suite 2") ---
 
     const hasPqcIdentity = async (clientID: string): Promise<boolean> => {
         try {

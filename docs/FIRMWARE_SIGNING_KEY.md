@@ -1,6 +1,6 @@
 # 固件签名密钥：备份、轮换与泄露应急
 
-发布流程用一把 ML-DSA-65 私钥给 `manifest.json` 签名，应用内置对应公钥验证签名。签名覆盖哪些字节、验证签名在哪里跑，见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)「签名」一节和 [PQC_PLAN.md](PQC_PLAN.md)「固件真实性」。
+发布流程用一把 ML-DSA-65 私钥给 `manifest.json` 签名，应用内置对应公钥验证签名。签名覆盖哪些字节、验证签名在哪里跑，见 [FIRMWARE_BUILD.md](FIRMWARE_BUILD.md)「签名」一节和 [PQC.md](PQC.md)「固件真实性」。
 
 本文只讲这把密钥本身：放在哪、怎么备份、怎么换、换完会发生什么。读者是维护发布流程的人。
 
@@ -95,7 +95,7 @@ EOF
 | `tools/sign_firmware.py`（默认 `--public-key`） | 旧签名验不过 |
 | `ci.yml`、`firmware-release.yml` | 签名前自检、签完复验、上传前复验全部失败，发布中止 |
 
-多公钥与 key ID 在 [PQC_PLAN.md](PQC_PLAN.md)「密钥职责分离」里是设计意图，发布清单这条路径没有实现。要做平滑轮换，得先改清单字段和两侧的签名验证代码。
+多公钥与 key ID 在 [PQC.md](PQC.md)「密钥职责分离」里是设计意图，发布清单这条路径没有实现。要做平滑轮换，得先改清单字段和两侧的签名验证代码。
 
 ## 常规轮换步骤
 

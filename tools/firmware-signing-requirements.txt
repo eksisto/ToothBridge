@@ -1,5 +1,5 @@
 # Dependencies for tools/sign_firmware.py, tools/firmware_signing_key.py and
-# tools/test_firmware_manifest.sh (PQC_PLAN.md batch 4).
+# tools/test_firmware_manifest.sh (docs/PQC.md "发布资产签名").
 #
 # ML-DSA-65 landed in cryptography 50. Keep the floor, not an exact pin, so the
 # release runner keeps receiving security fixes.

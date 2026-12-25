@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and run the host-side SlotManager tests (PQC_PLAN.md batch 3).
+# Build and run the host-side SlotManager tests (docs/PQC.md "配对身份标签").
 #
 # Runs the real SlotManager.cpp against an in-memory Preferences stub, so the
 # LRU order, slot reuse and the v1 -> v2 label-table migration are exercised

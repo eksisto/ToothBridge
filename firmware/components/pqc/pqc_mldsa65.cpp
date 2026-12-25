@@ -1,4 +1,4 @@
-// ML-DSA-65 wrapper (PQC_PLAN.md batch 5).
+// ML-DSA-65 wrapper (docs/PQC.md "Suite 2").
 //
 // Sign and verify are the plain FIPS 204 variants (no context string). The
 // handshake domain separator is prepended by the caller, so the signature

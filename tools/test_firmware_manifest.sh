@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Firmware manifest signing and verification (PQC_PLAN.md batch 4).
+# Firmware manifest signing and verification (docs/PQC.md "发布资产签名").
 #
 # Covers the full offline path without a GitHub release:
 #   sign -> verify -> tamper detection -> TypeScript client agreement

@@ -1,5 +1,5 @@
 // Firmware manifest parsing, signature verification and binary checks
-// (PQC_PLAN.md batch 4).
+// (docs/PQC.md "发布资产签名").
 //
 // The bytes covered by ML-DSA-65 are the manifest's canonical form: JSON with
 // sorted keys and no whitespace. tools/sign_firmware.py produces exactly these

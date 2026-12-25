@@ -121,9 +121,9 @@ public:
     // Check if an AUTH packet is known and compute shared secret on-the-fly
     bool loadIfEnrolled(const uint8_t* peerPublicKey, size_t peerPubLen, const char* base64pubKey);
 
-    // --- suite 2: pure-PQC identity (PQC_PLAN.md batch 5) ---
+    // --- suite 2: pure-PQC identity (docs/PQC.md "Suite 2") ---
     // The label is SHA-256(identity package) truncated to 128 bits, in the
-    // same 32-hex format as the batch 3 ECDH label. Suite 2 never does ECDH,
+    // same 32-hex format as the docs/PQC.md "配对身份标签" ECDH label. Suite 2 never does ECDH,
     // so enrollment only records the label; the transmitter's identity
     // package travels in the handshake and is verified against this label.
     bool isLabelEnrolled(const char* label);
@@ -136,10 +136,10 @@ public:
     // Derive AES key from stored shared secret on-demand
     int deriveAESKeyFromSecret(const char* base64pubKey);
 
-    // --- v2 hybrid handshake support (PQC_PLAN.md batch 2) ---
+    // --- v2 hybrid handshake support (docs/PQC.md "旧套件（兼容窗口）") ---
     // The v2 combiner needs the raw static ECDH secret in RAM. In ATECC
     // builds it stays in TempKey and this returns false; v2 is disabled
-    // there (see docs/PQC_PLAN.md, hardware constraints).
+    // there (see docs/PQC.md "硬件与平台约束").
     bool sharedSecretInRam() const;
     const uint8_t* sharedSecretBytes() const { return sharedSecret; }
 

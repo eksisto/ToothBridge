@@ -1,6 +1,6 @@
-// Host test for SlotManager (PQC_PLAN.md batch 3).
+// Host test for SlotManager (docs/PQC.md "配对身份标签").
 //
-// Covers the LRU table behaviour that the batch must not regress, plus the
+// Covers the LRU table behaviour that the migration must not regress, plus the
 // v1 -> v2 label-table migration. Preferences is replaced by an in-memory
 // stub (tools/host_tests/stubs/Preferences.h), so the real SlotManager.cpp
 // runs natively with ASan + UBSan.

@@ -7,7 +7,7 @@ namespace toothpaste {
 
 void HandshakeReassembler::reset()
 {
-    // Handshake payloads are public keys and KEM ciphertexts today; batch 2
+    // Handshake payloads are public keys and KEM ciphertexts today; v2
     // also carries temporary secret material through this buffer, so clear it
     // rather than just dropping the length.
     secureZero(buffer_, sizeof(buffer_));

@@ -121,7 +121,7 @@ The 8 MB ToothBridge custom board uses the same command with `8mb` in place of `
 - Release manifests are signed with ML-DSA-65, and both the web app and the CLI tools verify them against a built-in public key. A manifest or binary that fails verification is never flashed through the in-app updater. This covers the download path only: the ESP32-S3 ROM verifies RSA-3072. Release builds leave secure boot and flash encryption disabled. The repository also carries a flash-encryption hardening variant that is not published. Firmware you build yourself is flashed with `idf.py flash` or esptool and never passes through this check.
 - The device accepts one BLE client at a time. USB MSC is read-only; files can only be written through the encrypted BLE path.
 
-The full threat model and the post-quantum migration plan are in [docs/PQC_PLAN.md](docs/PQC_PLAN.md) and [PROJECT_SUMMARY.md](PROJECT_SUMMARY.md).
+The full threat model and post-quantum cryptography reference are in [docs/PQC.md](docs/PQC.md) and [PROJECT_SUMMARY.md](PROJECT_SUMMARY.md).
 
 ## Documentation
 
@@ -138,7 +138,7 @@ The full threat model and the post-quantum migration plan are in [docs/PQC_PLAN.
 | [docs/HARDWARE_SD.md](docs/HARDWARE_SD.md) | microSD board wiring and review |
 | [docs/SERIAL_DEBUG.md](docs/SERIAL_DEBUG.md) | UART logging and USB identity |
 | [docs/ATECC_TEST.md](docs/ATECC_TEST.md) | ATECC608B incoming checks and troubleshooting (Chinese) |
-| [docs/PQC_PLAN.md](docs/PQC_PLAN.md) | Post-quantum migration plan and threat model |
+| [docs/PQC.md](docs/PQC.md) | Post-quantum cryptography and threat model |
 
 ## License
 

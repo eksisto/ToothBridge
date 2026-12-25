@@ -1237,10 +1237,10 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         }
     };
 
-    // ---------------------------------------------------- suite 2 (batch 5)
+    // ---------------------------------------------------- suite 2
 
     // Read the board identity package from the 13 read-only chunks and
-    // return the trimmed package. Returns null on pre-batch-5 firmware, where
+    // return the trimmed package. Returns null on firmware before suite 2, where
     // the first characteristic does not exist.
     const readBoardIdentityPackage = async (tp: Transport): Promise<Uint8Array | null> => {
         const chunks: Uint8Array[] = [];

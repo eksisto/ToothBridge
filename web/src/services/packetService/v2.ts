@@ -2,7 +2,7 @@ import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 
 import { CAPS, capsSuiteBit, hasCapability, supportsCryptoSuite, supportsHybridHandshake } from "./handshake";
 
-// v2 hybrid key exchange (PQC_PLAN.md batch 2).
+// v2 hybrid key exchange (docs/PQC.md "旧套件（兼容窗口）").
 //
 // Combiner and transcript layout must match the firmware byte for byte:
 // firmware/components/ble/ble_v2.cpp and docs/PROTOCOL.md.
@@ -129,7 +129,7 @@ export function decapsulate(cipherText: Uint8Array, secretKey: Uint8Array): Uint
     return ml_kem768.decapsulate(cipherText, secretKey);
 }
 
-// Pairing-label migration (PQC_PLAN.md batch 3). Firmware >= 0.14.0 registers
+// Pairing-label migration (docs/PQC.md "配对身份标签"). Firmware >= 0.14.0 registers
 // a transmitter under SHA-256/128 instead of the old 48-bit label, so every
 // pairing created before the upgrade is no longer recognized by the device.
 export const PAIRING_LABEL_SCHEME = "sha256-128";

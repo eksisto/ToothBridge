@@ -1,4 +1,4 @@
-// Host test for the pairing label formatter (PQC_PLAN.md batch 3).
+// Host test for the pairing label formatter (docs/PQC.md "配对身份标签").
 //
 // pairing_label.cpp is the pure part of SecureSession::hashKey(): mbedTLS
 // computes the SHA-256 on the device, truncation and hex rendering live here.

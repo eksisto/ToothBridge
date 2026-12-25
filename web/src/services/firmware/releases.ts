@@ -1,4 +1,4 @@
-// Picking the release whose firmware the app embeds (PQC_PLAN.md batch 4).
+// Picking the release whose firmware the app embeds (docs/PQC.md "发布资产签名").
 //
 // Firmware and desktop releases use different tag prefixes (fw-v* / app-v*, see
 // .github/workflows). The build script cannot use `releases/latest`: it returns

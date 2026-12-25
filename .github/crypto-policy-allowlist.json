@@ -1,5 +1,5 @@
 {
   "version": 1,
-  "comment": "Grandfathered weak-crypto uses for tools/check_crypto_policy.py. max_matches caps how many matches a (path, rule) pair may have; adding another use in the same file fails CI. Remove entries as PQC_PLAN.md batches retire the code.",
+  "comment": "Grandfathered weak-crypto uses for tools/check_crypto_policy.py. max_matches caps how many matches a (path, rule) pair may have; adding another use in the same file fails CI. Remove entries as legacy code is retired.",
   "allow": []
 }

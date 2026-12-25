@@ -53,7 +53,7 @@ uint8_t s_transcript[32];
 // A failed v2 handshake is terminal for the connection. If this connection
 // was also enrolling a new pairing, its deferred registration is discarded:
 // a v2-capable transmitter must not end up with a v1-usable pairing after
-// v2 fails (PQC_PLAN.md batch 3).
+// v2 fails (docs/PQC.md "旧套件（兼容窗口）").
 bool failV2(SecureSession* session)
 {
     if (session != nullptr) session->abortDeferredPairing();

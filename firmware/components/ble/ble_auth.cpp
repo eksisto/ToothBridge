@@ -105,7 +105,7 @@ bool generateSharedSecret(toothpaste_DataPacket* packet, SecureSession* session)
   }
   BLE_LOGD(TAG, "Base64 decoded, peer public key, length: %d", peerKeyLen);
 
-  // A new pairing over v2 is enrolled only after KEM_CT is accepted (batch 3).
+  // A new pairing over v2 is enrolled only after KEM_CT is accepted (docs/PQC.md "旧套件（兼容窗口）").
   // v1-only clients and ATECC builds keep the immediate-commit behavior.
   const bool deferCommit = (packet->cryptoSuite == 1) && toothpaste::v2Supported();
   if (session->computeSharedSecret(peerKeyArray, peerKeyLen, base64Input,

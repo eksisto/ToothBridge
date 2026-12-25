@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Suite-2 cross-implementation interoperability (PQC_PLAN.md batch 5).
+# Suite-2 cross-implementation interoperability (docs/PQC.md "Suite 2").
 #
 # Builds the C CLI from the vendored PQClean sources, then checks:
 #   C <-> TypeScript (noble ML-KEM-1024 / ML-DSA-65)

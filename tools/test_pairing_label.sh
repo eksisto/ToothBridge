@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and run the host-side pairing-label tests (PQC_PLAN.md batch 3).
+# Build and run the host-side pairing-label tests (docs/PQC.md "配对身份标签").
 #
 # pairing_label.cpp is the pure truncation/hex part of
 # SecureSession::hashKey(); SHA-256 comes from mbedTLS on the device. The test

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create or inspect the firmware signing key pair (PQC_PLAN.md batch 4).
+"""Create or inspect the firmware signing key pair (docs/PQC.md "发布资产签名").
 
     tools/firmware_signing_key.py init --private-key ~/.toothbridge/fwsign.json \\
         --public-key web/src/services/firmware/firmwarePublicKey.json

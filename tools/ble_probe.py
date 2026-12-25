@@ -127,7 +127,7 @@ BOARD_IDENTITY   = CONFIG_DIR / "board_identity.bin"
 HKDF_INFO   = b"aes-gcm-256"   # 必须与固件 SecureSession.cpp / 网页 ECDHContext.tsx 一致
 PUBKEY_RE   = re.compile(r"[A-Za-z0-9+/=]{44}")  # 44-char pairing code / legacy public key
 
-# ---------------- 握手分片传输(PQC_PLAN.md 批次 1) ----------------
+# ---------------- 握手分片传输(docs/PQC.md「协议字段」) ----------------
 # 与固件 firmware/components/ble/handshake_reassembly.h、网页
 # web/src/services/packetService/handshake.ts 保持一致。
 HANDSHAKE_MAX_MESSAGE_BYTES  = 8192
@@ -150,7 +150,7 @@ V2_KEM_CT_BYTES     = 1088
 V2_SS_BYTES         = 32
 V2_SUITE            = 1
 
-# ---------------- suite 2:纯 PQC 身份(PQC_PLAN.md 批次 5) ----------------
+# ---------------- suite 2:纯 PQC 身份(docs/PQC.md「Suite 2」) ----------------
 V3_SUITE            = 2
 V3_BOARD_SIG_LABEL  = b"toothpaste-v3 board"
 V3_CLIENT_SIG_LABEL = b"toothpaste-v3 client"
@@ -190,9 +190,9 @@ IDENTITY_CHUNK_UUIDS = [
 
 # ResponsePacket.caps 位(与 ble.h / handshake.ts 一致)
 CAPS_HANDSHAKE_FRAGMENT = 1 << 0
-CAPS_HANDSHAKE_V2       = 1 << 1   # 批次 2;0.12.0 固件不置位
-CAPS_PAIRING_LABEL_SHA256 = 1 << 2  # 批次 3;0.14.0 起配对标签为 SHA-256/128
-CAPS_PQC_IDENTITY       = 1 << 3   # 批次 5;suite 2
+CAPS_HANDSHAKE_V2       = 1 << 1   # v2 混合握手,0.12.0 固件不置位
+CAPS_PAIRING_LABEL_SHA256 = 1 << 2  # 0.14.0 起配对标签为 SHA-256/128
+CAPS_PQC_IDENTITY       = 1 << 3   # suite 2
 
 
 def caps_suite_bit(suite: int) -> int:
@@ -444,7 +444,7 @@ def decrypt_handshake_blob(key: bytes, blob: bytes) -> bytes:
     return AESGCM(key).decrypt(blob[:12], blob[12:], None)
 
 
-# ---------------- suite 2 身份与握手(PQC_PLAN.md 批次 5) ----------------
+# ---------------- suite 2 身份与握手(docs/PQC.md「Suite 2」) ----------------
 def build_identity_package(pk: bytes) -> bytes:
     if len(pk) != V3_DSA_PK_BYTES:
         raise ValueError(f"ML-DSA public key must be {V3_DSA_PK_BYTES} B")
@@ -1484,7 +1484,7 @@ async def run(args) -> int:
                     await client.write_gatt_char(TX_CHAR, pkt, response=False)
                     log(f"==> 已发送加密{desc} ({len(pkt)}B)")
 
-                # 握手分片传输测试(batch 1 / 0.12 固件专用):发一条随机内容的
+                # 握手分片传输测试(0.12 固件专用):发一条随机内容的
                 # 假消息,固件应重组后丢弃。判据在固件 UART 日志里。
                 async def send_handshake_dummy() -> None:
                     mtu = await negotiated_mtu(client)

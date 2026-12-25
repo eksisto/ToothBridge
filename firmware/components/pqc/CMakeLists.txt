@@ -1,4 +1,4 @@
-# PQClean reference implementations (PQC_PLAN.md batches 2 and 5).
+# PQClean reference implementations (docs/PQC.md "旧套件（兼容窗口）" and "Suite 2").
 #
 # The vendored PQClean trees are compiled as-is; the pqc*.cpp files are the
 # only wrappers exposed to the rest of the firmware. Keep the source list

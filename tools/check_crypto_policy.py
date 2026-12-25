@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Crypto policy guard for ToothBridge (PQC_PLAN.md, batch 0).
+"""Crypto policy guard for ToothBridge (docs/PQC.md).
 
 Fails when first-party code introduces MD5, SHA-1, or RSA keys shorter than
 2048 bits. Existing uses that predate the policy are grandfathered in
@@ -333,7 +333,7 @@ def main() -> int:
         print(
             "\nIf this is existing code that predates the policy, add it to "
             f"{ALLOWLIST_PATH.relative_to(ROOT)} with a reason.\n"
-            "If this is new code, replace the algorithm (see docs/PQC_PLAN.md).",
+            "If this is new code, replace the algorithm (see docs/PQC.md).",
             file=sys.stderr,
         )
         return 1

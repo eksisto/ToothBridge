@@ -6,7 +6,7 @@
 
 #include "pairing_label.h"
 
-// Board ML-DSA-65 identity (PQC_PLAN.md batch 5).
+// Board ML-DSA-65 identity (docs/PQC.md "Suite 2").
 //
 // The keypair is generated once and kept in NVS; the package is rebuilt at
 // boot and exposed through 13 read-only GATT chunks of 160 B each (not the

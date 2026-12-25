@@ -2,7 +2,7 @@ name: Build and Release Firmware
 
 # Builds every board variant, merges each into one image, then signs a manifest
 # with ML-DSA-65 and publishes the binaries together with manifest.json and
-# manifest.json.sig (PQC_PLAN.md batch 4).
+# manifest.json.sig (docs/PQC.md "发布资产签名").
 #
 # Trigger: firmware tags only (fw-v*), never the app's (app-v*). The two
 # workflows publish different releases; sharing one tag prefix made them race on

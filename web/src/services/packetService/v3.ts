@@ -3,7 +3,7 @@ import { ml_kem1024 } from "@noble/post-quantum/ml-kem.js";
 
 import { CAPS, capsSuiteBit, HANDSHAKE_TRANSPORT, hasCapability, maxHandshakeFragmentBytes } from "./handshake";
 
-// Suite 2: pure-PQC identity and key exchange (PQC_PLAN.md batch 5).
+// Suite 2: pure-PQC identity and key exchange (docs/PQC.md "Suite 2").
 //
 // Layouts must match firmware/components/ble/{v3_transcript,identity_package}.cpp
 // and tools/ble_probe.py byte for byte. See docs/PROTOCOL.md, "Suite 2".

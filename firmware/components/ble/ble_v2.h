@@ -8,7 +8,7 @@
 
 class SecureSession;
 
-// v2 hybrid key exchange state (PQC_PLAN.md batch 2).
+// v2 hybrid key exchange state (docs/PQC.md "旧套件（兼容窗口）").
 //
 // Flow, after AUTH (cryptoSuite=1) and CHALLENGE:
 //   board  -> KEM_PUB (HandshakePacket type 1, fragmented, K0-encrypted)
@@ -17,7 +17,7 @@ class SecureSession;
 //
 // The state machine is connection-scoped: v2Reset() on connect/disconnect and
 // before every AUTH. In ATECC builds v2 is disabled because ss_static never
-// reaches RAM (see docs/PQC_PLAN.md).
+// reaches RAM (see docs/PQC.md "硬件与平台约束").
 namespace toothpaste {
 
 enum class V2State : uint8_t {

@@ -347,7 +347,7 @@ SD 卡。
 
 这些上限在固件（`handshake_reassembly.h`）、网页端（`handshake.ts`）和 Python 探针（`ble_probe.py`）各实现一份，三处必须同步。跨实现一致性向量在 `shared/handshake_vectors.txt`：固件主机测试、`handshake.vectors.test.ts` 和 `ble_probe.py --selftest` 都直接回放同一个文件，任何一侧单独改边界都会让 CI 失败。主机侧测试见 `tools/test_handshake_reassembly.sh`（ASan + UBSan + fuzz）。
 
-旧固件（< 0.12.0）没有 `HANDSHAKE_PACKET` 分支：nanopb 把 `packetID=2` 解成未知枚举值后不匹配 DATA/AUTH，整包被忽略，不影响后续 v1 数据。这条结论来自代码路径，真机仍应按 [PQC_PLAN.md](PQC_PLAN.md) 的验收项确认一次。
+旧固件（< 0.12.0）没有 `HANDSHAKE_PACKET` 分支：nanopb 把 `packetID=2` 解成未知枚举值后不匹配 DATA/AUTH，整包被忽略，不影响后续 v1 数据。这条结论来自代码路径，真机仍应按 [PQC.md](PQC.md)「验证与实测」的验收项确认一次。
 
 0.13.0 起只在 AUTH 声明 v2（`cryptoSuite=1`）且已发出 KEM_PUB 之后接受 `HANDSHAKE_PACKET`；v1 会话或 v2 完成后的握手分片一律丢弃。
 
@@ -387,7 +387,7 @@ SD 卡。
 
 ## v2 混合密钥交换（固件 ≥ 0.13.0）
 
-0.13.0 的软件加密构建实现本流程；ATECC 构建不提供（`ss_static` 留在 TempKey，组合器需要它在 RAM，见 [PQC_PLAN.md](PQC_PLAN.md) 的硬件约束）。0.14.0 起，新配对的登记推迟到 KEM_CT 被接受之后（见「降级防护」）。
+0.13.0 的软件加密构建实现本流程；ATECC 构建不提供（`ss_static` 留在 TempKey，组合器需要它在 RAM，见 [PQC.md](PQC.md)「硬件与平台约束」）。0.14.0 起，新配对的登记推迟到 KEM_CT 被接受之后（见「降级防护」）。
 
 ```
 发射端                                          板子
@@ -445,7 +445,7 @@ K_sess = HKDF-SHA256(salt=salt0 || transcript_hash,
 
 ### 安全边界
 
-该方案抗「先收集、后解密」，不抗连接时在线的量子攻击者：后者可以先破 ECDH 得到 K0，再替换 KEM_PUB。身份的抗量子化在批次 5。UI 和文档不得把本批次描述成「已经量子安全」。
+该方案抗「先收集、后解密」，不抗连接时在线的量子攻击者：后者可以先破 ECDH 得到 K0，再替换 KEM_PUB。身份的抗量子化由 suite 2 的 ML-DSA-65 身份提供。UI 和文档不得把 v2 混合握手描述成「已经量子安全」。
 
 ## Suite 2 纯 PQC 身份（固件 ≥ 0.15.0）
 
@@ -466,7 +466,7 @@ Suite 2 不再使用 ECDH：身份是 ML-DSA-65（FIPS 204）签名，密钥交�
 | 10 | 2 | 保留 0 |
 | 12 | 1952 | ML-DSA-65 公钥 |
 
-- **配对标签** = `SHA-256(身份包)` 的前 16 字节，32 个小写十六进制字符。与批次 3 的 ECDH 标签共用 `SlotManager` 的 32 字符格式。
+- **配对标签** = `SHA-256(身份包)` 的前 16 字节，32 个小写十六进制字符。与 ECDH 配对标签共用 `SlotManager` 的 32 字符格式。
 - **配对承诺值** = `base64(SHA-256(身份包))`，44 字符（含末尾 `=`）。板子经 HID 打出，用户输入到发射端；发射端读 13 个身份分片、拼接、算同一哈希并比对。Caps Lock 翻转仍做大小写反转重试。
 - 板子身份包经只读 GATT 分片读取；发射端的身份包在握手消息 `CLIENT_IDENTITY` 里发送。板子只保存发射端的标签，不保存其公钥。
 

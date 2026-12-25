@@ -6,7 +6,7 @@
 class SlotManager {
 public:
     static constexpr uint8_t INVALID_SLOT = 0xFF;
-    // 128-bit SHA-256 fingerprint, lowercase hex (PQC_PLAN.md batch 3).
+    // 128-bit SHA-256 fingerprint, lowercase hex (docs/PQC.md "配对身份标签").
     // The previous 12-char legacy label is not addressable anymore.
     static constexpr uint8_t LABEL_LEN = 32;
     static constexpr uint8_t CAPACITY = 8;

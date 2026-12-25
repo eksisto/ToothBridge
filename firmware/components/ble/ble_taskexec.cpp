@@ -29,7 +29,7 @@ static_assert(sizeof(((toothpaste_MousePacket*)nullptr)->frames) /
                   toothpaste::kMouseFrameCapacity,
               "kMouseFrameCapacity must match MousePacket.frames max_count");
 
-// Handshake reassembly state (PQC_PLAN.md batch 1). One message at a time per
+// Handshake reassembly state (docs/PQC.md "协议字段"). One message at a time per
 // connection; the mutex serializes packetTask (feed/poll) against the BLE
 // callbacks (reset on connect/disconnect).
 static toothpaste::HandshakeReassembler s_handshake;

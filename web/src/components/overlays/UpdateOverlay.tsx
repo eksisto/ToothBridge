@@ -629,7 +629,7 @@ export default function UpdateController({ onChangeOverlay }: UpdateOverlayProps
             </div>
           )}
 
-          {/* What the signature does and does not prove: see PQC_PLAN.md, batch 4. */}
+          {/* What the signature does and does not prove: see docs/PQC.md "发布资产签名". */}
           <p className="font-header text-xs leading-relaxed text-graphite">
             {t('update.signatureScope')}
           </p>

@@ -1,4 +1,4 @@
-// Build-time firmware download (PQC_PLAN.md batch 4).
+// Build-time firmware download (docs/PQC.md "发布资产签名").
 //
 // Fetches the newest firmware release, verifies the ML-DSA-65 signature over
 // its manifest.json with the pinned public key, downloads every listed binary

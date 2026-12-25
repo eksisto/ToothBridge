@@ -32,7 +32,7 @@ description: 写或清理跨会话交接文档时必须使用。适用于排查�
 | 模块划分、数据流 | `docs/ARCHITECTURE.md` |
 | 存储层、卷、加密 | `docs/SD_STORAGE_PLAN.md` |
 | 文件传输 | `docs/FILE_TRANSFER.md` |
-| 配对、PQC | `docs/PQC_PLAN.md` |
+| 配对、PQC | `docs/PQC.md` |
 | 签发、发布 | `docs/RELEASING.md`、`docs/FIRMWARE_SIGNING_KEY.md` |
 
 都不符合时可以创建新文档。
