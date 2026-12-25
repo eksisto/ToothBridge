@@ -354,6 +354,23 @@ export function BLEProvider({ children }: { children: ReactNode }) {
         finishV2Handshake,
     } = useContext(ECDHContext)!;
     const readyToReceive = useRef<ReadySignal>({ promise: null, resolve: null });
+
+    // Serializes packet-level writes so mouse, keyboard, VERIFY and handshake
+    // packets never interleave on the characteristic. File transfer
+    // (sendFilePayload and the chunk batches in sendFile) intentionally bypasses
+    // this queue: its chunks are self-contained and addressed by offset, and
+    // keeping 8 writes in flight is what sustains throughput.
+    const sendChainRef = useRef<Promise<void>>(Promise.resolve());
+    function enqueueSend<T>(task: () => Promise<T>): Promise<T> {
+        const next = sendChainRef.current.then(task, task);
+        sendChainRef.current = next.then(() => undefined, () => undefined);
+        return next;
+    }
+    // Handshake fragments still write directly through writeHandshakeFragment
+    // (write-with-response when available); put them through the same chain.
+    function writeHandshakeFragmentQueued(tp: Transport, bytes: Uint8Array): Promise<void> {
+        return enqueueSend(() => writeHandshakeFragment(tp, PACKET_CHARACTERISTIC_UUID, bytes));
+    }
     // KEM_PUB fragments arrive on the response characteristic; reuse the
     // handshake reassembler (transport limits live in packetService/handshake).
     // useMemo keeps the 8 KiB buffer from being reallocated on every render.
@@ -424,28 +441,32 @@ export function BLEProvider({ children }: { children: ReactNode }) {
 
     // Send a text string as a byte array without encryption. On AUTH,
     // cryptoSuite is the handshake intent (0 = v1, 1 = request v2).
-    const sendUnencrypted = async (inputString: string, cryptoSuite = 0): Promise<void> => {
-        try {
-            // cryptoSuite on AUTH is the handshake intent: 0 = v1,
-            // 1 = request v2, 2 = request suite 2.
-            if (cryptoSuite === 1) v2IntentRef.current = true;
-            if (cryptoSuite === 2) v3IntentRef.current = true;
-            const packetData = createUnencryptedPacket(inputString, cryptoSuite, sessionIdRef.current ?? 0);
-            await transportRef.current!.write(PACKET_CHARACTERISTIC_UUID, packetData);
-        } catch (error) {
-            // At ATT MTU 23..156 the AUTH packet itself does not fit. Report
-            // the link limit instead of leaving the UI on "connected" with no
-            // CHALLENGE ever arriving. The helper also writes the pairing label
-            // and the v1 public key, so the step names the plaintext write, not
-            // AUTH. A non-MTU write failure keeps the old behaviour (no status
-            // change) but still leaves a structured line.
-            if (isMtuWriteRejection(error)) {
-                const mtu = transportRef.current?.mtu();
-                failMtuTooSmall("handshake.tx.plaintext_mtu_rejected", mtu ? { mtu } : undefined);
-            } else {
-                logFailure("handshake.tx.plaintext_failed", { reason: getErrorMessage(error) });
+    const sendUnencrypted = (inputString: string, cryptoSuite = 0): Promise<void> => {
+        // cryptoSuite on AUTH is the handshake intent: 0 = v1,
+        // 1 = request v2, 2 = request suite 2.
+        if (cryptoSuite === 1) v2IntentRef.current = true;
+        if (cryptoSuite === 2) v3IntentRef.current = true;
+        const packetData = createUnencryptedPacket(inputString, cryptoSuite, sessionIdRef.current ?? 0);
+        const tp = transportRef.current;
+        return enqueueSend(async () => {
+            try {
+                if (!tp) throw new Error("Not connected");
+                await tp.write(PACKET_CHARACTERISTIC_UUID, packetData);
+            } catch (error) {
+                // At ATT MTU 23..156 the AUTH packet itself does not fit. Report
+                // the link limit instead of leaving the UI on "connected" with no
+                // CHALLENGE ever arriving. The helper also writes the pairing label
+                // and the v1 public key, so the step names the plaintext write, not
+                // AUTH. A non-MTU write failure keeps the old behaviour (no status
+                // change) but still leaves a structured line.
+                if (isMtuWriteRejection(error)) {
+                    const mtu = tp?.mtu();
+                    failMtuTooSmall("handshake.tx.plaintext_mtu_rejected", mtu ? { mtu } : undefined);
+                } else {
+                    logFailure("handshake.tx.plaintext_failed", { reason: getErrorMessage(error) });
+                }
             }
-        }
+        });
     };
 
     // Encrypt and send untyped data stream (string, array, etc.) with a random IV and GCM tag added, chunk data if too large
@@ -456,10 +477,13 @@ export function BLEProvider({ children }: { children: ReactNode }) {
     // Resolves false when no packet was sent (no link) or the send failed; the
     // input path relies on that to keep its buffer for a retry. Callers that
     // need failure details use sendFilePayload(), which throws.
-    const sendEncrypted = async (inputPayload: unknown, prefix = 0): Promise<boolean> => {
+    const sendEncrypted = (inputPayload: unknown, prefix = 0): Promise<boolean> => {
         const tp = transportRef.current;
-        if (!tp) return false;
+        if (!tp) return Promise.resolve(false);
+        return enqueueSend(() => sendEncryptedNow(tp, inputPayload, prefix));
+    };
 
+    const sendEncryptedNow = async (tp: Transport, inputPayload: unknown, prefix: number): Promise<boolean> => {
         // Create a packet queue to hold encrypted packets before sending
         const packetQueue = new PacketQueue<DataPacket>();
 
@@ -1189,7 +1213,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             // the negotiated MTU, and the client has no MTU API on the web.
             const fragmentSize = Math.min(430, Math.max(1, v2KemPubFragmentSizeRef.current || 420));
             for await (const packet of createV2KemCtPackets(cipherText, fragmentSize)) {
-                await writeHandshakeFragment(tp, PACKET_CHARACTERISTIC_UUID,
+                await writeHandshakeFragmentQueued(tp,
                     toBinary(ToothPacketPB.DataPacketSchema, packet));
             }
             const transcriptHash = await finishV2Handshake(kemPub, cipherText, sharedSecret, salt);
@@ -1389,7 +1413,7 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             if (generation !== connectionGenerationRef.current) return;
             for await (const packet of createPlaintextHandshakePackets(
                 V3_HANDSHAKE_TYPE.CLIENT_IDENTITY, clientPackage, fragmentBytes)) {
-                await writeHandshakeFragment(tp, PACKET_CHARACTERISTIC_UUID,
+                await writeHandshakeFragmentQueued(tp,
                     toBinary(ToothPacketPB.DataPacketSchema, packet));
             }
         } catch (error) {
@@ -1442,12 +1466,12 @@ export function BLEProvider({ children }: { children: ReactNode }) {
             const fragmentSize = Math.min(clientFragment, boardFragment);
             for await (const packet of createPlaintextHandshakePackets(
                 V3_HANDSHAKE_TYPE.KEM_CT, kemCt, fragmentSize)) {
-                await writeHandshakeFragment(tp, PACKET_CHARACTERISTIC_UUID,
+                await writeHandshakeFragmentQueued(tp,
                     toBinary(ToothPacketPB.DataPacketSchema, packet));
             }
             for await (const packet of createPlaintextHandshakePackets(
                 V3_HANDSHAKE_TYPE.CLIENT_SIG, clientSig, fragmentSize)) {
-                await writeHandshakeFragment(tp, PACKET_CHARACTERISTIC_UUID,
+                await writeHandshakeFragmentQueued(tp,
                     toBinary(ToothPacketPB.DataPacketSchema, packet));
             }
             v3StateRef.current = "waiting-pong";
