@@ -11,7 +11,7 @@
 #include "pqc.h"
 #include "pqc_worker.h"
 #include "sdkconfig.h"
-#include "secure_zero.h"
+#include "secure_mem.h"
 
 #if defined(CONFIG_TOOTHPASTE_ATECC_IDENTITY_WRAP)
 #include "SecureSession.h"

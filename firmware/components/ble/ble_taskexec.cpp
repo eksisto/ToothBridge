@@ -2,7 +2,7 @@
 #include "ble_v2.h"
 #include "ble_v3.h"
 #include "packet_gate.h"
-#include "secure_zero.h"
+#include "secure_mem.h"
 #include "StateManager.h"
 #include "mscSpike.h"
 #include "handshake_reassembly.h"

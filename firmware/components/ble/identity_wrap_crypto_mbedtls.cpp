@@ -4,7 +4,7 @@
 #include <mbedtls/gcm.h>
 #include <mbedtls/md.h>
 
-#include "secure_zero.h"
+#include "secure_mem.h"
 #include "toothRng.h"
 
 namespace toothpaste {

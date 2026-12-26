@@ -1,10 +1,13 @@
-#ifndef BLE_SECURE_ZERO_H
-#define BLE_SECURE_ZERO_H
+#ifndef SECURE_MEM_H
+#define SECURE_MEM_H
 
 #include <cstddef>
 #include <cstdint>
 
 namespace toothpaste {
+
+// Shared by the components that handle key material (ble, pqc, storage) so the
+// wiping and constant-time comparison helpers have one implementation.
 
 // Zero a buffer in a way the compiler cannot optimize away.
 inline void secureZero(void* p, size_t n)
@@ -39,4 +42,4 @@ struct ScopedZero {
 
 }  // namespace toothpaste
 
-#endif  // BLE_SECURE_ZERO_H
+#endif  // SECURE_MEM_H

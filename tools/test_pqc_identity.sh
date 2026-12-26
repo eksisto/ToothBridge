@@ -34,6 +34,7 @@ CXXFLAGS=(
   -I "$SEC"
   -I "$PQC"
   -I "$PQC/common"
+  -I "$ROOT/firmware/components/secureMem"
   -I "$HOST"
 )
 

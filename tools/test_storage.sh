@@ -32,6 +32,7 @@ CXXFLAGS=(
   # are the only build that defines it.
   -DSTORAGE_KEYSTORE_TEST_HOOKS
   -I "$ROOT/firmware/components/storage/include"
+  -I "$ROOT/firmware/components/secureMem"
   -I "$ROOT/tools/host_tests"
   -I "$ROOT/tools/host_tests/stubs"
 )

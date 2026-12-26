@@ -31,6 +31,7 @@ CXXFLAGS=(
   -fno-omit-frame-pointer
   -fno-sanitize-recover=all
   -I "$ROOT/firmware/components/ble"
+  -I "$ROOT/firmware/components/secureMem"
 )
 
 "$CXX" "${CXXFLAGS[@]}" \

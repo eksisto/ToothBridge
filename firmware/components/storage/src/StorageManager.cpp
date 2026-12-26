@@ -3,6 +3,7 @@
 #include <esp_log.h>
 
 #include "storage/StorageManager.h"
+#include "secure_mem.h"
 
 #include <cstring>
 
@@ -905,6 +906,8 @@ int StorageManager::formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx,
   }
 
   HeaderSecrets secrets;
+  // Wipes the volume key on every exit path from formatMediumLocked().
+  toothpaste::ScopedZero secretsGuard{&secrets, sizeof(secrets)};
   if (!FillHeaderSecrets(&secrets)) {
     ESP_LOGE(TAG, "could not generate volume secrets; refusing to format");
     releaseLocked();
@@ -978,7 +981,6 @@ int StorageManager::formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx,
   const MediumErase erase = sd_target ? MediumErase::kKeep : MediumErase::kWipe;
   int err = beginFormatLocked(secrets, erase);
   if (err != kStorageOk) {
-    secureZero(&secrets, sizeof(secrets));
     releaseLocked();
     state_ = StorageState::kError;
     return err;
@@ -989,7 +991,6 @@ int StorageManager::formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx,
     // beginFormatLocked() already installed the new key for exactly this.
     if (!mkfs(ctx, this)) {
       ESP_LOGE(TAG, "mkfs hook failed; volume stays FORMATTING");
-      secureZero(&secrets, sizeof(secrets));
       releaseLocked();
       state_ = StorageState::kNeedsFormat;
       return kStorageErrIo;
@@ -1003,12 +1004,10 @@ int StorageManager::formatMediumLocked(bool sd_target, MkfsHook mkfs, void* ctx,
   if (!headers_->store(secrets, geometry,
                        volumeHeaderFlagsForBackend(backend_))) {
     ESP_LOGE(TAG, "could not clear the FORMATTING flag");
-    secureZero(&secrets, sizeof(secrets));
     releaseLocked();
     state_ = StorageState::kNeedsFormat;
     return kStorageErrIo;
   }
-  secureZero(&secrets, sizeof(secrets));
 
   if (!sectors_.sync()) {
     releaseLocked();

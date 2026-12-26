@@ -4,7 +4,7 @@
 #include <limits>
 
 #include "identity_wrap_crypto.h"
-#include "secure_zero.h"
+#include "secure_mem.h"
 
 namespace toothpaste {
 

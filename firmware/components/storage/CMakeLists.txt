@@ -36,7 +36,7 @@ endif()
 #
 # SDMMC and GPIO are only needed when the SD backend is enabled. Conditioning the
 # list keeps HID-only images from pulling those components into the build graph.
-set(storage_priv_requires arduino-esp32 toothRng)
+set(storage_priv_requires arduino-esp32 toothRng secureMem)
 if(CONFIG_TOOTHBRIDGE_SD_ENABLE)
     list(APPEND storage_priv_requires esp_driver_sdmmc sdmmc esp_driver_gpio)
 endif()

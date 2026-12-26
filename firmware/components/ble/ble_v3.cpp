@@ -16,7 +16,7 @@
 #include "pqc_identity.h"
 #include "pqc_worker.h"
 #include "toothRng.h"
-#include "secure_zero.h"
+#include "secure_mem.h"
 #include "v3_transcript.h"
 
 namespace toothpaste {

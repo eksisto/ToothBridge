@@ -10,7 +10,7 @@
 #include "mbedtls/sha256.h"
 #include "pb_encode.h"
 #include "pqc.h"
-#include "secure_zero.h"
+#include "secure_mem.h"
 #include "v2_transcript.h"
 
 namespace toothpaste {

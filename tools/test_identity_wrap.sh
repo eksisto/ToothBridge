@@ -25,6 +25,7 @@ CXXFLAGS=(
   -fno-omit-frame-pointer
   -fno-sanitize-recover=all
   -I "$BLE"
+  -I "$ROOT/firmware/components/secureMem"
   -I "$HOST"
 )
 

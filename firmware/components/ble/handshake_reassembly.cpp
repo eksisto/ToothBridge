@@ -1,7 +1,7 @@
 #include "handshake_reassembly.h"
 
 #include <cstring>
-#include "secure_zero.h"
+#include "secure_mem.h"
 
 namespace toothpaste {
 
