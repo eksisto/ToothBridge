@@ -1,6 +1,9 @@
 #include "StateManager.h"
 #include "NeoPixelRMT.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+
+#include <mutex>
 
 static const char* TAG = "STATE";
 
@@ -37,9 +40,31 @@ DeviceState StateManager::getState() const {
     return currentState;
 }
 
-// Set the device state to NOT_CONNECTED 
+// Set the device state to NOT_CONNECTED
 static void setNotConnected(void* args) {
     stateManager->setState(NOT_CONNECTED);
+}
+
+// One timer reused for every ERROR transition. Creating a fresh esp_timer each
+// time leaked one per unauthenticated ERROR/DROP cycle, and a failed create
+// must not latch: the next ERROR transition retries creation.
+static esp_timer_handle_t delayedResetTimer() {
+    static std::mutex timerMutex;
+    static esp_timer_handle_t timer = nullptr;
+    std::lock_guard<std::mutex> lock(timerMutex);
+    if (timer == nullptr) {
+        esp_timer_create_args_t timer_args = {
+            .callback = &setNotConnected,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "delayedReset",
+        };
+        esp_timer_handle_t handle = nullptr;
+        if (esp_timer_create(&timer_args, &handle) != ESP_OK) {
+            return nullptr;
+        }
+        timer = handle;
+    }
+    return timer;
 }
 
 // Each state has its own led color / mode
@@ -76,15 +101,16 @@ static void changeLed(DeviceState state) {
     {
         led.set(Colors::Red);
 
-        // Create a one-shot timer to reset the device state on error
-        esp_timer_create_args_t timer_args = {
-        .callback = &setNotConnected,
-        .dispatch_method = ESP_TIMER_TASK,
-        .name = "delayedReset"
-        };
-        esp_timer_handle_t oneShotTimer;
-        esp_timer_create(&timer_args, &oneShotTimer);
-        esp_timer_start_once(oneShotTimer, 3000000); // 3 seconds
+        // Reuse the one-shot timer that resets the state after an error.
+        esp_timer_handle_t timer = delayedResetTimer();
+        if (timer == nullptr) {
+            ESP_LOGE(TAG, "delayedReset timer unavailable");
+            break;
+        }
+        esp_timer_stop(timer);
+        if (esp_timer_start_once(timer, 3000000) != ESP_OK) { // 3 seconds
+            ESP_LOGE(TAG, "delayedReset timer start failed");
+        }
         break;
     }
 

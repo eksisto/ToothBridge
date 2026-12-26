@@ -13,6 +13,7 @@
 #include "toothRng.h"
 
 #include <cstdio>
+#include <mutex>
 
 // USE_SOFTWARE_CRYPTO is injected by CMakeLists.txt based on CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO
 // LOG_UNSAFE_CRYPTO_SECRETS likewise, from CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS.
@@ -21,6 +22,9 @@ static const char* TAG = "SESSION";
 #ifdef SECURE_SESSION_TEST_HOOKS
 void (*SecureSession::connectionMutationHook)(SecureSession*) = nullptr;
 #endif
+
+// Session the reusable pairing-code timer currently belongs to.
+static std::atomic<SecureSession*> s_pairingCodeSession{nullptr};
 
 static void secureZeroBuf(void* p, size_t n)
 {
@@ -110,6 +114,9 @@ SecureSession::SecureSession() : sharedReady(false), pairingCommitDeferred_(fals
 // Class destructor
 SecureSession::~SecureSession()
 {
+    SecureSession* expected = this;
+    s_pairingCodeSession.compare_exchange_strong(expected, nullptr);
+
     // Destroy the PSA key if it exists
 #ifdef USE_SOFTWARE_CRYPTO
     if (private_key_id != 0) {
@@ -282,7 +289,9 @@ int SecureSession::generateKeypair(uint8_t outPublicKey[PUBKEY_SIZE], size_t& ou
 // transmitter. The code is the SHA-256 commitment over the suite-2 identity
 // package (docs/PQC.md "Suite 2").
 static void sendPublicKey(void* arg) {
-  SecureSession* session = static_cast<SecureSession*>(arg);
+  (void)arg;
+  SecureSession* session = s_pairingCodeSession.load(std::memory_order_acquire);
+  if (session == nullptr) return;
   ESP_LOGI("SESSION", "Sending pairing commitment: %s", session->base64pubKey);
   sendString(session->base64pubKey); // Send the pairing code to the client over HID
   sendString("\n");
@@ -314,16 +323,34 @@ void SecureSession::enterPairingMode(const char* displayCode) {
   base64pubKey[sizeof(base64pubKey) - 1] = '\0';
   ESP_LOGI(TAG, "Pairing commitment: %s", base64pubKey);
 
-  // Create a one-shot timer to send the code after 5 seconds
-  esp_timer_create_args_t timer_args = {
-    .callback = &sendPublicKey,
-    .arg = this,
-    .dispatch_method = ESP_TIMER_TASK,
-    .name = "delayedFn"
-  };
-  esp_timer_handle_t oneShotTimer;
-  esp_timer_create(&timer_args, &oneShotTimer);
-  esp_timer_start_once(oneShotTimer, 5000000); // 5 seconds
+  // Reuse one timer: creating a fresh esp_timer per press leaked an object on
+  // every hold, and a failed create left an uninitialised handle. Creation is
+  // serialized because pairing mode can be entered from different tasks.
+  static std::mutex timerMutex;
+  static esp_timer_handle_t s_pairingCodeTimer = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(timerMutex);
+    if (s_pairingCodeTimer == nullptr) {
+      esp_timer_create_args_t timer_args = {
+        .callback = &sendPublicKey,
+        .arg = nullptr,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "delayedFn"
+      };
+      esp_timer_handle_t handle = nullptr;
+      if (esp_timer_create(&timer_args, &handle) != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to create pairing code timer");
+        stateManager->setState(ERROR);
+        return;
+      }
+      s_pairingCodeTimer = handle;
+    }
+  }
+  s_pairingCodeSession.store(this, std::memory_order_release);
+  esp_timer_stop(s_pairingCodeTimer);
+  if (esp_timer_start_once(s_pairingCodeTimer, 5000000) != ESP_OK) {
+    ESP_LOGE(TAG, "Failed to schedule pairing code timer");
+  }
 }
 
 // Compute shared secret given the peer's public key.
