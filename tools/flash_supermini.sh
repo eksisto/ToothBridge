@@ -19,6 +19,9 @@
 # keeps its volume and reformats it from the App instead.
 set -u
 
+PROBE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/toothbridge-flash-supermini.XXXXXX")" || exit 1
+trap 'rm -rf "$PROBE_DIR"' EXIT
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The build directory defaults to the SuperMini variant. The 16 MB custom
 # board with the SD backend is flashed from build_16mb_sd, so allow an override.
@@ -53,7 +56,7 @@ done
 probe() {
   local port="$1" before="$2"
   esptool.py --chip esp32s3 --port "$port" --before "$before" --baud 115200 \
-    --connect-attempts 2 chip_id >/tmp/flash_supermini_probe.log 2>&1
+    --connect-attempts 2 chip_id >"$PROBE_DIR/probe.log" 2>&1
 }
 
 find_board() {
