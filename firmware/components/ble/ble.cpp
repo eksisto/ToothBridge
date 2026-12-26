@@ -319,7 +319,7 @@ void DeviceServerCallbacks::onDisconnect(BLEServer* bluServer)
     // A client that disconnects mid-transfer can never finish it; drop the
     // staging state so the next connection is not stuck on "already active".
     mscSpikeAbortActive();
-    fileTransferReset();
+    requestFileTransferReset();
     if (manualDisconnect) {
       manualDisconnect = false;
       // Both disconnect lines are already out (the GAP reason line runs from a

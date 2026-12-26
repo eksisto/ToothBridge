@@ -120,6 +120,11 @@ bool mscSpikeAbortTransfer(uint32_t id);
 // the sending client is gone, so a half-received transfer can never complete.
 void mscSpikeAbortActive();
 
+// Apply an abort requested by mscSpikeAbortActive(). Called by the BLE packet
+// task between packets: the transfer state, crypto context and storage lock
+// are owned by that task, so the disconnect callback only raises the request.
+void mscSpikeApplyPendingAbort();
+
 // Delete all files in UPLOADS/ (the spike test files at the root stay).
 // Returns 0 on success, 1 on failure.
 uint8_t mscSpikeClearUploads(char* err, size_t errlen);

@@ -10,6 +10,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/task.h"
 
 #include "ff.h"
 
@@ -77,8 +78,11 @@ inline bool s_fat_mounted = false;
 
 // One storage operation at a time: a file transfer (which owns the volume from
 // BEGIN to END), a format, a clear, or a card switch. The storage task and the
-// packet task race for it, so the flag is atomic and the winner keeps it.
+// packet task race for it, so the flag is atomic and the winner keeps it. The
+// owner task handle lets releaseStorageOp() ignore a mistaken or already
+// completed release instead of dropping a lock another operation now holds.
 inline std::atomic<bool> s_storage_busy{false};
+inline std::atomic<TaskHandle_t> s_storage_op_owner{nullptr};
 // Set while the card in use has been pulled out. Chunk writes check it before
 // touching the buffer, so an in-flight transfer ends with FILE_ERROR instead of
 // waiting for the driver to time out on every remaining chunk.
@@ -87,11 +91,22 @@ inline std::atomic<bool> s_card_gone{false};
 inline bool acquireStorageOp()
 {
   bool expected = false;
-  return s_storage_busy.compare_exchange_strong(expected, true);
+  if (!s_storage_busy.compare_exchange_strong(expected, true,
+                                              std::memory_order_acq_rel)) {
+    return false;
+  }
+  s_storage_op_owner.store(xTaskGetCurrentTaskHandle(),
+                           std::memory_order_release);
+  return true;
 }
 
 inline void releaseStorageOp()
 {
+  TaskHandle_t expected = xTaskGetCurrentTaskHandle();
+  if (!s_storage_op_owner.compare_exchange_strong(expected, nullptr,
+                                                  std::memory_order_acq_rel)) {
+    return;
+  }
   s_storage_busy.store(false, std::memory_order_release);
 }
 

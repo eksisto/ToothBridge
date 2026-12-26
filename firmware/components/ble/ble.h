@@ -201,6 +201,9 @@ void reportMtuTooSmall(uint16_t mtu);
 // One plaintext HandshakePacket fragment (suite 2, docs/PQC.md "Suite 2").
 bool notifyHandshakePlain(const uint8_t* fragment, size_t fragmentLen);
 void fileTransferReset();
+// Ask packetTask to apply fileTransferReset(). Safe to call from the NimBLE
+// host task; the ACK pacing state is owned by packetTask.
+void requestFileTransferReset();
 
 // Handshake fragment reassembly (docs/PQC.md "协议字段"). Init before the packet
 // task can receive fragments; reset on connect/disconnect so no partial

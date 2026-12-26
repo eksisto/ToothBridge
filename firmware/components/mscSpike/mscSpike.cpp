@@ -249,6 +249,8 @@ bool mscSpikeAbortTransfer(uint32_t) { return false; }
 
 void mscSpikeAbortActive() {}
 
+void mscSpikeApplyPendingAbort() {}
+
 uint8_t mscSpikeClearUploads(char* err, size_t errlen)
 {
   setStubErr(err, errlen, "file transfer not enabled in this build");

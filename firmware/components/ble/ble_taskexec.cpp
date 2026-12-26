@@ -118,6 +118,22 @@ void requestHandshakeReset()
   s_resetRequested.store(true, std::memory_order_release);
 }
 
+// onDisconnect runs on the NimBLE host task; the file-transfer ACK pacing
+// state belongs to packetTask, so the reset is applied there between packets.
+static std::atomic<bool> s_fileResetRequested{false};
+
+void requestFileTransferReset()
+{
+  s_fileResetRequested.store(true, std::memory_order_release);
+}
+
+static void applyPendingFileTransferReset()
+{
+  if (s_fileResetRequested.exchange(false, std::memory_order_acq_rel)) {
+    fileTransferReset();
+  }
+}
+
 static void applyPendingHandshakeReset(SecureSession* session)
 {
   if (!s_resetRequested.exchange(false, std::memory_order_acq_rel)) return;
@@ -157,8 +173,8 @@ static uint32_t s_fileExpected = 0;
 // stage much more; its fixed store timeout cannot wait for a large copy.
 static bool s_clientStreaming = false;
 
-// Drop the ACK pacing state. Called on BLE disconnect so the next connection
-// does not inherit this one's chunk cadence.
+// Drop the ACK pacing state. Applied by packetTask after a BLE disconnect so
+// the next connection does not inherit this one's chunk cadence.
 void fileTransferReset()
 {
   s_fileAckCount = 0;
@@ -1147,6 +1163,8 @@ void packetTask(void* params)
     // Apply a reset requested by onConnect/onDisconnect before touching any
     // packet, including one that arrived while the task was blocked here.
     applyPendingHandshakeReset(session);
+    mscSpikeApplyPendingAbort();
+    applyPendingFileTransferReset();
 
     // Bounded wait instead of portMAX_DELAY so a half-reassembled handshake
     // message is released once its deadline passes even if no more fragments
@@ -1154,6 +1172,8 @@ void packetTask(void* params)
     if (xQueueReceive(packetQueue, &pkt, pdMS_TO_TICKS(100)) == pdTRUE) {
       // A reset can land between the check above and this receive.
       applyPendingHandshakeReset(session);
+      mscSpikeApplyPendingAbort();
+      applyPendingFileTransferReset();
       int64_t t0 = esp_timer_get_time();
 
       toothpaste_DataPacket toothPacket = toothpaste_DataPacket_init_default;

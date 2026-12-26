@@ -28,6 +28,15 @@ static bool s_xfer_has_begin_sha = false;
 static uint8_t s_xfer_sha[32] = {};
 static char s_xfer_name[128] = {};
 static mbedtls_sha256_context s_sha;
+// Raised by mscSpikeAbortActive() on the NimBLE host task; applied by
+// packetTask at a safe point between packets.
+static std::atomic<bool> s_abort_requested{false};
+
+// Consume a pending disconnect abort while packetTask is inside a store.
+static bool takeAbortRequest()
+{
+  return s_abort_requested.exchange(false, std::memory_order_acq_rel);
+}
 
 // Staging append window. s_stage_buf holds bytes [s_stage_sector*512, ...);
 // s_stage_len of them are valid, at most half a sector are the tail that has
@@ -307,6 +316,11 @@ static bool storeStaged(const char* name, uint32_t size, const uint8_t* begin_sh
   snprintf(tmp_path, sizeof(tmp_path), "%s/UPLOADS/TPART.TMP",
            mscdisk::drive());
 
+  if (takeAbortRequest()) {
+    setErr(err, errlen, "aborted on disconnect");
+    goto done;
+  }
+
   // Verify SHA-256 over the encrypted staging area BEFORE writing any bytes
   // to the visible FAT filesystem so power loss cannot leave an unverified file.
   mbedtls_sha256_init(&s_sha);
@@ -317,6 +331,10 @@ static bool storeStaged(const char* name, uint32_t size, const uint8_t* begin_sh
     uint32_t hashed = 0;
     uint32_t sector = 0;
     while (hashed < size) {
+      if (takeAbortRequest()) {
+        setErr(err, errlen, "aborted on disconnect");
+        goto done;
+      }
       uint32_t n = size - hashed;
       if (n > s_stage_buf_size) n = (uint32_t)s_stage_buf_size;
       const uint32_t sectors =
@@ -354,6 +372,10 @@ static bool storeStaged(const char* name, uint32_t size, const uint8_t* begin_sh
     uint32_t copied = 0;
     uint32_t sector = 0;
     while (copied < size) {
+      if (takeAbortRequest()) {
+        setErr(err, errlen, "aborted on disconnect");
+        goto done;
+      }
       uint32_t n = size - copied;
       if (n > s_stage_buf_size) n = (uint32_t)s_stage_buf_size;
       const uint32_t sectors =
@@ -389,6 +411,10 @@ static bool storeStaged(const char* name, uint32_t size, const uint8_t* begin_sh
 
   snprintf(final_path, sizeof(final_path), "%s/UPLOADS/%s",
            mscdisk::drive(), name);
+  if (takeAbortRequest()) {
+    setErr(err, errlen, "aborted on disconnect");
+    goto done;
+  }
   f_unlink(final_path);
   if (f_rename(tmp_path, final_path) != FR_OK) {
     setErr(err, errlen, "rename failed");
@@ -441,6 +467,10 @@ static bool storeFile(const char* name, const uint8_t* data, size_t size,
   snprintf(tmp_path, sizeof(tmp_path), "%s/UPLOADS/TPART.TMP",
            mscdisk::drive());
 
+  if (takeAbortRequest()) {
+    setErr(err, errlen, "aborted on disconnect");
+    goto done;
+  }
   if (!mountFatForWrite(err, errlen)) goto done;
   if (!ensureUploads(err, errlen)) goto done;
 
@@ -455,6 +485,10 @@ static bool storeFile(const char* name, const uint8_t* data, size_t size,
   {
     size_t off = 0;
     while (off < size) {
+      if (takeAbortRequest()) {
+        setErr(err, errlen, "aborted on disconnect");
+        goto done;
+      }
       UINT written = 0;
       size_t n = size - off;
       if (n > 16384) n = 16384;
@@ -479,6 +513,10 @@ static bool storeFile(const char* name, const uint8_t* data, size_t size,
 
   snprintf(final_path, sizeof(final_path), "%s/UPLOADS/%s",
            mscdisk::drive(), name);
+  if (takeAbortRequest()) {
+    setErr(err, errlen, "aborted on disconnect");
+    goto done;
+  }
   f_unlink(final_path);
   if (f_rename(tmp_path, final_path) != FR_OK) {
     setErr(err, errlen, "rename failed");
@@ -597,13 +635,13 @@ bool mscSpikeBeginTransfer(uint32_t id, const char* name, uint32_t size,
     setErr(err, errlen, "storage not ready");
     return false;
   }
+  // The volume is owned from BEGIN to END/ABORT. A card switch or a format must
+  // not slip in between two chunks, so the transfer holds the same operation
+  // flag as the storage task.
   if (s_xfer_active) {
     setErr(err, errlen, "transfer already active");
     return false;
   }
-  // The volume is owned from BEGIN to END/ABORT. A card switch or a format must
-  // not slip in between two chunks, so the transfer holds the same operation
-  // flag as the storage task.
   if (!acquireStorageOp()) {
     setErr(err, errlen, "storage busy");
     return false;
@@ -882,17 +920,23 @@ bool mscSpikeAbortTransfer(uint32_t id)
   return true;
 }
 
-// Runs on the NimBLE host task while the packet task may be mid-chunk, so
-// only the state variables are reset here: mbedtls_sha256_free() from this
-// task could race with a concurrent sha256_update(). The context holds no
-// heap and is re-initialized by the next BeginTransfer, so skipping the
-// free is safe. The staging journal is left in place on purpose; it is what
-// makes the transfer resumable.
+// Runs on the NimBLE host task while the packet task may be mid-chunk or
+// inside a store. Only raise a request here: the packet task applies it at the
+// next safe point between packets, where it owns the transfer state, the
+// SHA-256 context and the storage lock.
 void mscSpikeAbortActive()
 {
+  s_abort_requested.store(true, std::memory_order_release);
+}
+
+// Called by the packet task between packets. The staging journal is left in
+// place on purpose: it is what makes the transfer resumable.
+void mscSpikeApplyPendingAbort()
+{
+  if (!s_abort_requested.exchange(false, std::memory_order_acq_rel)) return;
   if (!s_xfer_active) return;
   MSC_LOGW(TAG, "transfer id=%lu aborted on disconnect", (unsigned long)s_xfer_id);
-  abortTransferState(false);
+  abortTransferState(true);
 }
 
 uint8_t mscSpikeClearUploads(char* err, size_t errlen)
