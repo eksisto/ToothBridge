@@ -26,6 +26,7 @@ btleplug = { version = "0.11", features = ["serde"] }
 futures = "0.3"
 thiserror = "2"
 open = "5"
+url = "2"
 rdev = { version = "0.5", features = ["unstable_grab"], optional = true }
 # A store feature per platform is required: without one keyring silently
 # uses its in-memory mock store (set succeeds, get returns NoEntry after a

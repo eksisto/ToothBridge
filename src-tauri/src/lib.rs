@@ -16,15 +16,26 @@ fn diag_log(line: String) {
 // Open an http(s) link in the system browser. Tauri's WebView cannot hand a
 // target="_blank" link to the OS by itself (the click is swallowed), and a
 // plain navigation would replace the app. The frontend routes external anchors
-// here; anything that is not http(s) is rejected so page content cannot ask the
-// OS to launch arbitrary schemes.
-#[tauri::command]
-fn open_external(url: String) -> Result<(), String> {
-    let lower = url.to_ascii_lowercase();
-    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+// here; anything that is not a well-formed http(s) URL is rejected so page
+// content cannot ask the OS to launch arbitrary schemes.
+fn validate_external_url(raw: &str) -> Result<url::Url, String> {
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("link contains whitespace or control characters".into());
+    }
+    let parsed = url::Url::parse(raw).map_err(|_| "link is not a valid URL".to_string())?;
+    if parsed.scheme() != "https" && parsed.scheme() != "http" {
         return Err("only http(s) links can be opened".into());
     }
-    open::that_detached(&url).map_err(|e| format!("failed to open browser: {e}"))
+    if parsed.host_str().is_none() {
+        return Err("link has no host".into());
+    }
+    Ok(parsed)
+}
+
+#[tauri::command]
+fn open_external(url: String) -> Result<(), String> {
+    let parsed = validate_external_url(&url)?;
+    open::that_detached(parsed.as_str()).map_err(|e| format!("failed to open browser: {e}"))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -65,4 +76,44 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running ToothBrush");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_external_url;
+
+    #[test]
+    fn accepts_http_and_https_links_with_a_host() {
+        assert_eq!(
+            validate_external_url("https://example.com/docs?x=1")
+                .unwrap()
+                .as_str(),
+            "https://example.com/docs?x=1"
+        );
+        assert!(validate_external_url("http://example.com/").is_ok());
+    }
+
+    #[test]
+    fn rejects_other_schemes_and_missing_hosts() {
+        for raw in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "https://",
+            "http://",
+        ] {
+            assert!(validate_external_url(raw).is_err(), "accepted {raw}");
+        }
+    }
+
+    #[test]
+    fn rejects_whitespace_and_control_characters() {
+        for raw in [
+            "https://example.com/a b",
+            "https://example.com/\nnext",
+            " https://example.com/",
+            "https://example.com/\u{1b}[2J",
+        ] {
+            assert!(validate_external_url(raw).is_err(), "accepted {raw:?}");
+        }
+    }
 }

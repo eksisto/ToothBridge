@@ -29,6 +29,28 @@ const MAC_CHARACTERISTIC_UUID: Uuid = uuid!("19b10002-e8f2-537e-4f6c-d104768a121
 // and is reported to the log for phase-2 throughput work.
 const TARGET_MTU: u16 = 517;
 
+// Bound IPC-supplied values: a scan must not hold the adapter for minutes and
+// a single ATT write cannot exceed the MTU-sized protocol ceiling (517 - 3).
+const MIN_SCAN_TIMEOUT_MS: u64 = 100;
+const MAX_SCAN_TIMEOUT_MS: u64 = 30_000;
+const MAX_WRITE_BYTES: usize = 514;
+
+fn scan_timeout(timeout_ms: Option<u64>) -> std::time::Duration {
+    let ms = timeout_ms
+        .unwrap_or(5000)
+        .clamp(MIN_SCAN_TIMEOUT_MS, MAX_SCAN_TIMEOUT_MS);
+    std::time::Duration::from_millis(ms)
+}
+
+fn check_write_len(len: usize) -> Result<(), String> {
+    if len > MAX_WRITE_BYTES {
+        return Err(format!(
+            "write data is {len} bytes; maximum is {MAX_WRITE_BYTES}"
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Serialize)]
 pub struct DiscoveredDevice {
     pub id: String,
@@ -395,7 +417,7 @@ pub async fn ble_scan(service_uuid: String, timeout_ms: Option<u64>) -> Result<V
     // Spawn the wait: if this command future is dropped mid-scan, the task
     // still sleeps out the window and calls stop_scan().
     let worker = central.clone();
-    let timeout = std::time::Duration::from_millis(timeout_ms.unwrap_or(5000));
+    let timeout = scan_timeout(timeout_ms);
     let scan = tauri::async_runtime::spawn(async move {
         run_scan(worker, service, timeout).await
     });
@@ -656,6 +678,7 @@ pub async fn ble_write(
     data: Vec<u8>,
     with_response: Option<bool>,
 ) -> Result<(), String> {
+    check_write_len(data.len())?;
     let ch = characteristic(characteristic_uuid.clone()).await?;
     let guard = state().lock().await;
     let peripheral = guard
@@ -694,7 +717,30 @@ pub async fn ble_disconnect(expected_session_id: u64) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_gap_name, requests_current_session};
+    use super::{
+        check_write_len, parse_gap_name, requests_current_session, scan_timeout,
+    };
+
+    #[test]
+    fn scan_timeout_is_clamped() {
+        assert_eq!(scan_timeout(None), std::time::Duration::from_millis(5000));
+        assert_eq!(scan_timeout(Some(0)), std::time::Duration::from_millis(100));
+        assert_eq!(
+            scan_timeout(Some(60_000)),
+            std::time::Duration::from_millis(30_000)
+        );
+        assert_eq!(
+            scan_timeout(Some(1500)),
+            std::time::Duration::from_millis(1500)
+        );
+    }
+
+    #[test]
+    fn write_length_is_bounded() {
+        assert!(check_write_len(0).is_ok());
+        assert!(check_write_len(514).is_ok());
+        assert!(check_write_len(515).is_err());
+    }
 
     #[test]
     fn a_gap_name_is_trimmed_of_padding_and_blanks() {
