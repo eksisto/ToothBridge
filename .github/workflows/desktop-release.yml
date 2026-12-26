@@ -174,21 +174,41 @@ jobs:
             This build talks to firmware 0.18.0 and newer. Older firmware is
             refused at the handshake and the Files view names the upgrade.
 
-            **Changes since app-v0.3.0**
+            **Changes since app-v0.4.0**
 
-            - Suite-2 handshake fragments follow the size the board announces in
-              CHALLENGE (`maxHandshakeFragmentBytes`, clamped to 104-430 bytes),
-              with the host MTU formula and the 104 B fallback kept for older
-              firmware. MTU-517 links now use 420 B fragments instead of 104 B,
-              completing the handshake in fewer round trips. The chosen size and
-              its source are recorded in diagnostics.
-            - Theme refresh: the primary accent is now blue, verifying/scanning
-              uses a distinct cyan, light-theme surfaces are layered, and display,
-              header/mono, and body text each have their own font role.
-            - Desktop layout: the wide-screen breakpoint moves from `xl` to `lg`,
-              and interactive targets are 44 px.
-            - Shared `StatusChip`, `ConnectBanner`, and `Notice` components make
-              link state, connection prompts, and errors read the same across
-              views; native alerts are replaced by in-page notices.
-            - The navbar's collapsing actions move into a Tools menu, and the
-              link rail pulse is driven by actual packet sends.
+            - Mouse input streaming and touchpad gestures. Mouse motion and
+              scroll are accumulated with sub-pixel remainders and sent at a
+              paced 15 ms interval with one packet in flight. Button changes
+              queue ahead of motion so clicks land at the cursor position. The
+              mobile touchpad adds tap-and-drag and fixes a tap-release timer
+              race.
+            - Keyboard fixes. A lone modifier such as a lone Win key is sent as
+              a keycode, mixed sequences keep their order, and unmodified
+              characters stay on the text path. Caps Lock is forwarded without
+              double-applying case, including the X11 and rdev global capture
+              backends, and repeated quick taps are recorded in keyboard
+              history.
+            - BLE write ordering. Concurrent callers (mouse streaming, keyboard
+              packets, VERIFY and handshake fragments) share one write queue.
+              File-transfer chunks keep their pipelined path.
+            - Firmware update and pairing. The rollback floor is recorded only
+              after a successful flash, compared with semver prerelease
+              precedence, and can be lowered through an explicit downgrade
+              override once the approved image is flashed. The suite-2 identity
+              scheme is recorded only after the pending commit resolves.
+            - Local storage and secrets. Encrypted local storage adds a v1
+              envelope with AES-GCM AAD bound to the client ID and key, migrates
+              legacy records, removes the hardcoded key fallback, enforces an
+              8-character minimum password with backoff, and clears stale
+              IndexedDB fallback copies. The derived session AES key is
+              non-extractable, board identity comparison is constant time, and
+              console diagnostics redact secret-shaped values.
+            - Desktop hardening. The Tauri window enforces a content security
+              policy in production and dev, external links are parsed and
+              limited to http/https with a host, BLE IPC input is bounded (scan
+              timeout 100-30000 ms, write payloads up to 514 bytes), and OS
+              keychain access is limited to the device key suffixes the web
+              client stores, with the macOS keychain backend enabled.
+            - UI details. The success status color is separated from the brand
+              accent, and the about-page cursor demo updates the element style
+              directly instead of re-rendering on every pointer move.
