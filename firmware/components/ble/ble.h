@@ -175,7 +175,6 @@ namespace toothpaste {
 void enterPqcPairingMode(SecureSession* session);
 }
 void packetTask(void* params);
-bool generateSharedSecret(toothpaste_DataPacket* packet, SecureSession* session);
 bool authenticateClient(toothpaste_DataPacket* packet, SecureSession* session);
 // Suite 2: AUTH carries a 32-hex identity label instead of an ECDH key.
 bool beginSuite2Auth(toothpaste_DataPacket* packet, SecureSession* session);

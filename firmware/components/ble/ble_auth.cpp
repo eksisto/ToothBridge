@@ -76,56 +76,6 @@ bool beginSuite2Auth(toothpaste_DataPacket* packet, SecureSession* session)
   return true;
 }
 
-// Derive a new ECDH shared secret and session AES key from a pairing AUTH packet.
-// Returns true when CHALLENGE was sent and the session is ready for data.
-bool generateSharedSecret(toothpaste_DataPacket* packet, SecureSession* session)
-{
-  uint8_t peerKeyArray[65];
-  size_t peerKeyLen = 0;
-
-  // Copy the base64 key bytes into a null-terminated char array
-  size_t base64InputLen = packet->dataLen;
-  char base64Input[BLE_CLIENT_PUBKEY_B64_SIZE];
-  size_t copyLen = (base64InputLen < sizeof(base64Input) - 1) ? base64InputLen : sizeof(base64Input) - 1;
-  memcpy(base64Input, packet->encryptedData.bytes, copyLen);
-  base64Input[copyLen] = '\0';
-  
-  // Decode the base64 public key from the packet 
-  int ret = mbedtls_base64_decode(
-    peerKeyArray,
-    sizeof(peerKeyArray),
-    &peerKeyLen,
-    packet->encryptedData.bytes,
-    base64InputLen);
-
-  if (ret != 0) {
-    BLE_LOGE(TAG, "Base64 decode failed, err %d", ret);
-    stateManager->setState(ERROR);
-    return false;
-  }
-  BLE_LOGD(TAG, "Base64 decoded, peer public key, length: %d", peerKeyLen);
-
-  // A new pairing over v2 is enrolled only after KEM_CT is accepted (docs/PQC.md "旧套件（兼容窗口）").
-  // v1-only clients and ATECC builds keep the immediate-commit behavior.
-  const bool deferCommit = (packet->cryptoSuite == 1) && toothpaste::v2Supported();
-  if (session->computeSharedSecret(peerKeyArray, peerKeyLen, base64Input,
-                                   deferCommit) != 0) {
-    BLE_LOGE(TAG, "Shared secret computation failed");
-    stateManager->setState(ERROR);
-    return false;
-  }
-
-  BLE_LOGI(TAG, "Shared secret computed, AES key derived");
-  memcpy(clientPubKey, base64Input, copyLen + 1);
-  clientPubKeyLen = copyLen;
-  notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_CHALLENGE,
-                       session->sessionSalt, sizeof(session->sessionSalt));
-
-  stateManager->setState(READY);
-  BLE_LOGI(TAG, "Pairing mode disabled");
-  return true;
-}
-
 // Check whether a reconnecting client is enrolled; compute the session key if so.
 // Returns true when CHALLENGE was sent and the session is ready for data.
 bool authenticateClient(toothpaste_DataPacket* packet, SecureSession* session)

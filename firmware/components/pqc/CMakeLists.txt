@@ -44,4 +44,5 @@ idf_component_register(
         "."
         "common"
     REQUIRES esp_hw_support toothRng
+    PRIV_REQUIRES secureMem
 )

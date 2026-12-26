@@ -11,12 +11,7 @@
 #include <mutex>
 
 #include "pqc_randombytes.h"
-
-static void wipe_buf(void* p, size_t n)
-{
-    volatile uint8_t* v = static_cast<volatile uint8_t*>(p);
-    while (n--) *v++ = 0;
-}
+#include "secure_mem.h"
 
 extern "C" {
 #include "fips202.h"
@@ -45,7 +40,7 @@ extern "C" int pqc_mldsa65_keypair(uint8_t* pk, uint8_t* sk)
     int rc = PQCLEAN_MLDSA65_CLEAN_crypto_sign_keypair(pk, sk);
     if (rc != 0 || pqcRandombytesHadError()) {
         memset(pk, 0, PQC_MLDSA65_PUBLICKEYBYTES);
-        wipe_buf(sk, PQC_MLDSA65_SECRETKEYBYTES);
+        toothpaste::secureZero(sk, PQC_MLDSA65_SECRETKEYBYTES);
         return -1;
     }
     return 0;
@@ -64,7 +59,7 @@ extern "C" int pqc_mldsa65_sign(uint8_t* sig, size_t* siglen,
     int rc = PQCLEAN_MLDSA65_CLEAN_crypto_sign_signature(
         sig, &len, msg, msg_len, sk);
     if (rc != 0 || pqcRandombytesHadError()) {
-        wipe_buf(sig, PQC_MLDSA65_SIGNATUREBYTES);
+        toothpaste::secureZero(sig, PQC_MLDSA65_SIGNATUREBYTES);
         *siglen = 0;
         return -1;
     }
@@ -88,7 +83,7 @@ extern "C" int pqc_mldsa65_public_key_matches(const uint8_t* pk, const uint8_t* 
     // tr = SHAKE256(pk, 64) is written by keypair() and checked by sign().
     uint8_t tr[64];
     shake256(tr, sizeof(tr), pk, PQC_MLDSA65_PUBLICKEYBYTES);
-    const int match = memcmp(tr, sk + 32 + 32, sizeof(tr)) == 0 ? 1 : 0;
-    wipe_buf(tr, sizeof(tr));
+    const int match = toothpaste::secureEqual(tr, sk + 32 + 32, sizeof(tr)) ? 1 : 0;
+    toothpaste::secureZero(tr, sizeof(tr));
     return match;
 }

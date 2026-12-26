@@ -80,6 +80,10 @@ int main()
     check(pqc_mldsa65_public_key_matches(pk, sk) == 0,
           "corrupted tr does not match");
     sk[64] ^= 0x01;
+    sk[64 + 63] ^= 0x01;
+    check(pqc_mldsa65_public_key_matches(pk, sk) == 0,
+          "corrupted final tr byte does not match");
+    sk[64 + 63] ^= 0x01;
 
     check(pqc_mldsa65_public_key_matches(nullptr, sk) == -1,
           "null public key rejected");
