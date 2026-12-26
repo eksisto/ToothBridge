@@ -245,26 +245,42 @@ jobs:
             Firmware images for ${{ github.ref_name }}. These images report
             firmware version 0.18.0, the floor the current app requires.
 
-            **Changes since fw-v1.2.0 (firmware 0.18.0)**
+            **Changes since fw-v1.3.0 (firmware 0.18.0)**
 
-            - ATECC608B RNG. On ATECC builds firmware-level random values now
-              come from the chip RNG instead of the ESP32 RNG: suite-2
-              CHALLENGE salts, ML-KEM/ML-DSA randomness, identity-wrap nonces,
-              session IVs and storage keys. Startup runs a hardware RNG
-              self-test; an unlocked configuration zone, a missing chip, an I2C
-              failure or a bad sample stops the board before HID or BLE start.
-              Provision and lock the chip with `tools/atecc_provision` before
-              flashing an ATECC image (see `docs/ATECC_TEST.md`).
-              `TOOTHPASTE_ATECC_DIAG` prints read-only diagnostics before the
-              RNG gate. Software builds keep the ESP32 RNG.
-            - ATECC command locking. All first-party ATECC commands now share
-              one recursive lock, including the ECDH-to-HKDF sequences that
-              depend on TempKey and AltKeyBuf.
-            - Hardened ATECC combinations. CI also builds
-              `8MB_ATECC_SD_FLASHENC_EFUSE` and
-              `16MB_ATECC_SD_FLASHENC_EFUSE` (ATECC path plus flash encryption
-              and an eFuse master key) for the ToothBridge board; they require
-              provisioning and are not release assets.
+            - ATECC and storage key handling. The ATECC path now fails closed
+              when the chip KEK is unavailable or its slot is unlocked: new
+              identities no longer fall back to plaintext, and wrapped ver=2
+              identities reject unauthenticated keys. Error paths wipe key and
+              decrypted-buffer remnants, digest comparisons run in constant
+              time, GCM IV and tag sizes are validated, and staged upload
+              digests are verified before the FAT volume is mounted.
+            - Flash-encryption release variants. CI also builds
+              `8MB_MBEDTLS_SD_FLASHENC_RELEASE` and
+              `16MB_MBEDTLS_SD_FLASHENC_RELEASE`: release-mode flash encryption
+              with HMAC-encrypted NVS on eFuse block 3. They require eFuse
+              provisioning and are not release assets. Steps are in
+              `docs/STORAGE_PROVISIONING.md`.
+            - BLE pairing and session hardening. A handshake that finishes
+              after a disconnect can no longer install its key or enrollment on
+              the next connection. A rejected suite-2 message keeps the board
+              in PAIRING so the peer can retry. Slot lookups before
+              authentication are read-only.
+            - Crypto helpers. HKDF validates every mbedTLS step and the
+              RFC 5869 block limit, and wipes stack secrets on all exits.
+              ML-DSA public-key verification uses a constant-time digest
+              comparison. The secure wipe helpers live in one shared component.
+            - HID and input. HID report waits are bounded and fail instead of
+              blocking when the host is absent. Mouse deltas larger than 127
+              split into multiple reports instead of wrapping, a MousePacket
+              is capped at 20 motion reports, and consumer control packets
+              with inconsistent lengths are rejected.
+            - microSD file transfer. The upload temp name is reserved so an
+              upload named TPART.TMP cannot overwrite itself. Disconnect aborts
+              run on the packet task, storage lock ownership is tracked, and
+              ACK pacing resets on the packet task.
+            - Timers and logging. ESP-IDF timer handles are reused instead of
+              leaking one per error. The log build mode moves to Kconfig
+              (`ToothBridge -> Log build mode`) and defaults to Production.
 
             The software-crypto microSD variants `16mb_mbedtls_sd` and
             `8mb_mbedtls_sd` are not in this release: their card-detection pins
