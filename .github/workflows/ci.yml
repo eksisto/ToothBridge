@@ -119,8 +119,9 @@ jobs:
         run: tools/test_pairing_label.sh
       - name: SlotManager LRU and label migration
         run: tools/test_slot_manager.sh
-      # SecureSession connection epoch and enrollment rollback host tests.
-      - name: SecureSession connection epoch
+      # SecureSession HKDF failure paths and the disconnect/reconnect epoch
+      # check that keeps an in-flight handshake from installing a stale key.
+      - name: SecureSession HKDF and connection epoch
         run: |
           if ! echo '#include <openssl/evp.h>' | gcc -E -x c - >/dev/null 2>&1; then
             sudo apt-get update && sudo apt-get install -y libssl-dev

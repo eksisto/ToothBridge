@@ -228,7 +228,8 @@ ATECC 构建在 `SecureSession::init()` 中依次调用 `atcab_init()`、`atcab_
 
 | 脚本 | 覆盖 | 依赖 |
 |---|---|---|
-| `tools/test_packet_gate.sh` | `packet_gate.h`：会话密钥/套件检查、VERIFY 前置、`num_frames` 与 `frames_count` 一致性 | 无（纯 C++，CI 运行） |
+| `tools/test_packet_gate.sh` | `packet_gate.h`：会话密钥/套件检查、VERIFY 前置、`num_frames` 与 `frames_count` 一致性、`ConsumerControlPacket.length` 与 `code_count` 一致性 | 无（纯 C++，CI 运行） |
+| `tools/test_secure_session.sh` | `SecureSession.cpp`：HKDF-SHA256 向量、`mbedtls_md_*` 失败路径与输出清零、`n <= 255` 块上限、断连代际拒绝旧握手安装密钥 | OpenSSL 头文件（CI 运行） |
 | `tools/test_datalen_bound.sh` | 真实 nanopb + 生成的 `toothpacket.pb.c`：`dataLen` 不能当作解码长度，解密不得越界写 | nanopb（`idf.py reconfigure` 拉下来的 `managed_components/`） |
 | `tools/test_file_begin_bounds.sh` | 真实 nanopb + 生成的 `toothpacket.pb.c`：`FileBeginPacket` 的 name/mime 容量必须容得下协议承诺的 120/40 字节，121/41 字节仍被拒 | nanopb（同上） |
 

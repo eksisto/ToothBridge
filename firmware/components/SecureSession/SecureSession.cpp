@@ -1242,54 +1242,64 @@ int SecureSession::hkdf_sha256(const uint8_t* salt, size_t salt_len,
     const uint8_t* info, size_t info_len,
     uint8_t* okm, size_t okm_len)
 {
-    int ret = 0;
-    uint8_t pre_key[32]; // SHA-256 output size
-
-    // Initialize the hashing context for mbedtls - use SHA256
-    const mbedtls_md_info_t* md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    if (!md)
+    if ((salt == nullptr && salt_len != 0) ||
+        (ikm == nullptr && ikm_len != 0) ||
+        (info == nullptr && info_len != 0) ||
+        (okm == nullptr && okm_len != 0)) {
         return -1;
-
-    // IKM = Input Key Material
-    // HKDF-Extract: pre_key = HMAC(salt, IKM) [IKM is shared secret in case of ECDH]
-    if ((ret = mbedtls_md_hmac(md, salt, salt_len, ikm, ikm_len, pre_key)) != 0)
-        return ret;
-
-    // HKDF-Expand
-    size_t hash_len = 32;
-    size_t n = (okm_len + hash_len - 1) / hash_len;
-
-    uint8_t t[32];
-    size_t t_len = 0;
-
-    uint8_t counter = 1;
-    size_t pos = 0;
-
-    for (size_t i = 0; i < n; i++)
-    {
-        // Create a new context instance for each iteration
-        mbedtls_md_context_t ctx;
-        mbedtls_md_init(&ctx);
-        mbedtls_md_setup(&ctx, md, 1); // HMAC
-
-        mbedtls_md_hmac_starts(&ctx, pre_key, hash_len);
-
-        // Update the temp key (t)
-        if (i != 0)
-            mbedtls_md_hmac_update(&ctx, t, t_len);
-
-        mbedtls_md_hmac_update(&ctx, info, info_len);
-        mbedtls_md_hmac_update(&ctx, &counter, 1);
-        mbedtls_md_hmac_finish(&ctx, t);
-        mbedtls_md_free(&ctx);
-
-        size_t to_copy = (pos + hash_len > okm_len) ? (okm_len - pos) : hash_len;
-        memcpy(okm + pos, t, to_copy);
-        pos += to_copy;
-        t_len = hash_len;
-        counter++;
     }
 
+    const mbedtls_md_info_t* md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    if (!md) {
+        if (okm != nullptr && okm_len != 0) secureZeroBuf(okm, okm_len);
+        return -1;
+    }
+
+    const size_t hash_len = 32;
+    // RFC 5869: the block counter is one byte, so at most 255 blocks.
+    if (okm_len > 255 * hash_len) {
+        if (okm != nullptr && okm_len != 0) secureZeroBuf(okm, okm_len);
+        return -1;
+    }
+    const size_t n = (okm_len + hash_len - 1) / hash_len;
+
+    uint8_t pre_key[32] = {};
+    uint8_t t[32] = {};
+    int ret = 0;
+
+    // HKDF-Extract: pre_key = HMAC(salt, IKM)
+    ret = mbedtls_md_hmac(md, salt, salt_len, ikm, ikm_len, pre_key);
+    if (ret == 0) {
+        size_t t_len = 0;
+        uint8_t counter = 1;
+        size_t pos = 0;
+
+        for (size_t i = 0; i < n; i++) {
+            mbedtls_md_context_t ctx;
+            mbedtls_md_init(&ctx);
+            ret = mbedtls_md_setup(&ctx, md, 1);
+            if (ret == 0) ret = mbedtls_md_hmac_starts(&ctx, pre_key, hash_len);
+            if (ret == 0 && i != 0) ret = mbedtls_md_hmac_update(&ctx, t, t_len);
+            if (ret == 0 && info_len != 0) ret = mbedtls_md_hmac_update(&ctx, info, info_len);
+            if (ret == 0) ret = mbedtls_md_hmac_update(&ctx, &counter, 1);
+            if (ret == 0) ret = mbedtls_md_hmac_finish(&ctx, t);
+            mbedtls_md_free(&ctx);
+            if (ret != 0) break;
+
+            const size_t to_copy = (pos + hash_len > okm_len) ? (okm_len - pos) : hash_len;
+            memcpy(okm + pos, t, to_copy);
+            pos += to_copy;
+            t_len = hash_len;
+            counter++;
+        }
+    }
+
+    secureZeroBuf(pre_key, sizeof(pre_key));
+    secureZeroBuf(t, sizeof(t));
+    if (ret != 0) {
+        if (okm != nullptr && okm_len != 0) secureZeroBuf(okm, okm_len);
+        return ret;
+    }
     return 0;
 }
 
