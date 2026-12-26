@@ -347,7 +347,7 @@ export const ECDHProvider = ({ children }: { children: ReactNode }) => {
                 name: "AES-GCM",
                 length: 256,
             },
-            true, // not extractable
+            false, // not extractable
             ["encrypt", "decrypt"]
         );
 
