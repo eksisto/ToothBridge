@@ -18,6 +18,10 @@
 // LOG_UNSAFE_CRYPTO_SECRETS likewise, from CONFIG_TOOTHPASTE_LOG_UNSAFE_CRYPTO_SECRETS.
 static const char* TAG = "SESSION";
 
+#ifdef SECURE_SESSION_TEST_HOOKS
+void (*SecureSession::connectionMutationHook)(SecureSession*) = nullptr;
+#endif
+
 static void secureZeroBuf(void* p, size_t n)
 {
     volatile uint8_t* v = static_cast<volatile uint8_t*>(p);
@@ -46,6 +50,47 @@ bool ateccInitialized()
 static void swPrivateKeyName(uint8_t slot, char out[8])
 {
     snprintf(out, 8, "pk%u", (unsigned)slot);
+}
+
+// Snapshot of the persisted per-slot private keys, used to roll a staged
+// pairing back without losing the keys commitPeerKey() may have replaced.
+struct SoftwareKeyBackup {
+    uint8_t bytes[SlotManager::CAPACITY][SecureSession::ENC_KEYSIZE];
+    size_t len[SlotManager::CAPACITY];
+};
+
+static void backupSoftwareKeys(SoftwareKeyBackup& backup)
+{
+    memset(&backup, 0, sizeof(backup));
+    Preferences prefs;
+    if (!prefs.begin("swpkeys", true)) return;
+    for (uint8_t slot = 0; slot < SlotManager::CAPACITY; ++slot) {
+        char name[8];
+        swPrivateKeyName(slot, name);
+        if (!prefs.isKey(name)) continue;
+        const size_t len = prefs.getBytesLength(name);
+        if (len > sizeof(backup.bytes[slot])) continue;
+        if (prefs.getBytes(name, backup.bytes[slot], sizeof(backup.bytes[slot])) == len) {
+            backup.len[slot] = len;
+        }
+    }
+    prefs.end();
+}
+
+static void restoreSoftwareKeys(const SoftwareKeyBackup& backup)
+{
+    Preferences prefs;
+    if (!prefs.begin("swpkeys", false)) return;
+    for (uint8_t slot = 0; slot < SlotManager::CAPACITY; ++slot) {
+        char name[8];
+        swPrivateKeyName(slot, name);
+        if (backup.len[slot] == 0) {
+            prefs.remove(name);
+        } else {
+            prefs.putBytes(name, backup.bytes[slot], backup.len[slot]);
+        }
+    }
+    prefs.end();
 }
 #endif
 
@@ -506,23 +551,47 @@ int SecureSession::commitPeerKey(const char* label)
     return 0;
 }
 
-bool SecureSession::commitDeferredPairing()
+bool SecureSession::commitDeferredPairing(uint32_t generation)
 {
+    if (!isConnectionGenerationCurrent(generation)) {
+        if (pairingCommitDeferred_) abortDeferredPairing();
+        return false;
+    }
     if (!pairingCommitDeferred_) return true;
 
     char label[SlotManager::LABEL_LEN + 1];
     memcpy(label, deferredLabel_, sizeof(label));
     label[SlotManager::LABEL_LEN] = '\0';
+#ifdef SECURE_SESSION_TEST_HOOKS
+    if (connectionMutationHook != nullptr) connectionMutationHook(this);
+#endif
     pairingCommitDeferred_ = false;
+
+    SlotManager tableBackup = slotManager_;
+#ifdef USE_SOFTWARE_CRYPTO
+    SoftwareKeyBackup keyBackup;
+    backupSoftwareKeys(keyBackup);
+#endif
+    auto rollback = [&]() {
+        slotManager_ = tableBackup;
+        slotManager_.save();
+#ifdef USE_SOFTWARE_CRYPTO
+        restoreSoftwareKeys(keyBackup);
+#endif
+    };
 
     if (commitPeerKey(label) != 0) {
         ESP_LOGE(TAG, "Deferred pairing commit failed");
-        slotManager_.release();
+        rollback();
         memset(deferredLabel_, 0, sizeof(deferredLabel_));
         return false;
     }
 
     memset(deferredLabel_, 0, sizeof(deferredLabel_));
+    if (!isConnectionGenerationCurrent(generation)) {
+        rollback();
+        return false;
+    }
     ESP_LOGI(TAG, "Deferred pairing committed after v2");
     return true;
 }
@@ -818,6 +887,22 @@ int SecureSession::setSessionKey(const uint8_t key[ENC_KEYSIZE])
     return 0;
 }
 
+int SecureSession::setSessionKeyForConnection(uint32_t generation,
+                                              const uint8_t key[ENC_KEYSIZE])
+{
+    if (!isConnectionGenerationCurrent(generation)) return -1;
+#ifdef SECURE_SESSION_TEST_HOOKS
+    if (connectionMutationHook != nullptr) connectionMutationHook(this);
+#endif
+    int ret = setSessionKey(key);
+    if (ret != 0) return ret;
+    if (!isConnectionGenerationCurrent(generation)) {
+        clearSessionKey();
+        return -1;
+    }
+    return 0;
+}
+
 bool SecureSession::sharedSecretInRam() const
 {
 #ifdef USE_SOFTWARE_CRYPTO
@@ -961,28 +1046,42 @@ bool SecureSession::isLabelEnrolled(const char* label)
     return slotManager_.lookup(label) != SlotManager::INVALID_SLOT;
 }
 
-// Suite 2 enrolls a transmitter by label only. There is no private ECDH key
-// to persist: the peer proves possession of its ML-DSA key on every connect.
-int SecureSession::enrollPeerLabel(const char* label)
+void SecureSession::removeEnrolledLabel(const char* label)
 {
-    if (label == nullptr || strlen(label) != SlotManager::LABEL_LEN) {
-        ESP_LOGE(TAG, "enrollPeerLabel: invalid label");
-        return -1;
-    }
+    if (label == nullptr || strlen(label) != SlotManager::LABEL_LEN) return;
+    uint8_t slot = slotManager_.lookup(label);
+    if (slot == SlotManager::INVALID_SLOT) return;
+#ifdef USE_SOFTWARE_CRYPTO
+    char name[8];
+    swPrivateKeyName(slot, name);
+    preferences.begin("swpkeys", false);
+    preferences.remove(name);
+    preferences.end();
+#else
+    (void)slot;
+#endif
+    slotManager_.remove(label);
+}
 
+int SecureSession::enrollPeerLabelForConnection(uint32_t generation, const char* label)
+{
+    if (!isConnectionGenerationCurrent(generation)) return -1;
+#ifdef SECURE_SESSION_TEST_HOOKS
+    if (connectionMutationHook != nullptr) connectionMutationHook(this);
+#endif
+    // Snapshot the table so a stale generation restores the exact prior LRU
+    // order, including an entry this enrollment may have evicted. Private-key
+    // cleanup for an evicted legacy entry is deferred until after the check,
+    // so rollback leaves its key intact too.
+    SlotManager backup = slotManager_;
     char evicted[SlotManager::LABEL_LEN + 1] = {0};
     uint8_t evictedSlot = SlotManager::INVALID_SLOT;
-    bool isNew = false;
-    uint8_t slot = slotManager_.assign(label, &isNew, evicted, &evictedSlot);
-    (void)isNew;
-    if (slot == SlotManager::INVALID_SLOT) {
-        ESP_LOGE(TAG, "enrollPeerLabel: no slot available");
+    int slot = assignPeerLabel(label, evicted, &evictedSlot);
+    if (slot < 0) return -1;
+    if (!isConnectionGenerationCurrent(generation)) {
+        slotManager_ = backup;
+        slotManager_.save();
         return -1;
-    }
-
-    if (evicted[0] != '\0') {
-        ESP_LOGW(TAG, "Evicted label '%s' from slot %u", evicted,
-                 static_cast<unsigned>(evictedSlot));
     }
 
 #ifdef USE_SOFTWARE_CRYPTO
@@ -1002,6 +1101,56 @@ int SecureSession::enrollPeerLabel(const char* label)
     ESP_LOGI(TAG, "Suite-2 pairing enrolled in slot %u (label=%s)",
              static_cast<unsigned>(slot), label);
     return 0;
+}
+
+// Suite 2 enrolls a transmitter by label only. There is no private ECDH key
+// to persist: the peer proves possession of its ML-DSA key on every connect.
+int SecureSession::enrollPeerLabel(const char* label)
+{
+    char evicted[SlotManager::LABEL_LEN + 1] = {0};
+    uint8_t evictedSlot = SlotManager::INVALID_SLOT;
+    int slot = assignPeerLabel(label, evicted, &evictedSlot);
+    if (slot < 0) return -1;
+
+#ifdef USE_SOFTWARE_CRYPTO
+    if (evictedSlot != SlotManager::INVALID_SLOT) {
+        char evictedName[8];
+        swPrivateKeyName(evictedSlot, evictedName);
+        preferences.begin("swpkeys", false);
+        preferences.remove(evictedName);
+        preferences.end();
+    }
+#else
+    (void)evictedSlot;
+#endif
+
+    ESP_LOGI(TAG, "Suite-2 pairing enrolled in slot %u (label=%s)",
+             static_cast<unsigned>(slot), label);
+    return 0;
+}
+
+int SecureSession::assignPeerLabel(const char* label, char* evicted,
+                                   uint8_t* evictedSlotOut)
+{
+    if (label == nullptr || strlen(label) != SlotManager::LABEL_LEN) {
+        ESP_LOGE(TAG, "enrollPeerLabel: invalid label");
+        return -1;
+    }
+
+    uint8_t evictedSlot = SlotManager::INVALID_SLOT;
+    bool isNew = false;
+    uint8_t slot = slotManager_.assign(label, &isNew, evicted, &evictedSlot);
+    (void)isNew;
+    if (slot == SlotManager::INVALID_SLOT) {
+        ESP_LOGE(TAG, "enrollPeerLabel: no slot available");
+        return -1;
+    }
+    if (evicted[0] != '\0') {
+        ESP_LOGW(TAG, "Evicted label '%s' from slot %u", evicted,
+                 static_cast<unsigned>(evictedSlot));
+    }
+    if (evictedSlotOut != nullptr) *evictedSlotOut = evictedSlot;
+    return static_cast<int>(slot);
 }
 
 // Debugging helper to print uint8_t arrays as base64 strings via esp_log

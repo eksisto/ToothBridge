@@ -182,6 +182,22 @@ public:
         return values().count(key ? key : "") > 0;
     }
 
+    // String helpers used by SecureSession's device-name functions. The
+    // SecureSession host test only compiles those functions, never calls
+    // them, so returning the raw stored C string is enough here.
+    const char* getString(const char* key, const char* defaultValue = "") const
+    {
+        const auto it = values().find(key ? key : "");
+        if (it == values().end() || it->second.empty()) return defaultValue;
+        return reinterpret_cast<const char*>(it->second.data());
+    }
+
+    bool putString(const char* key, const char* value)
+    {
+        if (!writable() || value == nullptr) return false;
+        return putBytes(key, value, std::strlen(value) + 1) > 0;
+    }
+
 private:
     bool writable() const { return started_ && !readOnly_; }
 

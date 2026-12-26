@@ -66,6 +66,10 @@ static_assert(kV3TranscriptMaxBytes >= kMaxTranscriptBytes,
 V3State s_state = V3State::kIdle;
 bool s_pairing = false;
 char s_authLabel[kPairingLabelHexLen + 1];
+// Connection epoch captured by v3Begin(); completeHandshake() only installs
+// K_sess while it is still current, so a disconnect during ML-DSA verify
+// cannot leave a key from the old connection in the session.
+uint32_t s_connectionGeneration = 0;
 uint8_t s_salt[kV3SaltBytes];
 uint8_t s_clientPackage[kV3IdentityMaxPackageBytes];
 size_t s_clientPackageLen = 0;
@@ -96,9 +100,10 @@ bool failV3(SecureSession* session)
 }
 
 // Board -> client: one plaintext HandshakePacket fragment per notification.
-bool sendBoardMessage(uint8_t type, const uint8_t* payload, size_t len)
+bool sendBoardMessage(SecureSession* session, uint8_t type, const uint8_t* payload,
+                      size_t len)
 {
-    if (payload == nullptr && len != 0) return false;
+    if (session == nullptr || (payload == nullptr && len != 0)) return false;
 
     const uint16_t mtu = bleLinkConnected ? ble_att_mtu(bleConnId) : 0;
     const size_t fragmentSize = handshakeFragmentPayloadForMtu(mtu);
@@ -124,6 +129,10 @@ bool sendBoardMessage(uint8_t type, const uint8_t* payload, size_t len)
     }
 
     for (uint32_t i = 0; i < fragCount; i++) {
+        if (!session->isConnectionGenerationCurrent(s_connectionGeneration)) {
+            BLE_LOGW(TAG, "Suite-2 handshake interrupted by disconnect, dropped");
+            return false;
+        }
         const size_t offset = static_cast<size_t>(i) * fragmentSize;
         size_t chunkLen = (len > offset) ? len - offset : 0;
         if (chunkLen > fragmentSize) chunkLen = fragmentSize;
@@ -204,6 +213,10 @@ bool sendKemPubAndSignature(SecureSession* session)
         BLE_LOGE(TAG, "ML-KEM-1024 key generation failed");
         return false;
     }
+    if (!session->isConnectionGenerationCurrent(s_connectionGeneration)) {
+        BLE_LOGW(TAG, "Suite-2 handshake interrupted by disconnect, dropped");
+        return false;
+    }
     const int64_t keygenUs = esp_timer_get_time() - t0;
 
     size_t boardPackageLen = 0;
@@ -214,7 +227,7 @@ bool sendKemPubAndSignature(SecureSession* session)
     }
 
     t0 = esp_timer_get_time();
-    if (!sendBoardMessage(kTypeKemPub, s_kemPk, sizeof(s_kemPk))) {
+    if (!sendBoardMessage(session, kTypeKemPub, s_kemPk, sizeof(s_kemPk))) {
         return false;
     }
 
@@ -237,7 +250,12 @@ bool sendKemPubAndSignature(SecureSession* session)
         BLE_LOGE(TAG, "BOARD_SIG signing failed");
         return false;
     }
-    const bool sent = sendBoardMessage(kTypeBoardSig, sig, sigLen);
+    if (!session->isConnectionGenerationCurrent(s_connectionGeneration)) {
+        BLE_LOGW(TAG, "Suite-2 handshake interrupted by disconnect, dropped");
+        secureZero(sig, sizeof(sig));
+        return false;
+    }
+    const bool sent = sendBoardMessage(session, kTypeBoardSig, sig, sigLen);
     secureZero(sig, sizeof(sig));
     if (!sent) return false;
 
@@ -277,6 +295,11 @@ bool completeHandshake(SecureSession* session, const uint8_t* sig, size_t sigLen
     }
     const int64_t verifyUs = esp_timer_get_time() - t0;
 
+    if (!session->isConnectionGenerationCurrent(s_connectionGeneration)) {
+        BLE_LOGW(TAG, "Suite-2 handshake finished after disconnect, dropped");
+        return false;
+    }
+
     // Transcript hash binds both identities, both KEM halves and the salt.
     const size_t transcriptLen = v3EncodeTranscript(
         s_clientPackage, s_clientPackageLen,
@@ -311,7 +334,7 @@ bool completeHandshake(SecureSession* session, const uint8_t* sig, size_t sigLen
     if (s_pairing) {
         // Enrollment happens only after the transmitter proved possession of
         // its ML-DSA key. A stripped or interrupted handshake leaves nothing.
-        if (session->enrollPeerLabel(s_authLabel) != 0) {
+        if (session->enrollPeerLabelForConnection(s_connectionGeneration, s_authLabel) != 0) {
             BLE_LOGE(TAG, "Suite-2 enrollment failed");
             secureZero(kSess, sizeof(kSess));
             return false;
@@ -322,12 +345,25 @@ bool completeHandshake(SecureSession* session, const uint8_t* sig, size_t sigLen
         return false;
     }
 
-    if (session->setSessionKey(kSess) != 0) {
+    if (!session->isConnectionGenerationCurrent(s_connectionGeneration)) {
+        BLE_LOGW(TAG, "Suite-2 handshake finished after disconnect, dropped");
+        if (s_pairing) session->removeEnrolledLabel(s_authLabel);
+        secureZero(kSess, sizeof(kSess));
+        return false;
+    }
+    if (session->setSessionKeyForConnection(s_connectionGeneration, kSess) != 0) {
         BLE_LOGE(TAG, "Suite-2 setSessionKey failed");
+        if (s_pairing) session->removeEnrolledLabel(s_authLabel);
         secureZero(kSess, sizeof(kSess));
         return false;
     }
     secureZero(kSess, sizeof(kSess));
+    if (!session->isConnectionGenerationCurrent(s_connectionGeneration)) {
+        BLE_LOGW(TAG, "Suite-2 handshake finished after disconnect, dropped");
+        session->clearSessionKey();
+        if (s_pairing) session->removeEnrolledLabel(s_authLabel);
+        return false;
+    }
     memcpy(s_transcript, transcriptHash, sizeof(s_transcript));
 
     secureZero(s_kemSk, sizeof(s_kemSk));
@@ -376,6 +412,11 @@ bool v3Supported()
 
 V3State v3State() { return s_state; }
 bool v3Active() { return s_state == V3State::kActive; }
+bool v3ActiveCurrent(SecureSession* session)
+{
+    return s_state == V3State::kActive && session != nullptr &&
+           session->isConnectionGenerationCurrent(s_connectionGeneration);
+}
 bool v3HandshakeActive()
 {
     return s_state == V3State::kWaitIdentity ||
@@ -400,6 +441,7 @@ void v3Reset()
     s_pairing = false;
     s_authLabel[0] = '\0';
     s_startedMs = 0;
+    s_connectionGeneration = 0;
     s_state = V3State::kIdle;
 }
 
@@ -412,6 +454,7 @@ bool v3Begin(SecureSession* session, const char* authLabel, bool pairing)
     }
 
     v3Reset();
+    s_connectionGeneration = session->connectionGeneration();
     strncpy(s_authLabel, authLabel, sizeof(s_authLabel) - 1);
     s_authLabel[sizeof(s_authLabel) - 1] = '\0';
     s_pairing = pairing;
@@ -424,6 +467,10 @@ bool v3Begin(SecureSession* session, const char* authLabel, bool pairing)
     }
     memcpy(session->sessionSalt, s_salt, sizeof(s_salt));
 
+    if (!session->isConnectionGenerationCurrent(s_connectionGeneration)) {
+        BLE_LOGW(TAG, "Suite-2 begin after disconnect, dropped");
+        return false;
+    }
     notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_CHALLENGE,
                          s_salt, sizeof(s_salt));
     s_startedMs = static_cast<uint32_t>(esp_timer_get_time() / 1000);

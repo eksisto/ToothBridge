@@ -40,6 +40,10 @@ constexpr size_t kMaxFragmentPayload = 430;
 constexpr size_t kMinFragmentPayload = 50;
 
 V2State s_state = V2State::kIdle;
+// Connection epoch captured by v2Offer(); v2HandleMessage() only installs
+// K_sess while it is still current, so a disconnect during ML-KEM decapsulation
+// cannot leave a key from the old connection in the session.
+uint32_t s_connectionGeneration = 0;
 // Start of the current offer. The handshake is dead after this window: a peer
 // that asks for v2 and never sends KEM_CT would otherwise keep the connection
 // in kOffered (data refused) until it disconnects.
@@ -127,6 +131,7 @@ void v2Reset()
     secureZero(s_kemPk, sizeof(s_kemPk));  // public, but keeps state deterministic
     s_state = V2State::kIdle;
     s_offeredAtMs = 0;
+    s_connectionGeneration = 0;
 }
 
 bool v2Offer(SecureSession* session)
@@ -145,6 +150,7 @@ bool v2Offer(SecureSession* session)
     }
 
     v2Reset();
+    s_connectionGeneration = session->connectionGeneration();
 
     int64_t t0 = esp_timer_get_time();
     if (pqc_keypair(s_kemPk, s_kemSk) != 0) {
@@ -179,7 +185,15 @@ bool v2Offer(SecureSession* session)
     }
 
     t0 = esp_timer_get_time();
+    if (!session->isConnectionGenerationCurrent(s_connectionGeneration)) {
+        BLE_LOGW(TAG, "v2 offer interrupted by disconnect, dropped");
+        return failV2(session);
+    }
     for (uint32_t i = 0; i < fragCount; i++) {
+        if (!session->isConnectionGenerationCurrent(s_connectionGeneration)) {
+            BLE_LOGW(TAG, "v2 offer interrupted by disconnect, dropped");
+            return failV2(session);
+        }
         const size_t offset = static_cast<size_t>(i) * payload;
         size_t len = kKemPkLen - offset;
         if (len > payload) len = payload;
@@ -219,6 +233,11 @@ bool v2Offer(SecureSession* session)
         // Queue-full retries live in sendResponse() (bounded, no fixed delay).
     }
     int64_t sendUs = esp_timer_get_time() - t0;
+
+    if (!session->isConnectionGenerationCurrent(s_connectionGeneration)) {
+        BLE_LOGW(TAG, "v2 offer finished after disconnect, dropped");
+        return failV2(session);
+    }
 
     s_state = V2State::kOffered;
     s_offeredAtMs = static_cast<uint32_t>(esp_timer_get_time() / 1000);
@@ -268,6 +287,12 @@ bool v2HandleMessage(SecureSession* session, uint8_t type,
     // The ephemeral secret is single-use; erase it before any further work.
     secureZero(s_kemSk, sizeof(s_kemSk));
 
+    if (!session->isConnectionGenerationCurrent(s_connectionGeneration)) {
+        BLE_LOGW(TAG, "v2 handshake finished after disconnect, dropped");
+        secureZero(ssKem, sizeof(ssKem));
+        return failV2(session);
+    }
+
     uint8_t transcript[32];
     bool ok = buildTranscript(session, data, len, transcript);
 
@@ -294,17 +319,29 @@ bool v2HandleMessage(SecureSession* session, uint8_t type,
 
     // A new pairing is enrolled only now, after the hybrid handshake proved
     // that both sides completed it. v1 reconnects have nothing pending.
-    if (!session->commitDeferredPairing()) {
-        BLE_LOGE(TAG, "v2 pairing registration failed");
+    if (!session->isConnectionGenerationCurrent(s_connectionGeneration)) {
+        BLE_LOGW(TAG, "v2 handshake finished after disconnect, dropped");
         secureZero(kSess, sizeof(kSess));
         return failV2(session);
     }
-
-    if (session->setSessionKey(kSess) != 0) {
+    if (session->setSessionKeyForConnection(s_connectionGeneration, kSess) != 0) {
         BLE_LOGE(TAG, "v2 setSessionKey failed");
         secureZero(kSess, sizeof(kSess));
         return failV2(session);
     }
+    if (!session->commitDeferredPairing(s_connectionGeneration)) {
+        BLE_LOGE(TAG, "v2 pairing registration failed");
+        session->clearSessionKey();
+        secureZero(kSess, sizeof(kSess));
+        return failV2(session);
+    }
+    if (!session->isConnectionGenerationCurrent(s_connectionGeneration)) {
+        BLE_LOGW(TAG, "v2 handshake finished after disconnect, dropped");
+        session->clearSessionKey();
+        secureZero(kSess, sizeof(kSess));
+        return failV2(session);
+    }
+
     secureZero(kSess, sizeof(kSess));
     secureZero(s_k0, sizeof(s_k0));
     memcpy(s_transcript, transcript, sizeof(s_transcript));

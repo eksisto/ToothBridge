@@ -119,6 +119,13 @@ jobs:
         run: tools/test_pairing_label.sh
       - name: SlotManager LRU and label migration
         run: tools/test_slot_manager.sh
+      # SecureSession connection epoch and enrollment rollback host tests.
+      - name: SecureSession connection epoch
+        run: |
+          if ! echo '#include <openssl/evp.h>' | gcc -E -x c - >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y libssl-dev
+          fi
+          tools/test_secure_session.sh
       - name: ML-KEM KAT
         run: tools/test_mlkem_kat.sh
       - name: ML-KEM cross-implementation interop

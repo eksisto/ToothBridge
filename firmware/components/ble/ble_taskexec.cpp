@@ -118,9 +118,13 @@ void requestHandshakeReset()
   s_resetRequested.store(true, std::memory_order_release);
 }
 
-static void applyPendingHandshakeReset()
+static void applyPendingHandshakeReset(SecureSession* session)
 {
   if (!s_resetRequested.exchange(false, std::memory_order_acq_rel)) return;
+  // The session key belongs to the connection that ended. Clearing it here,
+  // on packetTask, keeps all key-state mutation on one task; onDisconnect used
+  // to clear it from the NimBLE task while a handshake could still install one.
+  if (session != nullptr) session->clearSessionKey();
   toothpaste::v2Reset();
   toothpaste::v3Reset();
   handshakeTransportReset();
@@ -759,7 +763,7 @@ static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* sessi
       BLE_LOGE(TAG, "Suite-2 handshake message rejected");
       stateManager->setState(DROP);
     }
-    else if (toothpaste::v3Active()) {
+    else if (toothpaste::v3ActiveCurrent(session)) {
       // CLIENT_SIG completed: a deferred pairing has been committed and the
       // session key installed. Leave the PAIRING state only now.
       stateManager->setState(READY);
@@ -1142,14 +1146,14 @@ void packetTask(void* params)
   while (true) {
     // Apply a reset requested by onConnect/onDisconnect before touching any
     // packet, including one that arrived while the task was blocked here.
-    applyPendingHandshakeReset();
+    applyPendingHandshakeReset(session);
 
     // Bounded wait instead of portMAX_DELAY so a half-reassembled handshake
     // message is released once its deadline passes even if no more fragments
     // arrive. Waking 10x/s costs nothing measurable.
     if (xQueueReceive(packetQueue, &pkt, pdMS_TO_TICKS(100)) == pdTRUE) {
       // A reset can land between the check above and this receive.
-      applyPendingHandshakeReset();
+      applyPendingHandshakeReset(session);
       int64_t t0 = esp_timer_get_time();
 
       toothpaste_DataPacket toothPacket = toothpaste_DataPacket_init_default;

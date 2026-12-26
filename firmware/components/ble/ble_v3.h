@@ -46,6 +46,8 @@ constexpr size_t kV3MaxMessageBytes = 3328;
 bool v3Supported();
 V3State v3State();
 bool v3Active();
+// True when the active suite-2 session belongs to the current connection epoch.
+bool v3ActiveCurrent(SecureSession* session);
 // True while fragments for a suite-2 handshake are expected. The transport
 // carries these messages as plaintext HandshakePackets.
 bool v3HandshakeActive();

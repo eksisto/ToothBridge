@@ -272,7 +272,9 @@ void DeviceServerCallbacks::onConnect(BLEServer* bluServer)
     BLE_LOGI(TAG, "conn=%u connected, local MTU max=%u (exchange pending), 2M PHY request rc=%d",
              bleConnId, ble_att_mtu(bleConnId), phyRc);
     // A fresh connection starts with no in-flight handshake and no throttles.
-    // packetTask applies the reset before it decodes the next packet.
+    // packetTask applies the reset before it decodes the next packet. The
+    // generation bump invalidates any handshake still finishing on packetTask.
+    if (session != nullptr) session->bumpConnectionGeneration();
     requestHandshakeReset();
     decryptFailedNotified = false;
     unsupportedSuiteNotified = false;
@@ -303,11 +305,13 @@ void DeviceServerCallbacks::onDisconnect(BLEServer* bluServer)
     unsupportedSuiteNotified = false;
     // Drop any half-reassembled handshake so the next connection cannot
     // inherit fragments or a half-finished v2/suite-2 state from this one.
+    // The generation bump also makes a handshake that is still verifying on
+    // packetTask drop its key instead of installing it after disconnect.
+    if (session != nullptr) session->bumpConnectionGeneration();
     requestHandshakeReset();
-    // The session key belongs to this connection. Without this the next
-    // connection could decrypt with a key it never negotiated, and a session
-    // already marked verified would stay verified across a reconnect.
-    if (session != nullptr) session->clearSessionKey();
+    // The session key belongs to this connection. packetTask clears it in
+    // applyPendingHandshakeReset(): key state is owned by that task, and
+    // clearing it here would race a handshake finishing on the other core.
     // A session that ends mid-input leaves the host holding keys or a mouse
     // button: HID reports are stateful and the host never sees an implicit
     // release. Clear keyboard/mouse state with the rest of the session.

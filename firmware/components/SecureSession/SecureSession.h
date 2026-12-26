@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <atomic>
 #include <string>
 #include <esp_log.h>
 #include <psa/crypto.h>
@@ -62,8 +63,9 @@ public:
                             const char* base64pubKey, bool deferCommit = false);
 
     // Finalize a pairing whose registration was deferred. Returns true when
-    // there was nothing pending or the commit succeeded.
-    bool commitDeferredPairing();
+    // there was nothing pending or the commit succeeded. A stale connection
+    // generation aborts or rolls back the registration instead of committing.
+    bool commitDeferredPairing(uint32_t generation);
 
     // Drop a deferred pairing (v2 failed, AUTH restarted, or the connection
     // never completed). Also releases the reserved slot and the ephemeral
@@ -114,6 +116,23 @@ public:
     bool sessionVerified() const { return sessionVerified_; }
     void markSessionVerified() { sessionVerified_ = true; }
 
+    // Connection epoch. Connect/disconnect run on the NimBLE host task while
+    // handshake verification runs on packetTask. A handshake captures the
+    // epoch when it starts and may only install its key while that epoch is
+    // still current; a disconnect/reconnect invalidates the stale result.
+    uint32_t connectionGeneration() const
+    {
+        return connectionGeneration_.load(std::memory_order_acquire);
+    }
+    uint32_t bumpConnectionGeneration()
+    {
+        return connectionGeneration_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    }
+    bool isConnectionGenerationCurrent(uint32_t generation) const
+    {
+        return generation != 0 && connectionGeneration() == generation;
+    }
+
     // Drop the session key. Called on disconnect so the next connection starts
     // without a usable key instead of inheriting this session's one.
     void clearSessionKey();
@@ -128,6 +147,11 @@ public:
     // package travels in the handshake and is verified against this label.
     bool isLabelEnrolled(const char* label);
     int enrollPeerLabel(const char* label);
+    // Enroll only while the connection that negotiated the pairing is current;
+    // rolls back the enrollment if the epoch changes during the NVS write.
+    int enrollPeerLabelForConnection(uint32_t generation, const char* label);
+    // Remove a label enrolled by a stale handshake (rollback helper).
+    void removeEnrolledLabel(const char* label);
 
     // Device name functions 
     bool getDeviceName(String &deviceName);
@@ -153,6 +177,15 @@ public:
 
     // Replace the active AES-256-GCM key (used when v2 completes).
     int setSessionKey(const uint8_t key[ENC_KEYSIZE]);
+    // Install a handshake's key only if the connection that negotiated it is
+    // still current. Leaves the session untouched on a stale generation.
+    int setSessionKeyForConnection(uint32_t generation,
+                                   const uint8_t key[ENC_KEYSIZE]);
+#ifdef SECURE_SESSION_TEST_HOOKS
+    // Host tests only: runs between the epoch check and the state mutation so
+    // a test can bump the epoch and exercise the rollback path.
+    static void (*connectionMutationHook)(SecureSession*);
+#endif
 
     // Encrypt/decrypt with an explicit key (K0 during the v2 handshake).
     int encryptWithKey(const uint8_t key[ENC_KEYSIZE],
@@ -198,6 +231,8 @@ private:
     uint8_t aesKey[ENC_KEYSIZE];
     bool aesKeyReady;
     bool sessionVerified_ = false;
+    // Monotonic connection epoch, bumped on every connect and disconnect.
+    std::atomic<uint32_t> connectionGeneration_{0};
 
 
     SlotManager slotManager_;
@@ -206,6 +241,9 @@ private:
 
     // Persist peer key mapping (and private key in software mode) to NVS after ECDH
     int commitPeerKey(const char* label);
+    // Write one label into the table without touching private-key material.
+    // Returns the assigned slot (0..CAPACITY-1) or -1 on failure.
+    int assignPeerLabel(const char* label, char* evicted, uint8_t* evictedSlot);
     
 
     
