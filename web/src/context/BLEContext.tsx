@@ -1739,10 +1739,20 @@ export function BLEProvider({ children }: { children: ReactNode }) {
                             // reconnect would keep presenting a "pending"
                             // label the board now knows but the store never
                             // promoted.
-                            await commitPqcIdentity(deviceObj.macAddress).catch((error) =>
-                                console.warn("[v3] failed to commit the pending identity", error));
-                            void saveBase64(deviceObj.macAddress, "IdentityScheme", "pqc-mldsa65")
-                                .catch((error) => console.warn("[v3] failed to record identity scheme", error));
+                            try {
+                                await commitPqcIdentity(deviceObj.macAddress);
+                                // commitPendingPqcIdentity() returns false when
+                                // there was no pending pair to promote (the
+                                // normal reconnect path). The board accepted the
+                                // presented identity either way, so record the
+                                // scheme whenever the commit call resolves; a
+                                // throw leaves the pending record and the
+                                // "pending" scheme in place for a retry.
+                                void saveBase64(deviceObj.macAddress, "IdentityScheme", "pqc-mldsa65")
+                                    .catch((error) => console.warn("[v3] failed to record identity scheme", error));
+                            } catch (error) {
+                                console.warn("[v3] failed to commit the pending identity", error);
+                            }
                             console.log("[v3] suite-2 pure-PQC handshake complete");
                         } else if (v2StateRef.current === "waiting-pong") {
                             // Successful v2 connection: remember the device's
