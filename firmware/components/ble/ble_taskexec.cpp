@@ -1,6 +1,7 @@
 #include "ble.h"
 #include "ble_v2.h"
 #include "ble_v3.h"
+#include "ble_handshake_policy.h"
 #include "packet_gate.h"
 #include "secure_mem.h"
 #include "StateManager.h"
@@ -144,6 +145,19 @@ static void applyPendingHandshakeReset(SecureSession* session)
   toothpaste::v2Reset();
   toothpaste::v3Reset();
   handshakeTransportReset();
+}
+
+// A rejected suite-2 message during PAIRING must leave the window open so the
+// peer can retry without another long-press; elsewhere it drops the link.
+static void rejectSuite2Handshake()
+{
+  const bool dropped = toothpaste::applySuite2Reject(
+      stateManager->getState(),
+      [] { toothpaste::v3Reset(); },
+      [] { stateManager->setState(DROP); });
+  if (!dropped) {
+    BLE_LOGW(TAG, "Suite-2 handshake rejected; staying in PAIRING for retry");
+  }
 }
 
 void handshakeTransportReset()
@@ -712,7 +726,7 @@ static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* sessi
     BLE_LOGW(TAG, "Suite-2 handshake fragment with cryptoSuite=%lu dropped",
              (unsigned long)packet->cryptoSuite);
     discardPartialHandshake();
-    stateManager->setState(DROP);
+    rejectSuite2Handshake();
     return;
   }
 
@@ -764,7 +778,7 @@ static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* sessi
                (unsigned)messageLen, (unsigned)sizeof(s_v3Message));
       s_handshake.reset();
       unlockHandshake();
-      stateManager->setState(DROP);
+      rejectSuite2Handshake();
       return;
     }
     memcpy(s_v3Message, s_handshake.messageData(), messageLen);
@@ -777,7 +791,7 @@ static void handleV3Fragment(toothpaste_DataPacket* packet, SecureSession* sessi
     if (!toothpaste::v3HandleMessage(session, (uint8_t)fragment.type,
                                      s_v3Message, messageLen)) {
       BLE_LOGE(TAG, "Suite-2 handshake message rejected");
-      stateManager->setState(DROP);
+      rejectSuite2Handshake();
     }
     else if (toothpaste::v3ActiveCurrent(session)) {
       // CLIENT_SIG completed: a deferred pairing has been committed and the
