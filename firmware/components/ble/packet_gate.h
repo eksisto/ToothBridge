@@ -19,6 +19,8 @@ namespace toothpaste {
 
 // MousePacket.frames capacity (shared/toothpacket.options: max_count:20).
 constexpr size_t kMouseFrameCapacity = 20;
+// ConsumerControlPacket.code capacity (shared/toothpacket.options max_count:10).
+constexpr size_t kConsumerControlCodeCapacity = 10;
 
 // cryptoSuite values defined by docs/PROTOCOL.md. Anything else must be
 // rejected with UNSUPPORTED_SUITE and never downgraded.
@@ -69,6 +71,13 @@ inline DataGate payloadGate(bool sessionVerified, SessionSuite sessionSuite,
 // it instead of clamping, so the two fields can never disagree on the wire.
 inline bool mouseFramesUsable(uint32_t numFrames, size_t framesCount,
                               size_t* outCount);
+
+// True when a ConsumerControlPacket's sender-controlled length agrees with
+// nanopb's decoded code_count and the code[] capacity. On success *outCount is
+// the loop bound; malformed packets are rejected rather than clamped, matching
+// mouseFramesUsable().
+inline bool consumerControlCodesUsable(uint32_t length, size_t codeCount,
+                                       size_t* outCount);
 
 // ---------------------------------------------------------------------------
 
@@ -122,6 +131,16 @@ inline bool mouseFramesUsable(uint32_t numFrames, size_t framesCount,
     if (framesCount > kMouseFrameCapacity) return false;
     if (numFrames != static_cast<uint32_t>(framesCount)) return false;
     *outCount = framesCount;
+    return true;
+}
+
+inline bool consumerControlCodesUsable(uint32_t length, size_t codeCount,
+                                       size_t* outCount)
+{
+    if (outCount == nullptr) return false;
+    if (codeCount > kConsumerControlCodeCapacity) return false;
+    if (length != static_cast<uint32_t>(codeCount)) return false;
+    *outCount = codeCount;
     return true;
 }
 

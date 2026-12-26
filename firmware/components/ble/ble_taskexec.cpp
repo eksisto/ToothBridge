@@ -28,6 +28,10 @@ static_assert(sizeof(((toothpaste_MousePacket*)nullptr)->frames) /
                       sizeof(((toothpaste_MousePacket*)nullptr)->frames[0]) ==
                   toothpaste::kMouseFrameCapacity,
               "kMouseFrameCapacity must match MousePacket.frames max_count");
+static_assert(sizeof(((toothpaste_ConsumerControlPacket*)nullptr)->code) /
+                      sizeof(((toothpaste_ConsumerControlPacket*)nullptr)->code[0]) ==
+                  toothpaste::kConsumerControlCodeCapacity,
+              "kConsumerControlCodeCapacity must match ConsumerControlPacket.code max_count");
 
 // Handshake reassembly state (docs/PQC.md "协议字段"). One message at a time per
 // connection; the mutex serializes packetTask (feed/poll) against the BLE
@@ -909,11 +913,21 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
     case toothpaste_EncryptedData_consumerControlPacket_tag:
     {
       auto& cp = decrypted.packetData.consumerControlPacket;
+      size_t codes = 0;
+      // length is a peer-controlled field with no relation to code[10];
+      // acting on it indexed past the array and blocked the packet task for a
+      // delay per bogus entry. Reject inconsistent packets.
+      if (!toothpaste::consumerControlCodesUsable(cp.length, cp.code_count, &codes)) {
+        BLE_LOGW(TAG, "CONSUMER  rejected: length=%lu code_count=%u",
+                 (unsigned long)cp.length, (unsigned)cp.code_count);
+        stateManager->setState(DROP);
+        break;
+      }
       char codebuf[64] = {};
       int cpos = 0;
-      for (size_t i = 0; i < cp.length && cpos < (int)sizeof(codebuf) - 7; i++)
+      for (size_t i = 0; i < codes && cpos < (int)sizeof(codebuf) - 7; i++)
         cpos += snprintf(codebuf + cpos, sizeof(codebuf) - cpos, "0x%04lX ", (unsigned long)cp.code[i]);
-      BLE_LOGD(TAG, "CONSUMER  decrypt=%lldus  count=%lu  codes=%s", decryptUs, cp.length, codebuf);
+      BLE_LOGD(TAG, "CONSUMER  decrypt=%lldus  count=%u  codes=%s", decryptUs, (unsigned)codes, codebuf);
       consumerControlPress(cp);
       break;
     }

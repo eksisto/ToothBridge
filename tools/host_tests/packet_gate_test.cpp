@@ -13,6 +13,10 @@
 //   mouseFramesUsable() - num_frames (peer-controlled uint32) and frames_count
 //                         (nanopb's decoded count, <= 20) must agree. Exercised
 //                         as the full declared x decoded matrix.
+//   consumerControlCodesUsable() - the same consistency rule for
+//                         ConsumerControlPacket.length vs code_count, bounded
+//                         by code[10]. A length > 10 also blocked packetTask and
+//                         leaked stack reads into HID reports.
 //
 // The two gates are separate because they run at different points: the first
 // before the ciphertext is touched, the second after the payload is known.
@@ -202,6 +206,44 @@ void testMouseFrames()
     check(mouseFramesUsable(20, 20, nullptr) == false, "null out pointer refused");
 }
 
+void testConsumerControlCodes()
+{
+    using namespace toothpaste;
+    check(kConsumerControlCodeCapacity == 10,
+          "consumer code capacity matches .options max_count:10");
+
+    const uint32_t declared[] = {0, 1, 9, 10, 11, 255, 256, 0xffffffffu};
+    const size_t decoded[] = {0, 1, 10, 11};
+
+    for (uint32_t length : declared) {
+        for (size_t codeCount : decoded) {
+            size_t out = 999;
+            const bool accepted = consumerControlCodesUsable(length, codeCount, &out);
+            const bool expected = (length == codeCount) &&
+                                  (codeCount <= kConsumerControlCodeCapacity);
+            const std::string what = "length=" + std::to_string(length) +
+                                     " code_count=" + std::to_string(codeCount);
+            check(accepted == expected, what.c_str());
+            if (accepted) {
+                check(out == codeCount, "accepted loop bound equals code_count");
+            } else {
+                check(out == 999, "rejected packet leaves the out count untouched");
+            }
+        }
+    }
+
+    // Explicit boundary cases from the audit: length > 10 and length != decoded.
+    size_t out = 0;
+    check(consumerControlCodesUsable(11, 10, &out) == false,
+          "length > array capacity rejected even when decoded is valid");
+    check(consumerControlCodesUsable(2, 1, &out) == false,
+          "length mismatching code_count rejected");
+    check(consumerControlCodesUsable(1, 2, &out) == false,
+          "length smaller than code_count rejected");
+    check(consumerControlCodesUsable(10, 10, nullptr) == false,
+          "null out pointer refused");
+}
+
 }  // namespace
 
 int main()
@@ -215,6 +257,7 @@ int main()
     testPayloadGateVerifyIsExempt();
     testPayloadGateNeedsVerification();
     testMouseFrames();
+    testConsumerControlCodes();
 
     if (failures != 0) {
         std::fprintf(stderr, "%d of %d checks failed\n", failures, checks);

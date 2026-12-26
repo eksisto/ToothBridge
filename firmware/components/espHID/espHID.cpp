@@ -240,8 +240,17 @@ void consumerControlPress(uint16_t key){
 
 // Press a consumer control key
 void consumerControlPress(toothpaste_ConsumerControlPacket& controlPacket){
-  for (size_t i = 0; i < controlPacket.length; i++) {
-    consumerControlPress(controlPacket.code[i]);
+  // code_count is what nanopb decoded into code[10]; length is a separate
+  // peer-controlled field and used to walk past the array. Bound the loop by
+  // the array capacity as the second line of defence; ble_taskexec.cpp rejects
+  // length != code_count before this is called.
+  constexpr size_t kCodeCapacity =
+      sizeof(controlPacket.code) / sizeof(controlPacket.code[0]);
+  const size_t numCodes = controlPacket.code_count < kCodeCapacity
+                              ? controlPacket.code_count
+                              : kCodeCapacity;
+  for (size_t i = 0; i < numCodes; i++) {
+    consumerControlPress(static_cast<uint16_t>(controlPacket.code[i]));
   }
   vTaskDelay(pdMS_TO_TICKS(10));
   control.release();
