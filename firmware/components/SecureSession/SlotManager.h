@@ -25,8 +25,14 @@ public:
     // discard any key material that was addressed by those labels.
     bool tookLegacyLabelMigration() const { return migrated_; }
 
-    // Returns ATECC slot for label, INVALID_SLOT if not found. Bumps LRU on hit.
-    uint8_t lookup(const char* label);
+    // Returns ATECC slot for label, INVALID_SLOT if not found.
+    // Read-only: does not update the LRU or write NVS, so pre-auth paths
+    // (AUTH / CLIENT_IDENTITY) cannot cause flash wear or manipulate eviction.
+    uint8_t findSlot(const char* label) const;
+
+    // Records a successful authentication: bumps LRU and persists. Call only
+    // after VERIFY or CLIENT_SIG verification has passed.
+    void touch(const char* label);
 
     // Returns ATECC slot for label, allocating a free slot or evicting LRU.
     // out_is_new: set to true if a new slot was allocated (caller must call atcab_genkey)

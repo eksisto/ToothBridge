@@ -99,7 +99,7 @@ static void restoreSoftwareKeys(const SoftwareKeyBackup& backup)
 #endif
 
 // Class constructor
-SecureSession::SecureSession() : sharedReady(false), pairingCommitDeferred_(false), aesKeyReady(false), sessionVerified_(false)
+SecureSession::SecureSession() : sharedReady(false), pairingCommitDeferred_(false), aesKeyReady(false), sessionVerified_(false), sessionLabelTouched_(false)
 {
     // PSA Crypto initialization handled in init() method
     private_key_id = 0;
@@ -108,6 +108,7 @@ SecureSession::SecureSession() : sharedReady(false), pairingCommitDeferred_(fals
     memset(aesKey, 0, ENC_KEYSIZE);
     memset(peerPublicKeyRaw, 0, sizeof(peerPublicKeyRaw));
     memset(deferredLabel_, 0, sizeof(deferredLabel_));
+    memset(sessionLabel_, 0, sizeof(sessionLabel_));
     peerPublicKeyLen = 0;
 }
 
@@ -128,6 +129,8 @@ SecureSession::~SecureSession()
     // Clear secrets from RAM
     memset(sharedSecret, 0, ENC_KEYSIZE);
     memset(aesKey, 0, ENC_KEYSIZE);
+    memset(sessionLabel_, 0, sizeof(sessionLabel_));
+    sessionLabelTouched_ = false;
     aesKeyReady = false;
     sessionVerified_ = false;
 
@@ -453,6 +456,9 @@ int SecureSession::computeSharedSecret(const uint8_t peerPublicKey[PUBKEY_SIZE *
         if (deferCommit) abortDeferredPairing();
         return ret;
     }
+    memcpy(sessionLabel_, label.c_str(), SlotManager::LABEL_LEN);
+    sessionLabel_[SlotManager::LABEL_LEN] = '\0';
+    sessionLabelTouched_ = false;
 
     return 0;
 }
@@ -478,7 +484,7 @@ int SecureSession::commitPeerKey(const char* label)
 
     // Re-pairing with the same transmitter key must replace the old
     // registration instead of adding a duplicate.
-    uint8_t previousSlot = slotManager_.lookup(label);
+    uint8_t previousSlot = slotManager_.findSlot(label);
     if (previousSlot != SlotManager::INVALID_SLOT) {
         ESP_LOGW(TAG, "Re-pair replaces registration in slot %u", (unsigned)previousSlot);
         slotManager_.remove(label);
@@ -628,6 +634,22 @@ void SecureSession::clearSessionKey()
     secureZeroBuf(aesKey, sizeof(aesKey));
     aesKeyReady = false;
     sessionVerified_ = false;
+    memset(sessionLabel_, 0, sizeof(sessionLabel_));
+    sessionLabelTouched_ = false;
+}
+
+void SecureSession::touchSessionLabel()
+{
+    if (sessionLabelTouched_ || sessionLabel_[0] == '\0') return;
+    if (slotManager_.findSlot(sessionLabel_) == SlotManager::INVALID_SLOT) return;
+    slotManager_.touch(sessionLabel_);
+    sessionLabelTouched_ = true;
+}
+
+void SecureSession::markSessionVerified()
+{
+    sessionVerified_ = true;
+    touchSessionLabel();
 }
 
 void SecureSession::abortDeferredPairing()
@@ -635,6 +657,8 @@ void SecureSession::abortDeferredPairing()
     // A new AUTH (or an aborted pairing) always starts a new session, so a
     // verified flag from the previous one must not survive.
     sessionVerified_ = false;
+    memset(sessionLabel_, 0, sizeof(sessionLabel_));
+    sessionLabelTouched_ = false;
 
     if (!pairingCommitDeferred_) return;
 
@@ -967,7 +991,7 @@ bool SecureSession::loadIfEnrolled(const uint8_t* peerPublicKey, size_t peerPubL
     }
 
     // Verify enrollment via LRU slot manager (both hardware and software paths)
-    uint8_t slot = slotManager_.lookup(label.c_str());
+    uint8_t slot = slotManager_.findSlot(label.c_str());
     if (slot == SlotManager::INVALID_SLOT){
         ESP_LOGE(TAG, "Slot not found for label: %s", label.c_str());
         return false;
@@ -1062,6 +1086,9 @@ bool SecureSession::loadIfEnrolled(const uint8_t* peerPublicKey, size_t peerPubL
         ESP_LOGE(TAG, "Failed to derive AES key from shared secret: %d", ret);
         return false;
     }
+    memcpy(sessionLabel_, label.c_str(), SlotManager::LABEL_LEN);
+    sessionLabel_[SlotManager::LABEL_LEN] = '\0';
+    sessionLabelTouched_ = false;
 
     return true;
 }
@@ -1070,13 +1097,19 @@ bool SecureSession::loadIfEnrolled(const uint8_t* peerPublicKey, size_t peerPubL
 bool SecureSession::isLabelEnrolled(const char* label)
 {
     if (label == nullptr || strlen(label) != SlotManager::LABEL_LEN) return false;
-    return slotManager_.lookup(label) != SlotManager::INVALID_SLOT;
+    return slotManager_.findSlot(label) != SlotManager::INVALID_SLOT;
+}
+
+void SecureSession::touchEnrolledLabel(const char* label)
+{
+    if (label == nullptr || strlen(label) != SlotManager::LABEL_LEN) return;
+    slotManager_.touch(label);
 }
 
 void SecureSession::removeEnrolledLabel(const char* label)
 {
     if (label == nullptr || strlen(label) != SlotManager::LABEL_LEN) return;
-    uint8_t slot = slotManager_.lookup(label);
+    uint8_t slot = slotManager_.findSlot(label);
     if (slot == SlotManager::INVALID_SLOT) return;
 #ifdef USE_SOFTWARE_CRYPTO
     char name[8];

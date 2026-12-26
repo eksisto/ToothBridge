@@ -110,13 +110,21 @@ int SlotManager::pick_slot_idx(char* evicted_label_out, uint8_t* evicted_slot_ou
     return i;
 }
 
-// Returns ATECC slot index for label, INVALID_SLOT if not found. Bumps LRU on hit.
-uint8_t SlotManager::lookup(const char* label) {
+// Returns ATECC slot for label, INVALID_SLOT if not found. Read-only: no LRU
+// update and no NVS write.
+uint8_t SlotManager::findSlot(const char* label) const {
+    if (label == nullptr) return INVALID_SLOT;
     int i = find_label(label);
-    if (i < 0) return INVALID_SLOT;
+    return i < 0 ? INVALID_SLOT : entries_[i].slot;
+}
+
+// Bumps LRU and persists after an authenticated session proved this label.
+void SlotManager::touch(const char* label) {
+    if (label == nullptr) return;
+    int i = find_label(label);
+    if (i < 0) return;
     entries_[i].seq = ++counter_;
     save();
-    return entries_[i].slot;
 }
 
 uint8_t SlotManager::assign(const char* label, bool* out_is_new,

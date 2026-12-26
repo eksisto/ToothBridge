@@ -112,9 +112,15 @@ public:
 
     // Set once the peer proved it derives the same key (VERIFY/PONG with a
     // matching transcript). A fresh key is unverified: setSessionKey() and
-    // deriveAESKeyFromSecret() clear it, the VERIFY branch sets it.
+    // deriveAESKeyFromSecret() clear it, the VERIFY branch sets it. Touching
+    // the LRU here is what makes the slot table reflect verified sessions only.
     bool sessionVerified() const { return sessionVerified_; }
-    void markSessionVerified() { sessionVerified_ = true; }
+    void markSessionVerified();
+    // Refresh the LRU for the label of an authenticated session, at most once
+    // per session. v1 clients have no VERIFY packet, so a successful v1
+    // decryption calls this; v2/suite-2 reach it through markSessionVerified()
+    // or touchEnrolledLabel().
+    void touchSessionLabel();
 
     // Connection epoch. Connect/disconnect run on the NimBLE host task while
     // handshake verification runs on packetTask. A handshake captures the
@@ -152,6 +158,8 @@ public:
     int enrollPeerLabelForConnection(uint32_t generation, const char* label);
     // Remove a label enrolled by a stale handshake (rollback helper).
     void removeEnrolledLabel(const char* label);
+    // Bumps the LRU after the peer proved its identity (CLIENT_SIG verified).
+    void touchEnrolledLabel(const char* label);
 
     // Device name functions 
     bool getDeviceName(String &deviceName);
@@ -231,6 +239,9 @@ private:
     uint8_t aesKey[ENC_KEYSIZE];
     bool aesKeyReady;
     bool sessionVerified_ = false;
+    // Label enrolled for the current session; touched after authentication.
+    char sessionLabel_[SlotManager::LABEL_LEN + 1];
+    bool sessionLabelTouched_;
     // Monotonic connection epoch, bumped on every connect and disconnect.
     std::atomic<uint32_t> connectionGeneration_{0};
 

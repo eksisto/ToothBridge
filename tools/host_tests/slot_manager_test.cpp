@@ -40,7 +40,7 @@ int main()
         SlotManager m;
         m.load();
         CHECK(!m.tookLegacyLabelMigration(), "fresh load must not report migration");
-        CHECK(m.lookup(label(0).c_str()) == SlotManager::INVALID_SLOT,
+        CHECK(m.findSlot(label(0).c_str()) == SlotManager::INVALID_SLOT,
               "fresh table has no labels");
     }
 
@@ -61,9 +61,24 @@ int main()
             CHECK(evictedSlot == SlotManager::INVALID_SLOT, "no evicted slot reported");
         }
 
-        // Touch the oldest entry, then add a ninth label: the new LRU is the
-        // second entry, not the first.
-        CHECK(m.lookup(label(0).c_str()) == 0, "lookup finds the first label");
+        // findSlot() is read-only: it must not write NVS or change the LRU.
+        const auto savedTable = host_prefs::store()["slotmgr"].values;
+        CHECK(m.findSlot(label(0).c_str()) == 0, "findSlot finds the first label");
+        CHECK(m.findSlot(label(99).c_str()) == SlotManager::INVALID_SLOT,
+              "findSlot misses unknown labels");
+        CHECK(host_prefs::store()["slotmgr"].values == savedTable,
+              "findSlot does not touch NVS");
+
+        // touch() is the authenticated path: it bumps the oldest entry, then a
+        // ninth label evicts the second entry rather than the first.
+        m.touch(label(0).c_str());
+        CHECK(host_prefs::store()["slotmgr"].values != savedTable,
+              "touch persists the updated LRU");
+        m.touch(label(99).c_str());
+        const auto afterTouch = host_prefs::store()["slotmgr"].values;
+        m.touch(label(99).c_str());
+        CHECK(host_prefs::store()["slotmgr"].values == afterTouch,
+              "touching an unknown label does not write NVS");
 
         char evicted[SlotManager::LABEL_LEN + 1] = {};
         uint8_t evictedSlot = SlotManager::INVALID_SLOT;
@@ -73,9 +88,9 @@ int main()
         CHECK(slot == 1, "ninth label reuses the evicted entry");
         CHECK(std::string(evicted) == label(1), "least-recently-used label is evicted");
         CHECK(evictedSlot == 1, "evicted physical slot is reported");
-        CHECK(m.lookup(label(1).c_str()) == SlotManager::INVALID_SLOT,
+        CHECK(m.findSlot(label(1).c_str()) == SlotManager::INVALID_SLOT,
               "evicted label is gone");
-        CHECK(m.lookup(label(0).c_str()) == 0, "recently used label survives");
+        CHECK(m.findSlot(label(0).c_str()) == 0, "recently used label survives");
 
         // Re-assigning an existing label updates LRU without allocating.
         char noEvict[SlotManager::LABEL_LEN + 1] = {};
@@ -88,7 +103,7 @@ int main()
 
         // Freeing an entry leaves it available for the next allocation.
         m.remove(label(2).c_str());
-        CHECK(m.lookup(label(2).c_str()) == SlotManager::INVALID_SLOT,
+        CHECK(m.findSlot(label(2).c_str()) == SlotManager::INVALID_SLOT,
               "removed label is gone");
         char freeEvict[SlotManager::LABEL_LEN + 1] = {};
         uint8_t freeEvictSlot = SlotManager::INVALID_SLOT;
@@ -104,11 +119,11 @@ int main()
         SlotManager m;
         m.load();
         CHECK(!m.tookLegacyLabelMigration(), "current-format table loads without migration");
-        CHECK(m.lookup(label(0).c_str()) == 0, "label 0 persisted");
-        CHECK(m.lookup(label(8).c_str()) == 1, "label 8 persisted");
-        CHECK(m.lookup(label(2).c_str()) == SlotManager::INVALID_SLOT,
+        CHECK(m.findSlot(label(0).c_str()) == 0, "label 0 persisted");
+        CHECK(m.findSlot(label(8).c_str()) == 1, "label 8 persisted");
+        CHECK(m.findSlot(label(2).c_str()) == SlotManager::INVALID_SLOT,
               "removed label stays removed");
-        CHECK(m.lookup(label(9).c_str()) == 2, "label 9 persisted");
+        CHECK(m.findSlot(label(9).c_str()) == 2, "label 9 persisted");
     }
 
     // --- a pending reservation is not handed to another label (PH-04) -----
@@ -132,8 +147,8 @@ int main()
         const uint8_t committed = m.commit(label(0).c_str(), evicted, &evictedSlot);
         CHECK(committed == reserved, "commit uses the reserved slot");
         CHECK(evicted[0] == '\0', "commit did not displace the other label");
-        CHECK(m.lookup(label(0).c_str()) == reserved, "committed label resolves");
-        CHECK(m.lookup(label(1).c_str()) == other, "concurrent label survives");
+        CHECK(m.findSlot(label(0).c_str()) == reserved, "committed label resolves");
+        CHECK(m.findSlot(label(1).c_str()) == other, "concurrent label survives");
     }
 
     // --- a full table reports the committed slot as the evicted one -------
@@ -173,7 +188,7 @@ int main()
         SlotManager m;
         m.load();
         CHECK(m.tookLegacyLabelMigration(), "pre-v2 table reports migration");
-        CHECK(m.lookup(label(0).c_str()) == SlotManager::INVALID_SLOT,
+        CHECK(m.findSlot(label(0).c_str()) == SlotManager::INVALID_SLOT,
               "legacy labels are not addressable after migration");
 
         Preferences prefs;
@@ -195,7 +210,7 @@ int main()
         SlotManager m;
         m.load();
         CHECK(!m.tookLegacyLabelMigration(), "migration only runs once");
-        CHECK(m.lookup(label(0).c_str()) == 0, "post-migration label persists");
+        CHECK(m.findSlot(label(0).c_str()) == 0, "post-migration label persists");
     }
 
     if (failures != 0) {

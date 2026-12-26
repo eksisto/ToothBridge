@@ -180,6 +180,28 @@ void testDeferredPairingGenerationGate()
           "non-current epoch is rejected even when nothing is deferred");
 }
 
+void testTouchEnrolledLabelLRU()
+{
+    host_prefs::resetAll();
+    SecureSession session;
+    const uint32_t generation = session.bumpConnectionGeneration();
+    std::string labels[9];
+    for (int i = 0; i < 9; i++) {
+        labels[i] = std::string(31, '0') + static_cast<char>('a' + i);
+    }
+    for (int i = 0; i < 8; i++) {
+        check(session.enrollPeerLabelForConnection(generation, labels[i].c_str()) == 0,
+              "enroll label " + std::to_string(i));
+    }
+    session.touchEnrolledLabel(labels[0].c_str());
+    check(session.enrollPeerLabelForConnection(generation, labels[8].c_str()) == 0,
+          "ninth label enrolls by evicting");
+    check(session.isLabelEnrolled(labels[0].c_str()),
+          "touched label survives eviction");
+    check(!session.isLabelEnrolled(labels[1].c_str()),
+          "least-recently-used label is evicted");
+}
+
 }  // namespace
 
 int main()
@@ -189,6 +211,7 @@ int main()
     testConnectionEnrollmentRollback();
     testEnrollmentRollbackRestoresEvicted();
     testDeferredPairingGenerationGate();
+    testTouchEnrolledLabelLRU();
 
     if (failures != 0) {
         std::fprintf(stderr, "SecureSession: %d failure(s)\n", failures);

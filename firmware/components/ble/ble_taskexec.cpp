@@ -880,12 +880,18 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
       payloadClass = toothpaste::PayloadClass::kHid;
       break;
   }
-  if (toothpaste::payloadGate(session->sessionVerified(), currentSessionSuite(session),
+  const toothpaste::SessionSuite sessionSuite = currentSessionSuite(session);
+  if (toothpaste::payloadGate(session->sessionVerified(), sessionSuite,
                               payloadClass) != toothpaste::DataGate::kAccept) {
     BLE_LOGW(TAG, "Payload dropped: session key not verified (tag=%d)",
              (int)decrypted.which_packetData);
     stateManager->setState(DROP);
     return;
+  }
+  if (sessionSuite == toothpaste::SessionSuite::kNone) {
+    // v1 sessions have no VERIFY packet; a packet that decrypted with the
+    // stored-key session proves the peer, so refresh the LRU once here.
+    session->touchSessionLabel();
   }
 
   stateManager->setState(READY);

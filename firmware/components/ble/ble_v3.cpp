@@ -364,6 +364,11 @@ bool completeHandshake(SecureSession* session, const uint8_t* sig, size_t sigLen
         if (s_pairing) session->removeEnrolledLabel(s_authLabel);
         return false;
     }
+    if (!s_pairing) {
+        // CLIENT_SIG verified: this peer is authenticated. Bump its LRU entry
+        // now; pre-auth lookups left the NVS table untouched.
+        session->touchEnrolledLabel(s_authLabel);
+    }
     memcpy(s_transcript, transcriptHash, sizeof(s_transcript));
 
     secureZero(s_kemSk, sizeof(s_kemSk));
