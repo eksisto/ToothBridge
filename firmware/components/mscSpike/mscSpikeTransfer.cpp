@@ -10,6 +10,7 @@
 #include "mbedtls/sha256.h"
 
 #include "mscSpikeDiskio.h"
+#include "mscSpikeName.h"
 #include "storage/StagingArea.h"
 
 static const char* TAG = "MSC_SPIKE";
@@ -58,69 +59,6 @@ void setErr(char* err, size_t errlen, const char* msg)
     strncpy(err, msg, errlen - 1);
     err[errlen - 1] = '\0';
   }
-}
-
-static bool isReservedBase(const char* name)
-{
-  char base[8] = {};
-  size_t n = 0;
-  for (size_t i = 0; name[i] != '\0' && name[i] != '.' && n + 1 < sizeof(base); i++) {
-    base[n++] = (char)toupper((unsigned char)name[i]);
-  }
-  base[n] = '\0';
-  static const char* reserved[] = {
-      "CON", "PRN", "AUX", "NUL",
-      "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-      "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-  };
-  for (const char* r : reserved) {
-    if (strcmp(base, r) == 0) return true;
-  }
-  return false;
-}
-
-static bool sanitizeName(const char* in, char* out, size_t outlen)
-{
-  if (in == nullptr || out == nullptr || outlen < 2) return false;
-
-  size_t j = 0;
-  for (size_t i = 0; in[i] != '\0' && j + 1 < outlen; i++) {
-    unsigned char c = (unsigned char)in[i];
-    if (c < 0x20 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
-        c == '"' || c == '<' || c == '>' || c == '|') {
-      out[j++] = '_';
-    } else {
-      out[j++] = (char)c;
-    }
-  }
-  out[j] = '\0';
-
-  // Trim leading/trailing spaces and dots (Windows-hostile names).
-  size_t first = 0;
-  while (out[first] == ' ' || out[first] == '.') first++;
-  size_t len = strlen(out + first);
-  while (len > 0 && (out[first + len - 1] == ' ' || out[first + len - 1] == '.')) {
-    len--;
-  }
-  if (len == 0) {
-    strncpy(out, "FILE.BIN", outlen - 1);
-    out[outlen - 1] = '\0';
-    return true;
-  }
-  if (first > 0) {
-    memmove(out, out + first, len);
-  }
-  out[len] = '\0';
-
-  if (isReservedBase(out)) {
-    if (len + 2 <= outlen) {
-      memmove(out + 1, out, len + 1);
-      out[0] = '_';
-    } else {
-      return false;
-    }
-  }
-  return true;
 }
 
 bool ensureUploads(char* err, size_t errlen)
@@ -305,16 +243,22 @@ static bool storeStaged(const char* name, uint32_t size, const uint8_t* begin_sh
                         const uint8_t* end_sha, char* err, size_t errlen)
 {
   const int64_t t0 = esp_timer_get_time();
+  char tmp_path[64];
+  char final_path[192];
+  snprintf(tmp_path, sizeof(tmp_path), "%s/UPLOADS/TPART.TMP",
+           mscdisk::drive());
+  snprintf(final_path, sizeof(final_path), "%s/UPLOADS/%s",
+           mscdisk::drive(), name);
+  if (strcasecmp(tmp_path, final_path) == 0) {
+    setErr(err, errlen, "reserved file name");
+    return false;
+  }
   detachUsbForWrite();
 
   bool ok = false;
   bool file_open = false;
   bool sha_started = false;
   uint8_t digest[32] = {};
-  char tmp_path[64];
-  char final_path[192];
-  snprintf(tmp_path, sizeof(tmp_path), "%s/UPLOADS/TPART.TMP",
-           mscdisk::drive());
 
   if (takeAbortRequest()) {
     setErr(err, errlen, "aborted on disconnect");
@@ -409,8 +353,6 @@ static bool storeStaged(const char* name, uint32_t size, const uint8_t* begin_sh
   }
   file_open = false;
 
-  snprintf(final_path, sizeof(final_path), "%s/UPLOADS/%s",
-           mscdisk::drive(), name);
   if (takeAbortRequest()) {
     setErr(err, errlen, "aborted on disconnect");
     goto done;
@@ -457,15 +399,21 @@ static bool storeFile(const char* name, const uint8_t* data, size_t size,
                       char* err, size_t errlen)
 {
   const int64_t t0 = esp_timer_get_time();
+  char tmp_path[64];
+  char final_path[192];
+  snprintf(tmp_path, sizeof(tmp_path), "%s/UPLOADS/TPART.TMP",
+           mscdisk::drive());
+  snprintf(final_path, sizeof(final_path), "%s/UPLOADS/%s",
+           mscdisk::drive(), name);
+  if (strcasecmp(tmp_path, final_path) == 0) {
+    setErr(err, errlen, "reserved file name");
+    return false;
+  }
   detachUsbForWrite();
 
   bool ok = false;
   bool file_open = false;
   FRESULT fr = FR_OK;
-  char final_path[192];
-  char tmp_path[64];
-  snprintf(tmp_path, sizeof(tmp_path), "%s/UPLOADS/TPART.TMP",
-           mscdisk::drive());
 
   if (takeAbortRequest()) {
     setErr(err, errlen, "aborted on disconnect");
@@ -511,8 +459,6 @@ static bool storeFile(const char* name, const uint8_t* data, size_t size,
     file_open = false;
   }
 
-  snprintf(final_path, sizeof(final_path), "%s/UPLOADS/%s",
-           mscdisk::drive(), name);
   if (takeAbortRequest()) {
     setErr(err, errlen, "aborted on disconnect");
     goto done;

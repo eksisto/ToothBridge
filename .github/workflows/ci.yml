@@ -127,6 +127,10 @@ jobs:
             sudo apt-get update && sudo apt-get install -y libssl-dev
           fi
           tools/test_secure_session.sh
+      # UPLOADS/TPART.TMP is the store temp file; a case-insensitive upload name
+      # must not alias the destination path.
+      - name: mscSpike upload-name sanitizing
+        run: tools/test_msc_spike_names.sh
       - name: ML-KEM KAT
         run: tools/test_mlkem_kat.sh
       - name: ML-KEM cross-implementation interop
