@@ -106,6 +106,64 @@ describe("diagnostics", () => {
         expect(recentDiagnosticsText()).toContain("[warn] console: transport closed twice");
     });
 
+    it("redacts secret-shaped tokens from console lines", () => {
+        forwardConsole(
+            "error",
+            "failed Authorization: Bearer abcdef0123456789 PqcIdentitySeed=c2VjcmV0 " +
+                "label 0123456789abcdef0123456789abcdef",
+        );
+
+        const text = recentDiagnosticsText();
+        expect(text).toContain("PqcIdentitySeed=<redacted>");
+        expect(text).toContain("Bearer <redacted>");
+        expect(text).not.toContain("abcdef0123456789");
+        expect(text).not.toContain("c2VjcmV0");
+        expect(text).not.toContain("0123456789abcdef0123456789abcdef");
+        expect(text).not.toContain("\n");
+    });
+
+    it("redacts JSON-quoted keys from object console arguments", () => {
+        forwardConsole(
+            "error",
+            JSON.stringify({ seed: "shortseed", privateKey: "hunter2" }),
+        );
+
+        const text = recentDiagnosticsText();
+        expect(text).not.toContain("shortseed");
+        expect(text).not.toContain("hunter2");
+        expect(text).toContain("seed");
+    });
+
+    it("keeps ordinary identifiers in console lines", () => {
+        forwardConsole("warn", "toothpaste_ResponsePacket_ResponseType_PEER_UNKNOWN");
+        expect(recentDiagnosticsText()).toContain(
+            "toothpaste_ResponsePacket_ResponseType_PEER_UNKNOWN",
+        );
+    });
+
+    it("bounds redaction work on long console lines and still redacts at the cut", () => {
+        const seed = "0123456789abcdef0123456789abcdef";
+        forwardConsole("error", `seed=${seed} ${"a".repeat(100_000)}`);
+
+        const text = recentDiagnosticsText();
+        expect(text).toContain("seed=<redacted>");
+        expect(text).not.toContain(seed);
+        expect(text).not.toContain("a".repeat(32));
+        expect(text.length).toBeLessThan(600);
+    });
+
+    it("redacts alphabetic-only and leading-operator base64 blobs", () => {
+        forwardConsole(
+            "error",
+            "value AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGhIjKlMnOp " +
+                "and /AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGhIjKlMnOp==",
+        );
+
+        const text = recentDiagnosticsText();
+        expect(text).toContain("value <redacted> and <redacted>");
+        expect(text).not.toContain("AbCdEfGhIjKlMnOp");
+    });
+
     it("marks its own lines so the console bridge can skip them", () => {
         expect(isDiagnosticLine(diag("info", "ble", "connected"))).toBe(true);
         expect(isDiagnosticLine("[web] [info] ble: connected")).toBe(false);

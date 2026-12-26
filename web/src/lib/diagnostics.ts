@@ -236,10 +236,35 @@ function formatLine(
     return segments.join(" ");
 }
 
+// console.warn/error arguments are arbitrary page values, so free-form
+// messages go through the same idea as the field whitelist: anything that
+// looks like key material is folded out before it reaches the ring or the
+// Rust log file.
+//
+// The key pattern anchors at a token boundary instead of scanning from every
+// position: a bare `[A-Za-z0-9_.-]*` prefix made a long alphanumeric run
+// O(n^2). The input cap keeps every pass bounded while leaving room past
+// MAX_MESSAGE_CHARS so a token straddling the output cut is still redacted
+// whole.
+const REDACTION_INPUT_CHARS = MAX_MESSAGE_CHARS * 10;
+const SENSITIVE_ASSIGNMENT =
+    /(^|[^A-Za-z0-9_.-])(["']?)([A-Za-z0-9_.-]*(?:seed|secret|key|token|password|passphrase|private)[A-Za-z0-9_.-]*)\2(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi;
+const BEARER_TOKEN = /\b(Bearer)\s+\S+/gi;
+const HEX_BLOB = /\b[0-9a-fA-F]{32,}\b/g;
+const BASE64_BLOB = /(^|[^A-Za-z0-9+/=])([A-Za-z0-9+/]{40,}={0,2})(?![A-Za-z0-9+/=])/g;
+
+function redactSecrets(message: string): string {
+    return message
+        .replace(SENSITIVE_ASSIGNMENT, "$1$2$3$2$4<redacted>")
+        .replace(BEARER_TOKEN, "$1 <redacted>")
+        .replace(HEX_BLOB, "<redacted>")
+        .replace(BASE64_BLOB, "$1<redacted>");
+}
+
 function sanitizeMessage(message: string): string {
     // One event per line: newlines and control characters would let a value
     // split the record or rewrite the terminal.
-    return message
+    return redactSecrets(message.slice(0, REDACTION_INPUT_CHARS))
         .replace(/[\u0000-\u001f\u007f]+/g, " ")
         .slice(0, MAX_MESSAGE_CHARS);
 }
